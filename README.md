@@ -40,6 +40,7 @@ Invoke it by path, like `~/Work/mutator/mutator`:
 | `init [--force] [--integration <branch>] [--worktree <path>] [--install]` | Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. |
 | `install` | Renders role agents from templates into `paths.agents` and wires the `SubagentStop` hook in `.claude/settings.json`. |
 | `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. |
+| `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |
 
 ### Finding the config
 

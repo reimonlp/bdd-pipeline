@@ -8,7 +8,8 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	'acceptance-mutate': () => import('./acceptance-mutate.ts'),
 	install: () => import('./install.ts'),
 	init: () => import('./init.ts'),
-	doctor: () => import('./doctor.ts')
+	doctor: () => import('./doctor.ts'),
+	status: () => import('./status.ts')
 };
 
 const [comando, ...args] = process.argv.slice(2);
