@@ -5,7 +5,8 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	follow: () => import('./follow.ts'),
 	hook: () => import('./hook.ts'),
 	generate: () => import('./acceptance/build.ts'),
-	'acceptance-mutate': () => import('./acceptance-mutate.ts')
+	'acceptance-mutate': () => import('./acceptance-mutate.ts'),
+	install: () => import('./install.ts')
 };
 
 const [comando, ...args] = process.argv.slice(2);

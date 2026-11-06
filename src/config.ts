@@ -79,7 +79,16 @@ export interface Config {
 	commands: { gate: string; hookGate: string; follow: string; acceptanceMutate: string };
 	prompts: { learnings: string; closing: string };
 	follow: { suiteLogs: Record<string, string> };
-	hook: { maxBlocks: number };
+	hook: {
+		maxBlocks: number;
+		/** For `install`: the SubagentStop hook's timeout (seconds) and status message. */
+		timeout?: number;
+		statusMessage?: string;
+		/** For `install`: exact commands of earlier hooks it replaces as its own. */
+		replaces?: string[];
+	};
+	/** For `install`: model and effort per role, shared template values, the per-role overlay directory. */
+	agents?: { overlayDir: string; roles: Record<string, { model: string; effort: string }>; vars: Record<string, string> };
 	/** Not in the file: where it was loaded from and its exact text (part of the gate fingerprint). */
 	archivo: string;
 	texto: string;

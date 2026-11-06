@@ -1,0 +1,183 @@
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+
+const FIXTURES = resolve('tests/fixtures/tareas-hogar-agents');
+const OVERLAY = resolve('examples/tareas-hogar/bdd-pipeline/agents');
+const ROLES = ['analyst', 'spec-writer', 'gherkin-writer', 'core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa'];
+const HOOK = `${resolve('bdd-pipeline')} hook`;
+const LEGADO = '"$CLAUDE_PROJECT_DIR"/scripts/gate-hook.sh';
+
+let proyecto: string;
+
+function config(cambios: Parameters<typeof configEjemplo>[0] = {}): void {
+	escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo(cambios));
+}
+
+function install() {
+	const env: NodeJS.ProcessEnv = { ...process.env };
+	delete env.BDD_PIPELINE_CONFIG;
+	const r = spawnSync(process.execPath, [CLI, 'install'], { cwd: proyecto, encoding: 'utf8', env });
+	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const agente = (rol: string) => readFileSync(join(proyecto, '.claude/agents', `${rol}.md`), 'utf8');
+const settings = () => JSON.parse(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8'));
+const nuestro = { type: 'command', command: HOOK, timeout: 1800, statusMessage: 'Corriendo el gate del rol...' };
+
+function escribirSettings(datos: unknown): void {
+	mkdirSync(join(proyecto, '.claude'), { recursive: true });
+	writeFileSync(join(proyecto, '.claude/settings.json'), `${JSON.stringify(datos, null, 2)}\n`);
+}
+
+function escribirOverlay(rol: string, texto: string): void {
+	writeFileSync(join(proyecto, 'bdd-pipeline/agents', `${rol}.md`), texto);
+}
+
+beforeEach(() => {
+	proyecto = directorioTemporal();
+	cpSync(OVERLAY, join(proyecto, 'bdd-pipeline/agents'), { recursive: true });
+	config();
+});
+
+describe('install: agents', () => {
+	it('reproduces the tareas-hogar agents from the example config and overlay, except the command lines the config names', () => {
+		const comandos = configEjemplo().commands as { gate: string };
+		const r = install();
+		expect(r.stderr).toBe('');
+		expect(r.codigo).toBe(0);
+		expect(readdirSync(FIXTURES).sort()).toEqual(ROLES.map((rol) => `${rol}.md`).sort());
+		for (const rol of ROLES) {
+			const esperado = readFileSync(join(FIXTURES, `${rol}.md`), 'utf8').replaceAll('node scripts/gate.ts', comandos.gate);
+			expect(agente(rol), rol).toBe(esperado);
+		}
+	});
+
+	it('names the commands as the config says', () => {
+		config({ commands: { gate: '~/Work/bdd-pipeline/bdd-pipeline gate' } });
+		expect(install().codigo).toBe(0);
+		expect(agente('core')).toContain('corré `~/Work/bdd-pipeline/bdd-pipeline gate core` para dejar el sello verde');
+		expect(agente('core')).not.toContain('scripts/gate.ts');
+	});
+
+	it('takes model and effort per role from config', () => {
+		const agents = configEjemplo().agents as { roles: Record<string, unknown> };
+		config({ agents: { ...agents, roles: { ...agents.roles, core: { model: 'claude-haiku-5-5', effort: 'high' } } } });
+		expect(install().codigo).toBe(0);
+		expect(agente('core')).toMatch(/^---\nname: core\n.*\nmodel: claude-haiku-5-5\neffort: high\n---\n/);
+	});
+
+	it('fills project facts from config vars and from the role overlay', () => {
+		const agents = configEjemplo().agents as { vars: Record<string, string> };
+		config({ agents: { ...agents, vars: { ...agents.vars, coreDir: 'lib/dominio' } } });
+		escribirOverlay('qa', readFileSync(join(OVERLAY, 'qa.md'), 'utf8').replace('11 a 22 minutos', '3 minutos'));
+		expect(install().codigo).toBe(0);
+		expect(agente('core')).toContain('Implementa las reglas de la feature en lib/dominio/ con TDD.');
+		expect(agente('core')).not.toContain('src/lib/core');
+		expect(agente('qa')).toContain('**Suite completa** (3 minutos)');
+	});
+
+	it('fails naming the role and the slot when an overlay misses one, and writes nothing', () => {
+		escribirOverlay('qa', '<!-- slot: backend -->\nX\n');
+		const r = install();
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('qa');
+		expect(r.stderr).toContain('{{suiteTime}}');
+		expect(existsSync(join(proyecto, '.claude/agents'))).toBe(false);
+		expect(existsSync(join(proyecto, '.claude/settings.json'))).toBe(false);
+	});
+
+	it('rejects overlay text outside a slot', () => {
+		escribirOverlay('qa', `suelto\n${readFileSync(join(OVERLAY, 'qa.md'), 'utf8')}`);
+		const r = install();
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('bdd-pipeline/agents/qa.md');
+	});
+
+	it('leaves agents of other names alone', () => {
+		mkdirSync(join(proyecto, '.claude/agents'), { recursive: true });
+		writeFileSync(join(proyecto, '.claude/agents/otro.md'), 'mío\n');
+		expect(install().codigo).toBe(0);
+		expect(readFileSync(join(proyecto, '.claude/agents/otro.md'), 'utf8')).toBe('mío\n');
+	});
+});
+
+describe('install: SubagentStop hook', () => {
+	it('creates settings.json with the hook when there is none', () => {
+		expect(install().codigo).toBe(0);
+		expect(settings()).toEqual({ hooks: { SubagentStop: [{ hooks: [nuestro] }] } });
+	});
+
+	it('replaces the hook the config names as legacy in place, keeping other keys and hooks', () => {
+		const ajeno = { type: 'command', command: 'echo ajeno' };
+		escribirSettings({
+			permissions: { allow: ['Bash(ls:*)'] },
+			hooks: {
+				Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }],
+				SubagentStop: [{ matcher: 'x', hooks: [ajeno] }, { hooks: [{ type: 'command', command: LEGADO, timeout: 1800, statusMessage: 'viejo' }, ajeno] }]
+			},
+			env: { A: '1' }
+		});
+		expect(install().codigo).toBe(0);
+		expect(settings()).toEqual({
+			permissions: { allow: ['Bash(ls:*)'] },
+			hooks: {
+				Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }],
+				SubagentStop: [{ matcher: 'x', hooks: [ajeno] }, { hooks: [nuestro, ajeno] }]
+			},
+			env: { A: '1' }
+		});
+	});
+
+	it('replaces its own entry from another checkout path instead of adding a second one', () => {
+		escribirSettings({ hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: '/otro/lado/bdd-pipeline hook' }] }, { hooks: [{ type: 'command', command: '/más/bdd-pipeline hook' }] }] } });
+		expect(install().codigo).toBe(0);
+		expect(settings()).toEqual({ hooks: { SubagentStop: [{ hooks: [nuestro] }] } });
+	});
+
+	it('appends its entry when only foreign SubagentStop hooks exist', () => {
+		escribirSettings({ hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: 'echo ajeno' }] }] } });
+		expect(install().codigo).toBe(0);
+		expect(settings().hooks.SubagentStop).toEqual([{ hooks: [{ type: 'command', command: 'echo ajeno' }] }, { hooks: [nuestro] }]);
+	});
+
+	it('never touches settings.local.json', () => {
+		mkdirSync(join(proyecto, '.claude'), { recursive: true });
+		writeFileSync(join(proyecto, '.claude/settings.local.json'), `{"hooks":{"SubagentStop":[{"hooks":[{"type":"command","command":${JSON.stringify(LEGADO)}}]}]}}`);
+		expect(install().codigo).toBe(0);
+		expect(readFileSync(join(proyecto, '.claude/settings.local.json'), 'utf8')).toBe(`{"hooks":{"SubagentStop":[{"hooks":[{"type":"command","command":${JSON.stringify(LEGADO)}}]}]}}`);
+	});
+
+	it('refuses a settings.json that is not JSON, leaving it as it was', () => {
+		mkdirSync(join(proyecto, '.claude'), { recursive: true });
+		writeFileSync(join(proyecto, '.claude/settings.json'), '{ roto');
+		const r = install();
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('settings.json');
+		expect(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8')).toBe('{ roto');
+	});
+});
+
+describe('install: idempotence', () => {
+	it('a second run changes nothing, not even modification times', () => {
+		escribirSettings({ permissions: { allow: [] }, hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: LEGADO }] }] } });
+		expect(install().codigo).toBe(0);
+		const archivos = [...ROLES.map((rol) => `.claude/agents/${rol}.md`), '.claude/settings.json'].map((a) => join(proyecto, a));
+		const antes = archivos.map((a) => [readFileSync(a, 'utf8'), statSync(a).mtimeMs]);
+		const r = install();
+		expect(r.codigo).toBe(0);
+		expect(r.stdout).toContain('sin cambios');
+		expect(r.stdout).not.toContain('escrito');
+		expect(archivos.map((a) => [readFileSync(a, 'utf8'), statSync(a).mtimeMs])).toEqual(antes);
+	});
+
+	it('does not rewrite a settings.json that already has the hook, keeping its formatting', () => {
+		const texto = `{\n\t"hooks": {"SubagentStop": [{"hooks": [${JSON.stringify(nuestro)}]}]}\n}`;
+		mkdirSync(join(proyecto, '.claude'), { recursive: true });
+		writeFileSync(join(proyecto, '.claude/settings.json'), texto);
+		expect(install().codigo).toBe(0);
+		expect(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8')).toBe(texto);
+	});
+});
