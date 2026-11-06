@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig, encontrarConfig, expandir, rutaDelProyecto } from '../src/config.ts';
-import { configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo';
+import { configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo.ts';
 
 let raiz: string;
 const entorno = { ...process.env };

@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, gitConFecha, repoNuevo } from './apoyo';
+import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, gitConFecha, repoNuevo } from './apoyo.ts';
 
 const UNA_LECTURA_MS = 15_000;
 const INICIO = 1_700_000_000;

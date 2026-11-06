@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
 
 const FILTRO = resolve('clj/mutation-filter.clj');
 const WORKER = resolve('src/acceptance-runner-worker.ts');

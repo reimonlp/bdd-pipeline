@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
 
 let home: string;
 let principal: string;
@@ -20,7 +20,7 @@ function config(cambios: Parameters<typeof configEjemplo>[0] = {}): void {
 }
 
 function hook(entrada: unknown, entorno: Record<string, string> = { CLAUDE_PROJECT_DIR: principal }) {
-	const env = { ...process.env, HOME: home, ...entorno };
+	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, ...entorno };
 	delete env.BDD_PIPELINE_CONFIG;
 	if (!('CLAUDE_PROJECT_DIR' in entorno)) delete env.CLAUDE_PROJECT_DIR;
 	const r = spawnSync(process.execPath, [CLI, 'hook'], { cwd: principal, input: typeof entrada === 'string' ? entrada : JSON.stringify(entrada), encoding: 'utf8', env });

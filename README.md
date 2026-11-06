@@ -1,0 +1,112 @@
+# bdd-pipeline
+
+The engine of a BDD multi-role agent pipeline: deterministic per-role gates, the
+next-role sequencer, a progress follower for background roles, the Claude Code
+`SubagentStop` hook, and Gherkin mutation (APS) with an ISO date extension.
+
+It holds no project facts. Each consumer project describes its paths, branches,
+roles, gate steps and tools in a `bdd-pipeline.config.json` at its root.
+
+Role names (`analyst`, `core`, `qa`, ...) and the Spanish output lines
+(`SIGUIENTE:`, `SEGUIR:`, `ESTIMADO:`, `GATE <rol>: OK`, `Firma:`, `Progreso:`)
+are the workflow's vocabulary: agents and the orchestrator parse them.
+
+## Requirements
+
+- Node 24+ (runs TypeScript natively; no build step).
+- `git`, `bash`.
+- For `acceptance-mutate`: `bb` (babashka), `npx esbuild` in the project, and a
+  checkout of the Acceptance Pipeline Specification (`tools.apsBbEdn`).
+- The checkout path must not contain spaces: APS splits `--runner-worker` on whitespace.
+
+## Usage
+
+Invoke it by path, like `~/Work/mutator/mutator`:
+
+```sh
+~/Work/bdd-pipeline/bdd-pipeline <command> [args...]
+```
+
+| Command | Does |
+|---|---|
+| `gate <rol>` | Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step. |
+| `next [--opus]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). |
+| `follow <rol> [min] [--continuar]` | Streams the role's `progreso.log` and a summary every 5 minutes, for a Monitor. |
+| `hook` | `SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. |
+| `acceptance-mutate <feature> [--level hard\|soft\|full] [--workers n]` | Runs APS gherkin-mutator on one feature. |
+
+### Finding the config
+
+1. `BDD_PIPELINE_CONFIG` (a file path).
+2. For `hook` only: `$CLAUDE_PROJECT_DIR/bdd-pipeline.config.json`.
+3. `bdd-pipeline.config.json` in the current directory or its nearest parent.
+
+`hook` passes the config it found to the gate it runs, so a worktree gate uses
+the main checkout's config. The gate's green stamp hashes the engine sources and
+the config text: changing either re-runs the steps.
+
+## Config schema
+
+Paths starting with `~/` are under `$HOME`; other relative `paths.mainCheckout`
+and `paths.worktree` are relative to the config file. All other paths are
+relative to the directory where the command runs (the role's worktree).
+
+Templates use `{{name}}`; single braces are left alone. Unknown names are an error.
+
+| Key | Meaning |
+|---|---|
+| `paths.mainCheckout`, `paths.worktree` | Where the specification roles and the implementation roles work. |
+| `paths.tmp` | Ignored directory for `paquete-actual`, `base-de-feature`, `progreso.log`, `gate-verde-<rol>`, `seguimiento-<rol>.json`. |
+| `paths.spec`, `paths.pending`, `paths.agents` | The spec the packages quote, the pending-features list, the agent definitions (model frontmatter). |
+| `branches.integration`, `branches.worktree` | Integration branch (merge-base, feature base, core merge) and the shared worktree branch. |
+| `roles.specification`, `roles.implementation` | The ordered chain. |
+| `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. |
+| `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
+| `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
+| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `generateCommand` and `runCommand` (argv arrays), `equivalenceEntry`, `mutationWorkDir`. |
+| `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
+| `gate.trailer` | Multiline regex the role's last commit must match. |
+| `gate.failureLines` | Output lines shown for a failing step. |
+| `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features. |
+| `gate.steps` | Step definitions, by name (see below). |
+| `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`. |
+| `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line. |
+| `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`. |
+| `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |
+| `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |
+| `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. |
+
+Step kinds:
+
+| `kind` | Fields | Runs |
+|---|---|---|
+| `command` (default) | `command` | Once. |
+| `perChangedFile` | `match`, `exclude`, `skipPending`, `name`, `command` (`{{file}}`), `check` (`mutantsMeasured`) | Once per existing file changed since the feature base. |
+| `perPackageFeature` | `name`, `command` (`{{file}}`) | Once per feature in the package's `## Artefactos` Gherkin line. |
+| `playwright` | `match`, `wrapper`, `projects` | The changed specs per project, skipping a project without them; fails if a spec ran no test. |
+
+## Example
+
+[`examples/tareas-hogar.config.json`](examples/tareas-hogar.config.json)
+reproduces the tareas-hogar pipeline exactly, for instance:
+
+```json
+{
+	"branches": { "integration": "v2", "worktree": "wt/pipeline" },
+	"gate": {
+		"steps": {
+			"test:unit": { "command": "npm run test:unit --silent" },
+			"dryer": { "command": "{{tools.dryer}} src/lib/core" }
+		},
+		"roles": { "cleaner": { "steps": ["test:unit", "acceptance", "crapper", "dryer", "build"] } }
+	}
+}
+```
+
+## Development
+
+```sh
+npm ci
+npm test        # bb date-mutation tests, then Vitest
+npm run check   # tsc type check
+```

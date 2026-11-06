@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo';
+import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo.ts';
 
 const MINUTO_MS = 60_000;
 
