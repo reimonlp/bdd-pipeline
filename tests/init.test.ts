@@ -88,4 +88,25 @@ describe('bdd-pipeline init', () => {
 		expect(gitignore).toContain('node_modules/\n');
 		expect(gitignore).toContain('tmp/\n');
 	});
+
+	it('configures flutter preset when pubspec.yaml is detected or --preset flutter is passed', () => {
+		writeFileSync(join(proyecto, 'pubspec.yaml'), 'name: mi_app\n');
+		const r = runInit();
+		expect(r.codigo).toBe(0);
+
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.gate.vars.testCommand).toContain('flutter test');
+		expect(config.agents?.vars.coreDir).toBe('lib/core');
+		expect(config.acceptance.generatedSuffix).toBe('_acceptance_test.dart');
+	});
+
+	it('configures python preset when --preset python is given', () => {
+		const r = runInit('--preset', 'python');
+		expect(r.codigo).toBe(0);
+
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.gate.vars.testCommand).toContain('pytest');
+		expect(config.acceptance.runCommand).toContain('pytest');
+		expect(config.acceptance.generatedSuffix).toBe('_acceptance_test.py');
+	});
 });

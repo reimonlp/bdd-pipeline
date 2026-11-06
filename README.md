@@ -37,7 +37,7 @@ Invoke it by path, like `~/Work/mutator/mutator`:
 | `hook` | `SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. |
 | `generate` | Parses each feature to IR with the APS `gherkin-parser` and writes its Vitest entrypoint (see [Acceptance](#acceptance)). |
 | `acceptance-mutate <feature> [--level hard\|soft\|full] [--workers n]` | Runs APS gherkin-mutator on one feature. |
-| `init [--force] [--integration <branch>] [--worktree <path>] [--install]` | Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. |
+| `init [--force] [--preset ts\|flutter\|python] [--integration <branch>] [--worktree <path>] [--install]` | Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. |
 | `install` | Renders role agents from templates into `paths.agents` and wires the `SubagentStop` hook in `.claude/settings.json`. |
 | `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. |
 | `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |

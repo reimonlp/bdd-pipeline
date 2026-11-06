@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { main as installMain } from './install.ts';
 
+export type Preset = 'ts' | 'flutter' | 'python';
+
 const PLANTILLA_PAQUETE = `# <feature>
 
 ## Specs
@@ -40,10 +42,98 @@ function detectarRamaIntegracion(cwd: string): string {
 	return 'main';
 }
 
-export function configInicial(cwd: string, opciones: { integration?: string; worktree?: string } = {}) {
+export function detectarPreset(cwd: string): Preset {
+	if (existsSync(join(cwd, 'pubspec.yaml'))) return 'flutter';
+	if (existsSync(join(cwd, 'pyproject.toml')) || existsSync(join(cwd, 'setup.py')) || existsSync(join(cwd, 'requirements.txt'))) return 'python';
+	return 'ts';
+}
+
+export function configInicial(cwd: string, opciones: { integration?: string; worktree?: string; preset?: Preset } = {}) {
 	const nombre = basename(cwd);
 	const integration = opciones.integration || detectarRamaIntegracion(cwd);
 	const worktree = opciones.worktree || `../${nombre}-pipeline`;
+	const preset = opciones.preset || detectarPreset(cwd);
+
+	// Configuración de comandos y rutas según preset
+	let acceptanceConfig = {
+		featuresDir: 'features',
+		generatedDir: 'acceptance/generated',
+		generatedSuffix: '.acceptance.test.ts',
+		stepsModule: 'acceptance/steps/index.ts',
+		generateCommand: ['bdd-pipeline', 'generate'],
+		runCommand: ['npx', 'vitest', 'run', '--project', 'acceptance'],
+		equivalenceModule: 'acceptance/equivalence.ts',
+		mutationWorkDir: 'tmp/acceptance-mutation'
+	};
+
+	let gateVars = {
+		testCommand: 'npm test'
+	};
+
+	let gateSteps = {
+		test: {
+			command: 'npm test'
+		}
+	};
+
+	let agentVars = {
+		coreDir: 'src/core',
+		uiDir: 'src/ui',
+		routesDir: 'src/routes',
+		adaptersDir: 'src/adapters'
+	};
+
+	if (preset === 'flutter') {
+		acceptanceConfig = {
+			featuresDir: 'features',
+			generatedDir: 'test/acceptance/generated',
+			generatedSuffix: '_acceptance_test.dart',
+			stepsModule: 'test/acceptance/steps/index.dart',
+			generateCommand: ['bdd-pipeline', 'generate'],
+			runCommand: ['flutter', 'test', 'test/acceptance'],
+			equivalenceModule: 'test/acceptance/equivalence.dart',
+			mutationWorkDir: 'tmp/acceptance-mutation'
+		};
+		gateVars = {
+			testCommand: 'flutter test'
+		};
+		gateSteps = {
+			test: {
+				command: 'flutter test'
+			}
+		};
+		agentVars = {
+			coreDir: 'lib/core',
+			uiDir: 'lib/ui',
+			routesDir: 'lib/routes',
+			adaptersDir: 'lib/adapters'
+		};
+	} else if (preset === 'python') {
+		acceptanceConfig = {
+			featuresDir: 'features',
+			generatedDir: 'tests/acceptance/generated',
+			generatedSuffix: '_acceptance_test.py',
+			stepsModule: 'tests/acceptance/steps/__init__.py',
+			generateCommand: ['bdd-pipeline', 'generate'],
+			runCommand: ['pytest', 'tests/acceptance'],
+			equivalenceModule: 'tests/acceptance/equivalence.py',
+			mutationWorkDir: 'tmp/acceptance-mutation'
+		};
+		gateVars = {
+			testCommand: 'pytest'
+		};
+		gateSteps = {
+			test: {
+				command: 'pytest'
+			}
+		};
+		agentVars = {
+			coreDir: 'src/core',
+			uiDir: 'src/ui',
+			routesDir: 'src/routes',
+			adaptersDir: 'src/adapters'
+		};
+	}
 
 	return {
 		paths: {
@@ -80,29 +170,14 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			dryer: '~/Work/dryer/dryer',
 			apsBbEdn: '~/Work/Acceptance-Pipeline-Specification/bb.edn'
 		},
-		acceptance: {
-			featuresDir: 'features',
-			generatedDir: 'acceptance/generated',
-			generatedSuffix: '.acceptance.test.ts',
-			stepsModule: 'acceptance/steps/index.ts',
-			generateCommand: ['bdd-pipeline', 'generate'],
-			runCommand: ['npx', 'vitest', 'run', '--project', 'acceptance'],
-			equivalenceModule: 'acceptance/equivalence.ts',
-			mutationWorkDir: 'tmp/acceptance-mutation'
-		},
+		acceptance: acceptanceConfig,
 		gate: {
 			manifests: ['features'],
 			toolOwned: [],
 			trailer: '^Co-Authored-By: (Claude .+ <noreply@anthropic\\\\.com>|Google Gemini .+ <noreply@google\\\\.com>)$',
 			failureLines: 60,
-			vars: {
-				testCommand: 'npm test'
-			},
-			steps: {
-				test: {
-					command: 'npm test'
-				}
-			},
+			vars: gateVars,
+			steps: gateSteps,
 			roles: {
 				analyst: { checks: ['log'], steps: [] },
 				'spec-writer': { checks: ['log', 'specsQuoted'], steps: [] },
@@ -164,12 +239,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 				hardener: { model: 'gemini-3.8-flash', effort: 'low' },
 				qa: { model: 'claude-sonnet-5-5', effort: 'medium' }
 			},
-			vars: {
-				coreDir: 'src/core',
-				uiDir: 'src/ui',
-				routesDir: 'src/routes',
-				adaptersDir: 'src/adapters'
-			}
+			vars: agentVars
 		}
 	};
 }
@@ -180,6 +250,7 @@ export function main(args: string[]): number {
 	let install = false;
 	let integration: string | undefined;
 	let worktree: string | undefined;
+	let preset: Preset | undefined;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -187,7 +258,13 @@ export function main(args: string[]): number {
 		else if (arg === '--install') install = true;
 		else if (arg === '--integration' && i + 1 < args.length) integration = args[++i];
 		else if (arg === '--worktree' && i + 1 < args.length) worktree = args[++i];
-		else if (arg.startsWith('--')) throw new Error(`bdd-pipeline init: opción desconocida ${arg}`);
+		else if (arg === '--preset' && i + 1 < args.length) {
+			const valor = args[++i];
+			if (valor !== 'ts' && valor !== 'flutter' && valor !== 'python') {
+				throw new Error(`bdd-pipeline init: preset desconocido '${valor}'. Opciones válidas: ts, flutter, python`);
+			}
+			preset = valor as Preset;
+		} else if (arg.startsWith('--')) throw new Error(`bdd-pipeline init: opción desconocida ${arg}`);
 	}
 
 	const configPath = join(cwd, 'bdd-pipeline.config.json');
@@ -195,9 +272,9 @@ export function main(args: string[]): number {
 		throw new Error(`bdd-pipeline init: ${configPath} ya existe. Usá --force para sobreescribirlo.`);
 	}
 
-	const config = configInicial(cwd, { integration, worktree });
+	const config = configInicial(cwd, { integration, worktree, preset });
 	writeFileSync(configPath, `${JSON.stringify(config, null, '\t')}\n`);
-	console.log('escrito bdd-pipeline.config.json');
+	console.log(`escrito bdd-pipeline.config.json (preset: ${preset || detectarPreset(cwd)})`);
 
 	// Scaffolding de estructura de directorios y archivos de pipeline
 	const directorios = ['docs/pipeline/paquetes', 'features'];
