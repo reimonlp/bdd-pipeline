@@ -1,0 +1,194 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, gitConFecha, repoNuevo } from './apoyo';
+
+const UNA_LECTURA_MS = 15_000;
+const INICIO = 1_700_000_000;
+const PAQUETE = 'docs/pipeline/paquetes/una.md';
+const SIN_ESPECIFICAR = '# una\n\n## Specs\n\n## Artefactos\n';
+const SIN_GHERKIN = '# una\n\n## Specs\n\n- **S1** (§1): «regla»\n\n## Artefactos\n';
+const ESPECIFICADO = `${SIN_GHERKIN}\n- \`features/una.feature\`\n`;
+
+let home: string;
+let principal: string;
+let worktree: string;
+let config: string;
+
+/** One commit by the role, `minutos` after the previous one. */
+function historia(duraciones: [string, number][]): void {
+	let momento = INICIO;
+	for (const [rol, minutos] of duraciones) {
+		momento += minutos * 60;
+		gitConFecha(worktree, momento, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+	}
+}
+
+function correrPipeline(paquete: string, ...args: string[]): string {
+	writeFileSync(join(principal, PAQUETE), paquete);
+	const r = spawnSync(process.execPath, [CLI, 'next', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+	expect(r.stderr).toBe('');
+	expect(r.status).toBe(0);
+	return r.stdout;
+}
+
+function preparar(rutaPrincipal: string, rutaWorktree: string, rama = 'v2'): void {
+	principal = join(home, rutaPrincipal);
+	worktree = join(home, rutaWorktree);
+	mkdirSync(join(principal, 'docs/pipeline/paquetes'), { recursive: true });
+	mkdirSync(worktree, { recursive: true });
+	repoNuevo(worktree, INICIO, rama);
+	writeFileSync(join(worktree, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+}
+
+beforeEach(() => {
+	home = directorioTemporal();
+	config = EJEMPLO;
+	preparar('Work/tareas-hogar', 'Work/tareas-hogar-worktrees/pipeline');
+});
+
+const CADENA: [string, number][] = [
+	['core', 10],
+	['acceptance', 20],
+	['ui', 30],
+	['cleaner', 5],
+	['architect', 5],
+	['hardener', 40],
+	['qa', 50]
+];
+
+/** Follows the role with the SEGUIR line, makes it log with its prompt's Progreso line and returns what the follower printed. */
+function avisoDelRol(salida: string, directorio: string): Promise<string> {
+	const [rol, ...resto] = /SEGUIR: node scripts\/progreso\.ts (.+)/.exec(salida)![1].split(' ');
+	const anotar = /Progreso: .*`(.+)`/.exec(salida)![1].replace('<paso>', 'probando el aviso');
+	const seguimiento = join(directorio, `tmp/seguimiento-${rol}.json`);
+	return new Promise((resolver) => {
+		const proceso = spawn(process.execPath, [CLI, 'follow', rol, ...resto], { env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		let avisos = '';
+		const plazo = setTimeout(() => proceso.kill(), UNA_LECTURA_MS + 5000);
+		const espera = setInterval(() => {
+			if (!existsSync(seguimiento)) return;
+			clearInterval(espera);
+			spawnSync('bash', ['-c', anotar]);
+		}, 20);
+		proceso.stdout.on('data', (trozo) => {
+			avisos += String(trozo);
+			if (avisos.includes('probando el aviso')) proceso.kill();
+		});
+		proceso.on('close', () => {
+			clearInterval(espera);
+			clearTimeout(plazo);
+			resolver(avisos);
+		});
+	});
+}
+
+describe('el circuito de avisos', () => {
+	it('lo que un rol de implementación anota según su prompt lo avisa el seguimiento de su línea SEGUIR', async () => {
+		historia(CADENA);
+		const avisos = await avisoDelRol(correrPipeline(ESPECIFICADO), worktree);
+		expect(avisos).toMatch(/^\d\d:\d\d core: probando el aviso$/m);
+	}, UNA_LECTURA_MS + 10_000);
+});
+
+describe('la estimación de cada rol', () => {
+	it('un rol de implementación suma él y los que le siguen', () => {
+		historia(CADENA);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('ESTIMADO: core unos 10 min (hasta 10). Lo que falta de la cadena: unos 160 min');
+		expect(salida).toContain('SEGUIR: node scripts/progreso.ts core 10');
+	});
+
+	it('spec-writer suma también gherkin-writer y toda la implementación', () => {
+		historia([['spec-writer', 3], ['gherkin-writer', 7], ...CADENA]);
+		expect(correrPipeline(SIN_ESPECIFICAR)).toContain('ESTIMADO: spec-writer unos 3 min (hasta 3). Lo que falta de la cadena: unos 170 min');
+	});
+
+	it('gherkin-writer suma toda la implementación', () => {
+		historia([['spec-writer', 3], ['gherkin-writer', 7], ...CADENA]);
+		expect(correrPipeline(SIN_GHERKIN)).toContain('ESTIMADO: gherkin-writer unos 7 min (hasta 7). Lo que falta de la cadena: unos 167 min');
+	});
+
+	it('un rol sin historia no inventa un número', () => {
+		historia([['qa', 50]]);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('ESTIMADO: core sin historial. Lo que falta de la cadena: al menos 50 min');
+		expect(salida).toMatch(/^SEGUIR: node scripts\/progreso\.ts core$/m);
+		expect(salida).not.toContain('0 min (hasta');
+	});
+
+	it('sin historia de ningún rol tampoco da una hora de fin', () => {
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toMatch(/^ESTIMADO: core sin historial\.$/m);
+	});
+
+	it('los mensajes de commit largos no rompen la estimación', () => {
+		historia(CADENA);
+		const mensaje = join(home, 'mensaje-largo');
+		writeFileSync(mensaje, `largo\n\n${'x'.repeat(700_000)}\n`);
+		gitConFecha(worktree, INICIO + 90_000, 'commit', '-q', '--allow-empty', '-F', mensaje);
+		gitConFecha(worktree, INICIO + 90_060, 'commit', '-q', '--allow-empty', '-F', mensaje);
+		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 10 min');
+	});
+});
+
+describe('el prompt del rol', () => {
+	it('lleva la línea de progreso con ruta absoluta al directorio donde trabaja', () => {
+		historia(CADENA);
+		expect(correrPipeline(ESPECIFICADO)).toContain(`>> ${worktree}/tmp/progreso.log`);
+		expect(correrPipeline(SIN_ESPECIFICAR)).toContain(`>> ${principal}/tmp/progreso.log`);
+	});
+});
+
+describe('la config decide', () => {
+	it('las rutas del checkout principal y del worktree', () => {
+		preparar('proyectos/app', 'proyectos/app-wt');
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ paths: { ...(configEjemplo().paths as object), mainCheckout: '~/proyectos/app', worktree: '~/proyectos/app-wt' } }));
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain(`Worktree: ${worktree}. Antes de empezar: cd a esa ruta y \`git merge --no-edit v2\`.`);
+		expect(correrPipeline(SIN_ESPECIFICAR)).toContain(`Worktree: ${principal} (rama v2).`);
+	});
+
+	it('las ramas de integración y del worktree', () => {
+		preparar('b/principal', 'b/wt', 'main');
+		const paths = { ...(configEjemplo().paths as object), mainCheckout: '~/b/principal', worktree: '~/b/wt' };
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ paths, branches: { integration: 'main', worktree: 'wt/x' } }));
+		expect(correrPipeline(ESPECIFICADO)).toContain('cd a esa ruta y `git merge --no-edit main`.');
+		expect(correrPipeline(SIN_ESPECIFICAR)).toContain(`(rama main).`);
+		historia(CADENA);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync — qa terminó una: merge de wt/x en main, merge de main en el worktree, cierre y deploy si el usuario lo aprueba.');
+	});
+
+	it('los roles de la cadena y a quién se le pasa el traspaso', () => {
+		const roles = { ...(configEjemplo().roles as object), implementation: ['core', 'qa'], handoff: { qa: ['core'] } };
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ roles }));
+		correrPipeline(ESPECIFICADO);
+		historia([['core', 10]]);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('SIGUIENTE: qa');
+		expect(salida).toContain('--- core ---\nalgo');
+	});
+
+	it('el modelo por defecto, sus nombres y el comando de seguimiento', () => {
+		const modelos = { ...(configEjemplo().models as object), default: 'claude-sonnet-5-5', claudeNames: { 'sonnet-5-5': 'Sonnet Grande' } };
+		const comandos = { ...(configEjemplo().commands as object), follow: 'bdd-pipeline follow' };
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ models: modelos, commands: comandos }));
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('Firma: Co-Authored-By: Claude Sonnet Grande <noreply@anthropic.com>');
+		expect(salida).toMatch(/^SEGUIR: bdd-pipeline follow core$/m);
+	});
+
+	it('el modelo del frontmatter del agente y el escalado con --opus', () => {
+		mkdirSync(join(principal, '.claude/agents'), { recursive: true });
+		writeFileSync(join(principal, '.claude/agents/core.md'), '---\nname: core\nmodel: gemini-3.8-flash\n---\n');
+		expect(correrPipeline(ESPECIFICADO)).toContain('Firma: Co-Authored-By: Google Gemini 3.8 Flash <noreply@google.com>');
+		expect(correrPipeline(ESPECIFICADO, '--opus')).toContain('Firma: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+	});
+
+	it('la nota de aprendizajes', () => {
+		const prompts = { ...(configEjemplo().prompts as object), learnings: '(Memoria: equipo/{{role}}.)' };
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ prompts }));
+		expect(correrPipeline(ESPECIFICADO)).toContain('(Memoria: equipo/core.)');
+	});
+});
