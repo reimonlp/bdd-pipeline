@@ -1,0 +1,129 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo';
+
+const FILTRO = resolve('clj/mutation-filter.clj');
+const WORKER = resolve('src/acceptance-runner-worker.ts');
+const APS = join(homedir(), 'Work/Acceptance-Pipeline-Specification/bb.edn');
+
+let raiz: string;
+let proyecto: string;
+let config: string;
+
+/** A fake command that logs its argv (one per line) and the env vars named in `variables`, and exits with `codigo`. */
+function falso(nombre: string, codigo = 0, variables: string[] = []): void {
+	const ruta = join(raiz, 'bin', nombre);
+	const vars = variables.map((v) => `echo "${v}=$${v}" >> "${raiz}/${nombre}.log"`).join('\n');
+	writeFileSync(ruta, `#!/bin/bash\nprintf '%s\\n' "$@" >> "${raiz}/${nombre}.log"\n${vars}\nexit ${codigo}\n`);
+	chmodSync(ruta, 0o755);
+}
+
+function correr(args: string[]) {
+	const r = spawnSync(process.execPath, [CLI, 'acceptance-mutate', ...args], {
+		cwd: proyecto,
+		encoding: 'utf8',
+		env: { ...process.env, HOME: raiz, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config }
+	});
+	return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+}
+
+const registro = (nombre: string) => (existsSync(join(raiz, `${nombre}.log`)) ? readFileSync(join(raiz, `${nombre}.log`), 'utf8').trim().split('\n') : []);
+
+beforeEach(() => {
+	raiz = directorioTemporal();
+	proyecto = join(raiz, 'proyecto');
+	mkdirSync(join(raiz, 'bin'));
+	mkdirSync(proyecto);
+	config = escribirConfig(join(raiz, 'config.json'), configEjemplo());
+	falso('npm');
+	falso('npx');
+	falso('bb', 0, ['ACCEPTANCE_FEATURE', 'BDD_PIPELINE_CONFIG']);
+});
+
+describe('acceptance-mutate', () => {
+	it('sin feature es un error de uso con el comando de la config', () => {
+		const r = correr([]);
+		expect(r.codigo).toBe(2);
+		expect(r.salida).toBe('uso: npm run acceptance:mutate -- <feature> [--level hard|soft|full] [--workers n]\n');
+	});
+
+	it('genera, empaqueta el filtro del proyecto y corre gherkin-mutator con el filtro y el worker de bdd-pipeline', () => {
+		expect(correr(['una.feature', '--level', 'soft']).codigo).toBe(0);
+		expect(registro('npm')).toEqual(['run', '--silent', 'acceptance:generate']);
+		expect(registro('npx')).toEqual(['esbuild', 'scripts/mutation-equivalence.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs']);
+		expect(registro('bb')).toEqual([
+			'--config', join(raiz, 'Work/Acceptance-Pipeline-Specification/bb.edn'),
+			'-f', FILTRO,
+			'--feature', 'features/una.feature',
+			'--work-dir', 'tmp/acceptance-mutation/una',
+			'--generated-dir', 'acceptance/generated',
+			'--runner-worker', `node ${WORKER}`,
+			'--workers', '4',
+			'--status-interval', '30s',
+			'--timeout', '30m',
+			'--level', 'soft',
+			'ACCEPTANCE_FEATURE=una',
+			`BDD_PIPELINE_CONFIG=${config}`
+		]);
+	});
+
+	it('si falla la generación no sigue', () => {
+		falso('npm', 3);
+		expect(correr(['features/una.feature']).codigo).toBe(3);
+		expect(registro('bb')).toEqual([]);
+	});
+
+	it('la config decide los comandos, las rutas y la herramienta APS', () => {
+		const acceptance = { ...(configEjemplo().acceptance as object), featuresDir: 'specs', generatedDir: 'gen', generateCommand: ['npm', 'run', 'gen'], equivalenceEntry: 'eq.ts', mutationWorkDir: 'tmp/mut' };
+		config = escribirConfig(config, configEjemplo({ acceptance, tools: { ...(configEjemplo().tools as object), apsBbEdn: '/aps/bb.edn' } }));
+		expect(correr(['una.feature', '--workers', '2']).codigo).toBe(0);
+		expect(registro('npm')).toEqual(['run', 'gen']);
+		expect(registro('npx')[1]).toBe('eq.ts');
+		const bb = registro('bb');
+		expect(bb.slice(0, 10)).toEqual(['--config', '/aps/bb.edn', '-f', FILTRO, '--feature', 'specs/una.feature', '--work-dir', 'tmp/mut/una', '--generated-dir', 'gen']);
+		expect(bb.join(' ')).toContain('--status-interval 30s --timeout 30m --workers 2');
+	});
+
+	it.skipIf(!existsSync(APS))('el filtro carga su extensión de fechas desde bdd-pipeline, no desde el directorio actual', () => {
+		const r = spawnSync('bb', ['--config', APS, '-f', FILTRO], { cwd: raiz, encoding: 'utf8', env: { ...process.env, PATH: process.env.PATH!.split(':').filter((p) => !p.startsWith(raiz)).join(':') } });
+		expect(r.stderr).toContain('--runner-worker is required');
+	});
+});
+
+describe('el runner worker', () => {
+	function job(linea: object): Promise<Record<string, unknown>> {
+		return new Promise((resolver) => {
+			const proceso = spawn(process.execPath, [WORKER], {
+				cwd: proyecto,
+				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'una' }
+			});
+			let salida = '';
+			proceso.stdout.on('data', (t) => (salida += String(t)));
+			proceso.on('close', () => resolver(JSON.parse(salida.trim())));
+			proceso.stdin.end(`${JSON.stringify(linea)}\n`);
+		});
+	}
+
+	it('corre el test generado del feature con el IR mutado y avisa el resultado', async () => {
+		falso('npx', 0, ['ACCEPTANCE_IR']);
+		const r = await job({ id: 'm1', feature_json: 'tmp/m1.json', generated_dir: 'acceptance/generated' });
+		expect(r).toMatchObject({ id: 'm1', outcome: 'test_success', error: '' });
+		expect(registro('npx')).toEqual(['vitest', 'run', '--project', 'acceptance', 'acceptance/generated/una.acceptance.test.ts', `ACCEPTANCE_IR=${join(proyecto, 'tmp/m1.json')}`]);
+	});
+
+	it('un test que falla es test_failure', async () => {
+		falso('npx', 1);
+		expect(await job({ id: 'm2', feature_json: 'x.json', generated_dir: 'g' })).toMatchObject({ outcome: 'test_failure' });
+	});
+
+	it('la config decide el comando de los tests y el sufijo del test generado', async () => {
+		falso('corredor');
+		const acceptance = { ...(configEjemplo().acceptance as object), runCommand: ['corredor', '--uno'], generatedSuffix: '.spec.ts' };
+		config = escribirConfig(config, configEjemplo({ acceptance }));
+		await job({ id: 'm3', feature_json: 'x.json', generated_dir: 'g' });
+		expect(registro('corredor')).toEqual(['--uno', 'g/una.spec.ts']);
+	});
+});
