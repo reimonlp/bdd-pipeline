@@ -1,0 +1,22 @@
+// bdd-pipeline <command> [args...] — the single entry point (see README.md).
+const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number | void | Promise<number | void> }>> = {
+	gate: () => import('./gate.ts'),
+	next: () => import('./next.ts'),
+	follow: () => import('./follow.ts'),
+	hook: () => import('./hook.ts'),
+	'acceptance-mutate': () => import('./acceptance-mutate.ts')
+};
+
+const [comando, ...args] = process.argv.slice(2);
+const cargar = comando ? COMANDOS[comando] : undefined;
+if (!cargar) {
+	console.error(`uso: bdd-pipeline <${Object.keys(COMANDOS).join('|')}> [args...]`);
+	process.exit(1);
+}
+try {
+	const codigo = await (await cargar()).main(args);
+	if (typeof codigo === 'number') process.exit(codigo);
+} catch (error) {
+	console.error((error as Error).message);
+	process.exit(1);
+}

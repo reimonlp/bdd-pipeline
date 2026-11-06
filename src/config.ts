@@ -1,0 +1,149 @@
+// The project config: every fact of the consumer project (paths, branches,
+// roles, gate steps, tools, models) lives in `bdd-pipeline.config.json` at the
+// project root. See README.md for the schema.
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+
+export const NOMBRE = 'bdd-pipeline.config.json';
+
+export interface PasoDeComando {
+	kind?: 'command';
+	command: string;
+}
+
+export interface PasoPorArchivo {
+	kind: 'perChangedFile';
+	/** Regex over the repository-relative path of each file changed since the feature started. */
+	match: string;
+	exclude?: string;
+	/** Skip features listed in the pending file. */
+	skipPending?: boolean;
+	name: string;
+	command: string;
+	check?: 'mutantsMeasured';
+}
+
+export interface PasoPorFeatureDelPaquete {
+	kind: 'perPackageFeature';
+	name: string;
+	command: string;
+}
+
+export interface PasoPlaywright {
+	kind: 'playwright';
+	match: string;
+	/** Runs the joined project commands as its last argument (e.g. an emulator exec); optional. */
+	wrapper?: string;
+	projects: string[];
+}
+
+export type DefinicionDePaso = PasoDeComando | PasoPorArchivo | PasoPorFeatureDelPaquete | PasoPlaywright;
+
+export type Chequeo = 'log' | 'specsQuoted' | 'gherkinComplete';
+
+export interface Config {
+	paths: { mainCheckout: string; worktree: string; tmp: string; spec: string; pending: string; agents: string };
+	branches: { integration: string; worktree: string };
+	roles: {
+		specification: string[];
+		implementation: string[];
+		withSurface: string[];
+		fixedSurfaces: Record<string, string[]>;
+		mergesIntegration: string;
+		handoff: Record<string, string[]>;
+	};
+	tools: Record<string, string>;
+	acceptance: {
+		featuresDir: string;
+		generatedDir: string;
+		generatedSuffix: string;
+		generateCommand: string[];
+		runCommand: string[];
+		equivalenceEntry: string;
+		mutationWorkDir: string;
+	};
+	gate: {
+		manifests: string[];
+		toolOwned: string[];
+		trailer: string;
+		failureLines: number;
+		vars: Record<string, string>;
+		steps: Record<string, DefinicionDePaso>;
+		roles: Record<string, { checks?: Chequeo[]; steps: string[] }>;
+	};
+	models: { default: string; escalated: string; claudeNames: Record<string, string>; geminiNames: Record<string, string> };
+	commands: { gate: string; hookGate: string; follow: string; acceptanceMutate: string };
+	prompts: { learnings: string; closing: string };
+	follow: { suiteLogs: Record<string, string> };
+	hook: { maxBlocks: number };
+	/** Not in the file: where it was loaded from and its exact text (part of the gate fingerprint). */
+	archivo: string;
+	texto: string;
+}
+
+const SECCIONES = ['paths', 'branches', 'roles', 'tools', 'acceptance', 'gate', 'models', 'commands', 'prompts', 'follow', 'hook'] as const;
+
+/** BDD_PIPELINE_CONFIG, then `preferida` (the hook's CLAUDE_PROJECT_DIR), then `desde` and its parents. */
+export function encontrarConfig(desde: string = process.cwd(), preferida?: string): string {
+	const explicita = process.env.BDD_PIPELINE_CONFIG;
+	if (explicita) return resolve(explicita);
+	if (preferida && existsSync(join(preferida, NOMBRE))) return join(preferida, NOMBRE);
+	for (let dir = resolve(desde); ; dir = dirname(dir)) {
+		if (existsSync(join(dir, NOMBRE))) return join(dir, NOMBRE);
+		if (dirname(dir) === dir) break;
+	}
+	throw new Error(`bdd-pipeline: no encontré ${NOMBRE} (BDD_PIPELINE_CONFIG, ${preferida ? `${preferida}, ` : ''}${resolve(desde)} y sus padres)`);
+}
+
+export function cargarConfig(archivo: string = encontrarConfig()): Config {
+	const texto = readFileSync(archivo, 'utf8');
+	let datos: Record<string, unknown>;
+	try {
+		datos = JSON.parse(texto);
+	} catch (error) {
+		throw new Error(`bdd-pipeline: ${archivo} no es JSON válido: ${(error as Error).message}`);
+	}
+	const faltan = SECCIONES.filter((s) => typeof datos[s] !== 'object' || datos[s] === null);
+	if (faltan.length > 0) throw new Error(`bdd-pipeline: a ${archivo} le faltan las secciones: ${faltan.join(', ')}`);
+	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** `~/x` is under the current HOME; a relative path is relative to the config file. */
+export function rutaDelProyecto(config: Config, ruta: string): string {
+	if (ruta === '~' || ruta.startsWith('~/')) return join(casa(), ruta.slice(1));
+	return isAbsolute(ruta) ? ruta : join(dirname(config.archivo), ruta);
+}
+
+/** Only `~/` expansion, for tool paths passed as argv (no shell to expand them). */
+export function sinTilde(ruta: string): string {
+	return ruta === '~' || ruta.startsWith('~/') ? join(casa(), ruta.slice(1)) : ruta;
+}
+
+type Valores = { [clave: string]: unknown };
+
+function buscar(valores: Valores, nombre: string): unknown {
+	return nombre.split('.').reduce<unknown>((v, parte) => (v !== null && typeof v === 'object' ? (v as Valores)[parte] : undefined), valores);
+}
+
+/**
+ * Replaces `{{name}}` and `{{a.b}}`. A name not found directly is looked up in
+ * `valores.vars` and expanded too. Single braces are left alone.
+ */
+export function expandir(plantilla: string, valores: Valores, pila: string[] = []): string {
+	return plantilla.replace(/\{\{\s*([\w.:-]+)\s*\}\}/g, (_, nombre: string) => {
+		const directo = buscar(valores, nombre);
+		// A function is a lazily computed value (e.g. the implemented tests, which read the features dir).
+		if (typeof directo === 'function') return String(directo());
+		if (directo !== undefined && typeof directo !== 'object') return String(directo);
+		const variable = buscar(valores, `vars.${nombre}`);
+		if (typeof variable !== 'string') throw new Error(`bdd-pipeline: la plantilla usa {{${nombre}}}, que no está definido`);
+		if (pila.includes(nombre)) throw new Error(`bdd-pipeline: {{${nombre}}} se usa a sí mismo`);
+		return expandir(variable, valores, [...pila, nombre]);
+	});
+}
+
+/** HOME as it is now (os.homedir() does not see changes to process.env inside a worker thread). */
+export function casa(): string {
+	return process.env.HOME || homedir();
+}

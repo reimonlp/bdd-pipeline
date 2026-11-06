@@ -1,0 +1,17 @@
+{
+  "name": "bdd-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic gates, role sequencing and progress following for a BDD multi-role agent pipeline.",
+  "bin": { "bdd-pipeline": "./bdd-pipeline" },
+  "scripts": {
+    "test": "bb tests/date-mutation.test.clj && vitest run",
+    "test:clj": "bb tests/date-mutation.test.clj",
+    "test:ts": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# bdd-pipeline <command> [args...] — see README.md.
+ROOT=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+exec node "$ROOT/src/cli.ts" "$@"
