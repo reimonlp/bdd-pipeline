@@ -1,0 +1,293 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo';
+
+let raiz: string;
+let repo: string;
+let config: string;
+
+/** Fake npm: logs each call, fails if `falla` exists and prints `salida`. */
+function npmFalso(bin: string): void {
+	const ruta = join(bin, 'npm');
+	writeFileSync(ruta, `#!/bin/bash\necho "npm $*" >> "${raiz}/llamadas"\ncat "${raiz}/salida" 2>/dev/null\n[ ! -f "${raiz}/falla" ]\n`);
+	chmodSync(ruta, 0o755);
+}
+
+/**
+ * Fake npx: like emulators:exec, it really runs the command it gets. Like Playwright,
+ * `--list` fails with «No tests found» for a project listed in `sin-specs`, or with what `error-de-carga`
+ * says plus «No tests found», as Playwright does with a spec that does not load.
+ */
+function npxFalso(bin: string): void {
+	const ruta = join(bin, 'npx');
+	writeFileSync(
+		ruta,
+		`#!/bin/bash
+echo "npx $*" >> "${raiz}/llamadas"
+if [ "$1" = firebase ]; then bash -c "\${@: -1}"; exit $?; fi
+if [ "$1" = playwright ]; then
+	proyecto=$(grep -o -- '--project=[a-z]*' <<<"$*")
+	if [ -f "${raiz}/error-de-carga" ]; then cat "${raiz}/error-de-carga"; [[ "$*" == *--list* ]] && printf 'Error: No tests found.\\nTotal: 0 tests in 0 files\\n'; exit 1; fi
+	if [[ "$*" == *--list* ]]; then
+		if grep -qx -- "$proyecto" "${raiz}/sin-specs" 2>/dev/null; then printf 'Error: No tests found.\\nListing tests:\\nTotal: 0 tests in 0 files\\n'; exit 1; fi
+		cat "${raiz}/listado" 2>/dev/null
+		exit 0
+	fi
+	cat "${raiz}/salida" 2>/dev/null
+	[ ! -f "${raiz}/falla-playwright" ]
+	exit $?
+fi
+cat "${raiz}/salida" 2>/dev/null
+[ ! -f "${raiz}/falla" ]
+`
+	);
+	chmodSync(ruta, 0o755);
+}
+
+/** The real Playwright runs, without the --list ones. */
+function corridasDePlaywright(): string[] {
+	return llamadas().filter((l) => l.startsWith('npx playwright') && !l.includes('--list'));
+}
+
+function correrGate(rol = 'qa', cli = CLI) {
+	const bin = join(raiz, 'bin');
+	const r = spawnSync(process.execPath, [cli, 'gate', rol], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config } });
+	return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+}
+
+function llamadas(): string[] {
+	const ruta = join(raiz, 'llamadas');
+	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim().split('\n') : [];
+}
+
+function commitDe(rol: string, archivo = 'cambio.txt', firma = FIRMA): void {
+	mkdirSync(join(repo, archivo, '..'), { recursive: true });
+	writeFileSync(join(repo, archivo), `${Date.now()}${Math.random()}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-q', '-m', `un cambio\n\nBy ${rol}.\n\n${firma}`);
+}
+
+const commitDeQa = (archivo?: string) => commitDe('qa', archivo);
+
+beforeEach(() => {
+	raiz = directorioTemporal();
+	repo = join(raiz, 'repo');
+	config = escribirConfig(join(raiz, 'bdd-pipeline.config.json'), configEjemplo());
+	mkdirSync(join(raiz, 'bin'));
+	mkdirSync(repo);
+	repoNuevo(repo);
+	git(repo, 'checkout', '-q', '-b', 'wt');
+	npmFalso(join(raiz, 'bin'));
+	npxFalso(join(raiz, 'bin'));
+	commitDeQa();
+});
+
+describe('el gate no repite lo que ya pasó', () => {
+	it('en el mismo commit da OK sin correr ningún paso', () => {
+		expect(correrGate().codigo).toBe(0);
+		const antes = llamadas().length;
+		expect(antes).toBeGreaterThan(0);
+		const segundo = correrGate();
+		expect(segundo.codigo).toBe(0);
+		expect(segundo.salida).toContain('GATE qa: OK (ya pasó en este commit)');
+		expect(llamadas()).toHaveLength(antes);
+	});
+
+	it('con un commit nuevo vuelve a correr los pasos', () => {
+		correrGate();
+		commitDeQa();
+		const antes = llamadas().length;
+		const segundo = correrGate();
+		expect(segundo.salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it.each(['paquete-actual', 'base-de-feature'])('si cambia tmp/%s vuelve a correr los pasos', (anotado) => {
+		correrGate();
+		writeFileSync(join(repo, 'tmp', anotado), 'otro\n');
+		const antes = llamadas().length;
+		expect(correrGate().salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('si cambia el propio gate vuelve a correr los pasos', () => {
+		correrGate();
+		const copia = join(raiz, 'copia');
+		cpSync(join(CLI, '..'), join(copia, 'src'), { recursive: true });
+		const gate = join(copia, 'src/gate.ts');
+		writeFileSync(gate, `${readFileSync(gate, 'utf8')}\n// otra versión\n`);
+		const antes = llamadas().length;
+		expect(correrGate('qa', join(copia, 'src/cli.ts')).salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('si cambia la config vuelve a correr los pasos', () => {
+		correrGate();
+		writeFileSync(config, `${readFileSync(config, 'utf8')}\n`);
+		const antes = llamadas().length;
+		expect(correrGate().salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('sin base anotada, si cambia lo que se compara contra v2 vuelve a correr los pasos', () => {
+		correrGate();
+		git(repo, 'branch', '-f', 'v2', 'HEAD');
+		const antes = llamadas().length;
+		expect(correrGate().salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('borrar la marca fuerza una corrida nueva', () => {
+		correrGate();
+		rmSync(join(repo, 'tmp/gate-verde-qa'));
+		const antes = llamadas().length;
+		expect(correrGate().salida).not.toContain('ya pasó');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('una falla no queda guardada como verde', () => {
+		writeFileSync(join(raiz, 'falla'), '');
+		const fallida = correrGate();
+		expect(fallida.codigo).toBe(1);
+		expect(fallida.salida).toContain('GATE qa: FALLA en test:unit');
+		rmSync(join(raiz, 'falla'));
+		const siguiente = correrGate();
+		expect(siguiente.codigo).toBe(0);
+		expect(siguiente.salida).not.toContain('ya pasó');
+	});
+
+	it('con el árbol sucio falla aunque ya hubiera pasado', () => {
+		correrGate();
+		writeFileSync(join(repo, 'cambio.txt'), 'sin commitear\n');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('hay cambios sin commitear');
+	});
+});
+
+describe('la suite de los specs cambiados', () => {
+	const SPEC = 'e2e/nuevo.spec.ts';
+
+	it('corre ui y después pwa sin arrastrar dependencias', () => {
+		commitDeQa(SPEC);
+		writeFileSync(join(raiz, 'salida'), `  ✓  1 [ui] › ${SPEC}:3:1 › un flujo (1.0s)\n`);
+		expect(correrGate().codigo).toBe(0);
+		const corridas = corridasDePlaywright();
+		expect(corridas).toHaveLength(2);
+		expect(corridas[0]).toContain('--project=ui');
+		expect(corridas[1]).toContain('--project=pwa --no-deps');
+	});
+
+	it('no levanta un proyecto que no tiene ninguno de los specs', () => {
+		commitDeQa(SPEC);
+		writeFileSync(join(raiz, 'sin-specs'), '--project=pwa\n');
+		writeFileSync(join(raiz, 'salida'), `  ✓  1 [ui] › ${SPEC}:3:1 › un flujo (1.0s)\n`);
+		expect(correrGate().codigo).toBe(0);
+		const corridas = corridasDePlaywright();
+		expect(corridas).toHaveLength(1);
+		expect(corridas[0]).toContain('--project=ui');
+	});
+
+	it('un test cuyo título menciona «No tests found» no hace saltear su proyecto', () => {
+		commitDeQa(SPEC);
+		writeFileSync(join(raiz, 'listado'), `  [ui] › ${SPEC}:3:1 › avisa No tests found\nTotal: 1 test in 1 file\n`);
+		writeFileSync(join(raiz, 'salida'), `  ✓  1 [ui] › ${SPEC}:3:1 › avisa No tests found (1.0s)\n`);
+		expect(correrGate().codigo).toBe(0);
+		expect(corridasDePlaywright()[0]).toContain('--project=ui');
+	});
+
+	it('si falla un test, el gate falla aunque el otro proyecto no tenga specs', () => {
+		commitDeQa(SPEC);
+		writeFileSync(join(raiz, 'sin-specs'), '--project=pwa\n');
+		writeFileSync(join(raiz, 'salida'), `  ✓  1 [ui] › ${SPEC}:3:1 › un flujo (1.0s)\n`);
+		writeFileSync(join(raiz, 'falla-playwright'), '');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(existsSync(join(repo, 'tmp/gate-verde-qa'))).toBe(false);
+	});
+
+	it.each(['SyntaxError: e2e/nuevo.spec.ts: Unexpected token (3:1)', "Error: Cannot find module 'e2e/no-existe'"])('un spec que no carga muestra su error real: %s', (error) => {
+		commitDeQa(SPEC);
+		const ruidoDelServidor = Array.from({ length: 40 }, (_, i) => `[WebServer] línea ${i}`).join('\n');
+		writeFileSync(join(raiz, 'error-de-carga'), `${error}\n${ruidoDelServidor}\n`);
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain(error);
+		expect(existsSync(join(repo, 'tmp/gate-verde-qa'))).toBe(false);
+	});
+
+	it('falla si un spec cambiado no corrió ningún test, y no lo guarda como verde', () => {
+		commitDeQa(SPEC);
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain(`no corrió ningún test: ${SPEC}`);
+		expect(existsSync(join(repo, 'tmp/gate-verde-qa'))).toBe(false);
+	});
+
+	it('un spec con todos sus tests salteados tampoco cuenta como corrido', () => {
+		commitDeQa(SPEC);
+		writeFileSync(join(raiz, 'salida'), `  -  1 [ui] › ${SPEC}:3:1 › un flujo\n`);
+		expect(correrGate().codigo).toBe(1);
+	});
+});
+
+describe('la config decide', () => {
+	const conConfig = (cambios: Parameters<typeof configEjemplo>[0]) => escribirConfig(config, configEjemplo(cambios));
+
+	it('los pasos de cada rol y sus comandos', () => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		conConfig({ gate: { ...gate, steps: { ...gate.steps, propio: { command: 'npm run propio --silent' } }, roles: { ...gate.roles, qa: { steps: ['propio'] } } } });
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('✓ propio');
+		expect(llamadas()).toEqual(['npm run propio --silent']);
+	});
+
+	it('la rama de integración contra la que se miden los cambios', () => {
+		git(repo, 'branch', '-m', 'v2', 'main');
+		conConfig({ branches: { integration: 'main', worktree: 'wt' } });
+		commitDeQa('e2e/nuevo.spec.ts');
+		const r = correrGate();
+		expect(r.salida).toContain('no corrió ningún test: e2e/nuevo.spec.ts');
+	});
+
+	it('la ruta de las herramientas externas', () => {
+		const mutator = join(raiz, 'herramientas/mi-mutator');
+		mkdirSync(join(mutator, '..'));
+		writeFileSync(mutator, `#!/bin/bash\necho "mutator \${@: -1}" >> "${raiz}/llamadas"\necho 'Total 3 0 0 3'\n`);
+		chmodSync(mutator, 0o755);
+		const ejemplo = configEjemplo();
+		conConfig({ tools: { ...(ejemplo.tools as object), mutator } });
+		commitDe('hardener', 'src/lib/core/regla.ts');
+		const r = correrGate('hardener');
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('✓ mutator src/lib/core/regla.ts');
+		expect(llamadas()).toContain('mutator src/lib/core/regla.ts');
+	});
+
+	it('las rutas del proyecto: el directorio de temporales', () => {
+		conConfig({ paths: { ...(configEjemplo().paths as object), tmp: 'tmp/otro' } });
+		mkdirSync(join(repo, 'tmp/otro'));
+		expect(correrGate().codigo).toBe(0);
+		expect(existsSync(join(repo, 'tmp/otro/gate-verde-qa'))).toBe(true);
+		expect(readFileSync(join(repo, 'tmp/otro/progreso.log'), 'utf8')).toMatch(/qa: gate: OK$/m);
+	});
+
+	it('el trailer que tiene que llevar el commit', () => {
+		conConfig({ gate: { ...(configEjemplo().gate as object), trailer: '^Firmado: .+$' } });
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('el último commit no tiene el trailer Co-Authored-By');
+		commitDe('qa', 'cambio.txt', 'Firmado: alguien');
+		expect(correrGate().codigo).toBe(0);
+	});
+
+	it('un rol que no está en la config es un error de uso con los roles de la config', () => {
+		const r = correrGate('otro');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toBe('uso: node scripts/gate.ts <analyst|spec-writer|gherkin-writer|core|acceptance|ui|cleaner|architect|hardener|qa>\n');
+	});
+});

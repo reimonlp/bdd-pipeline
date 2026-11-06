@@ -1,0 +1,301 @@
+// bdd-pipeline gate <rol> — the deterministic gate of each pipeline role.
+//
+// Runs, in the current directory (the role's worktree), exactly what the role
+// has to leave green, and exits 0 if everything passes or 1 with the first
+// failing step and the tail of its output. The SubagentStop hook
+// (bdd-pipeline hook) and the orchestrator call it; roles may run it before
+// reporting. Features listed in the pending file (specified, not implemented
+// yet) do not count for acceptance. If the gate already passed on this commit
+// with this engine and this config, it does not repeat the steps
+// (<tmp>/gate-verde-<rol>; deleting that file forces a run). It logs its steps
+// in <tmp>/progreso.log. Every project fact comes from bdd-pipeline.config.json.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir } from './config.ts';
+
+interface Paso {
+	nombre: string;
+	comando: string;
+	/** What an exit 0 does not guarantee: returns the problem, if any. */
+	verificar?: (salida: string) => string | undefined;
+}
+
+let config: Config;
+
+const tmp = (archivo: string) => join(config.paths.tmp, archivo);
+/** The package of the feature in progress: the orchestrator writes its path here when the feature starts. */
+const paqueteActualRuta = () => tmp('paquete-actual');
+/** The package and the commit where its implementation started: written by `bdd-pipeline next`. */
+const baseDeFeatureRuta = () => tmp('base-de-feature');
+
+function correr(comando: string): { ok: boolean; salida: string } {
+	const r = spawnSync('bash', ['-c', comando], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+
+function lineas(comando: string): string[] {
+	return correr(comando).salida.split('\n').filter((l) => l.trim() !== '');
+}
+
+/** A rework moves the integration branch mid-chain: the merge-base only applies when there is no base recorded for the current package. */
+function baseDeLaFeature(): string {
+	if (existsSync(baseDeFeatureRuta()) && existsSync(paqueteActualRuta())) {
+		const [paquete, sha] = readFileSync(baseDeFeatureRuta(), 'utf8').split('\n');
+		if (sha && paquete === readFileSync(paqueteActualRuta(), 'utf8').trim()) return sha;
+	}
+	return `$(git merge-base ${config.branches.integration} HEAD)`;
+}
+
+/** Files changed since the feature started. */
+function cambiados(): string[] {
+	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);
+}
+
+function pendientes(): Set<string> {
+	if (!existsSync(config.paths.pending)) return new Set();
+	return new Set(readFileSync(config.paths.pending, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#')));
+}
+
+const stemDeFeature = (archivo: string) => archivo.replace(/\.feature$/, '');
+
+/** The generated tests of the implemented features (without the pending ones). */
+function generadosImplementados(): string[] {
+	const fuera = pendientes();
+	const { featuresDir, generatedDir, generatedSuffix } = config.acceptance;
+	return readdirSync(featuresDir)
+		.filter((f) => f.endsWith('.feature') && !fuera.has(stemDeFeature(f)))
+		.map((f) => join(generatedDir, `${stemDeFeature(f)}${generatedSuffix}`));
+}
+
+/** The values a step template can use: tools.*, the config vars and the implemented tests (computed only when used). */
+function valores(extra: Record<string, string> = {}) {
+	let implementados: string | undefined;
+	return {
+		...extra,
+		tools: config.tools,
+		vars: config.gate.vars,
+		implementedTests: () => (implementados ??= generadosImplementados().join(' '))
+	};
+}
+
+/** Without coverage the mutator marks everything as uncovered and exits 0: a file with sites and no mutant run was not measured. */
+function sinMutantesMedidos(salida: string): string | undefined {
+	const total = /^Total\s+(\d+)\s+(\d+)\s+\d+\s+(\d+)/m.exec(salida);
+	if (!total) return 'el mutator no escribió su tabla de resultados';
+	const [killed, survived, sitios] = total.slice(1).map(Number);
+	return sitios > 0 && killed + survived === 0 ? `ningún mutante medido de ${sitios} sitios: revisá la cobertura` : undefined;
+}
+
+const VERIFICACIONES = { mutantsMeasured: sinMutantesMedidos };
+
+/** Each spec belongs to one project and a project without specs is skipped: a spec without tests would make none fail. */
+function specsSinCorrer(specs: string[]): (salida: string) => string | undefined {
+	return (salida) => {
+		const corridos = salida.split('\n').filter((l) => l.includes('✓'));
+		const faltan = specs.filter((s) => !corridos.some((l) => l.includes(s)));
+		return faltan.length > 0 ? `no corrió ningún test: ${faltan.join(', ')}` : undefined;
+	};
+}
+
+function suitePlaywright(definicion: { match: string; wrapper?: string; projects: string[] }): Paso[] {
+	const patron = new RegExp(definicion.match);
+	const specs = cambiados().filter((f) => patron.test(f) && existsSync(f));
+	if (specs.length === 0) return [];
+	// Filtering a project with dependencies without --no-deps also runs its dependency. The && order keeps the projects in config order.
+	const lista = specs.join(' ');
+	// A project without any of these specs does not start its webServer nor its build. A spec that does not load also says «No tests found»,
+	// together with its error: it is skipped only if that is the only error; otherwise it runs anyway so the error shows.
+	const soloSinSpecs = `awk '/Error/ && !/^Error: No tests found/ { otro = 1 } /^Error: No tests found/ { vacio = 1 } END { exit !(vacio && !otro) }'`;
+	const enProyecto = (proyecto: string) => `{ npx playwright test --list ${proyecto} ${lista} 2>&1 | ${soloSinSpecs} || npx playwright test ${proyecto} ${lista}; }`;
+	const proyectos = definicion.projects.map(enProyecto).join(' && ');
+	const comando = definicion.wrapper ? `${definicion.wrapper} "${proyectos}"` : proyectos;
+	return [{ nombre: `playwright ${lista}`, comando, verificar: specsSinCorrer(specs) }];
+}
+
+function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string | undefined): Paso[] {
+	switch (definicion.kind) {
+		case undefined:
+		case 'command':
+			return [{ nombre, comando: expandir(definicion.command, valores()) }];
+		case 'perChangedFile': {
+			const patron = new RegExp(definicion.match);
+			const excluido = definicion.exclude ? new RegExp(definicion.exclude) : undefined;
+			const fuera = definicion.skipPending ? pendientes() : new Set<string>();
+			const featuresDir = `${config.acceptance.featuresDir}/`;
+			const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
+			return cambiados()
+				.filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f))
+				.map((file) => ({
+					nombre: expandir(definicion.name, valores({ file })),
+					comando: expandir(definicion.command, valores({ file })),
+					verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined
+				}));
+		}
+		case 'perPackageFeature':
+			return paquete
+				? artefactos(paquete).map(({ feature: file }) => ({ nombre: expandir(definicion.name, valores({ file })), comando: expandir(definicion.command, valores({ file })) }))
+				: [];
+		case 'playwright':
+			return suitePlaywright(definicion);
+	}
+}
+
+function pasos(rol: string): Paso[] {
+	const paquete = paqueteActual();
+	return config.gate.roles[rol].steps.flatMap((nombre) => {
+		const definicion = config.gate.steps[nombre];
+		if (!definicion) throw new Error(`bdd-pipeline: el rol ${rol} usa el paso ${nombre}, que no está en gate.steps`);
+		return pasosDe(nombre, definicion, paquete);
+	});
+}
+
+function paqueteActual(): string | undefined {
+	if (!existsSync(paqueteActualRuta())) return undefined;
+	const ruta = readFileSync(paqueteActualRuta(), 'utf8').trim();
+	return existsSync(ruta) ? ruta : undefined;
+}
+
+/** The `## …` sections of the package, by title. */
+function secciones(paquete: string): Map<string, string> {
+	const partes = readFileSync(paquete, 'utf8').split(/^## /m).slice(1);
+	return new Map(partes.map((p) => [p.slice(0, p.indexOf('\n')).trim(), p]));
+}
+
+/** The features listed in `## Artefactos` (Gherkin line), with the S# each one covers. */
+function artefactos(paquete: string): { feature: string; specs: string[] }[] {
+	const linea = secciones(paquete).get('Artefactos')?.split('\n').find((l) => l.includes('Gherkin:')) ?? '';
+	const dir = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return [...linea.matchAll(new RegExp(`\`(${dir}\\/[^\`]+\\.feature)\`\\s*\\(([^)]*)\\)`, 'g'))].map((m) => ({ feature: m[1], specs: m[2].match(/S\d+/g) ?? [] }));
+}
+
+type Verificacion = (paquete: string) => string | undefined;
+
+const normalizar = (texto: string) => texto.replace(/\s+/g, ' ');
+
+/** Each `S#` in `## Specs` quotes a rule of the spec verbatim. */
+const specsTextuales: Verificacion = (paquete) => {
+	const specs = secciones(paquete).get('Specs') ?? '';
+	const citas = [...specs.matchAll(/\*\*(S\d+)\*\*[^«]*«([\s\S]*?)»/g)];
+	if (citas.length === 0) return '## Specs no tiene ningún S# con su cita «…»';
+	const spec = normalizar(readFileSync(config.paths.spec, 'utf8'));
+	const fuera = citas.filter(([, , cita]) => !spec.includes(normalizar(cita))).map(([, s]) => s);
+	return fuera.length > 0 ? `estas citas no están textuales en ${config.paths.spec}: ${fuera.join(', ')}` : undefined;
+};
+
+const conLog: Verificacion = (paquete) => (/^- L1 /m.test(secciones(paquete).get('Log') ?? '') ? undefined : '## Log no tiene L1 con el pedido del usuario');
+
+/** Each S# is covered by some feature, each feature exists and is pending, and each implementation role with a surface has it. */
+const gherkinCompleto: Verificacion = (paquete) => {
+	const specs = [...(secciones(paquete).get('Specs') ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
+	const lista = artefactos(paquete);
+	if (lista.length === 0) return `## Artefactos no lista features con sus S# («\`${config.acceptance.featuresDir}/x.feature\` (S1, S2)»)`;
+	const cubiertos = new Set(lista.flatMap((a) => a.specs));
+	const sinCubrir = specs.filter((s) => !cubiertos.has(s));
+	if (sinCubrir.length > 0) return `estos S# no los cubre ningún feature en ## Artefactos: ${sinCubrir.join(', ')}`;
+	const faltan = lista.filter((a) => !existsSync(a.feature)).map((a) => a.feature);
+	if (faltan.length > 0) return `estos features no existen: ${faltan.join(', ')}`;
+	const fuera = pendientes();
+	const sinPendiente = lista.map((a) => stemDeFeature(a.feature.slice(`${config.acceptance.featuresDir}/`.length))).filter((f) => !fuera.has(f));
+	if (sinPendiente.length > 0) return `agregá a ${config.paths.pending}: ${sinPendiente.join(', ')}`;
+	const sinSuperficie = config.roles.withSurface.filter((r) => !secciones(paquete).get(r)?.includes('**Puede editar**'));
+	return sinSuperficie.length > 0 ? `faltan las secciones con **Puede editar** de: ${sinSuperficie.join(', ')}` : undefined;
+};
+
+const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = { log: conLog, specsQuoted: specsTextuales, gherkinComplete: gherkinCompleto };
+
+/** The role left its work committed: clean tree and the last commit signed by the role. */
+function commitDelRol(rol: string): string | undefined {
+	if (correr('git status --porcelain').salida.trim() !== '') return 'hay cambios sin commitear';
+	const mensaje = correr('git log -1 --format=%B').salida;
+	if (!mensaje.includes(`By ${rol}.`)) return `el último commit no dice "By ${rol}."`;
+	if (!new RegExp(config.gate.trailer, 'm').test(mensaje)) return 'el último commit no tiene el trailer Co-Authored-By (la línea Firma: del prompt)';
+	return undefined;
+}
+
+/** The backticked paths of the role section's «Puede editar» line; a path ending in / is a directory. */
+function superficie(rol: string): string[] | undefined {
+	const paquete = paqueteActual();
+	if (!paquete) return undefined;
+	const fija = config.roles.fixedSurfaces[rol];
+	if (fija) return [...fija, paquete];
+	const seccion = readFileSync(paquete, 'utf8').split(/^## /m).find((s) => s.startsWith(`${rol}\n`));
+	const linea = seccion?.split('\n').find((l) => l.includes('**Puede editar**'));
+	return linea ? [...linea.matchAll(/`([^`]+)`/g)].map((m) => m[1]) : undefined;
+}
+
+function permitido(archivo: string, rutas: string[]): boolean {
+	return rutas.some((r) => (r.endsWith('/') ? archivo.startsWith(r) : new RegExp(`^${r.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')}$`).test(archivo)));
+}
+
+/** The role's commit touches only what its package section allows (plus the manifests the tools write). */
+function fueraDeSuperficie(rol: string): string | undefined {
+	if (!config.roles.withSurface.includes(rol) && !config.roles.fixedSurfaces[rol]) return undefined;
+	const rutas = superficie(rol);
+	if (!rutas) return undefined;
+	const fuera = lineas('git diff --name-only HEAD~1 HEAD').filter((f) => !config.gate.toolOwned.some((t) => f.startsWith(t)) && !permitido(f, rutas));
+	return fuera.length > 0 ? `el commit toca archivos fuera de tu sección del paquete: ${fuera.join(', ')}` : undefined;
+}
+
+/** Everything that decides the result of the steps: with a clean tree, if it did not change, repeating them gives no new information. */
+function huella(): string {
+	const hash = createHash('sha256');
+	for (const modulo of ['./gate.ts', './config.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	hash.update(config.texto).update(correr(`git rev-parse HEAD ${baseDeLaFeature()}`).salida);
+	for (const anotado of [paqueteActualRuta(), baseDeFeatureRuta()]) if (existsSync(anotado)) hash.update(readFileSync(anotado));
+	return hash.digest('hex');
+}
+
+/** One line for the orchestrator's Monitor (bdd-pipeline follow). */
+function anotar(rol: string, mensaje: string): void {
+	if (existsSync(config.paths.tmp)) appendFileSync(tmp('progreso.log'), `${new Date().toTimeString().slice(0, 5)} ${rol}: gate: ${mensaje}\n`);
+}
+
+export function main(args: string[]): number {
+	config = cargarConfig();
+	const rol = args[0];
+	if (!rol || !Object.hasOwn(config.gate.roles, rol)) {
+		console.error(`uso: ${config.commands.gate} <${Object.keys(config.gate.roles).join('|')}>`);
+		return 1;
+	}
+	const paquete = paqueteActual();
+	const chequeos = (config.gate.roles[rol].checks ?? []).map((c) => VERIFICACIONES_DEL_PAQUETE[c]);
+	if (chequeos.length > 0 && !paquete) {
+		console.error(`GATE ${rol}: FALLA — no hay paquete actual (${paqueteActualRuta()})`);
+		return 1;
+	}
+	const sinCommit = commitDelRol(rol) ?? fueraDeSuperficie(rol) ?? chequeos.map((c) => c(paquete as string)).find((e) => e !== undefined);
+	if (sinCommit) {
+		console.error(`GATE ${rol}: FALLA — ${sinCommit}`);
+		return 1;
+	}
+	const verde = tmp(`gate-verde-${rol}`);
+	const actual = huella();
+	if (existsSync(verde) && readFileSync(verde, 'utf8') === actual) {
+		anotar(rol, 'ya pasó en este commit, no se repite');
+		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
+		return 0;
+	}
+	try {
+		for (const paso of pasos(rol)) {
+			anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
+			const { ok, salida } = correr(paso.comando);
+			const problema = ok ? paso.verificar?.(salida) : undefined;
+			if (!ok || problema) {
+				anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
+				console.error(`GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}`);
+				return 1;
+			}
+			console.log(`✓ ${paso.nombre}`);
+		}
+	} finally {
+		// The tools rewrite their manifests when they run; the gate only measures.
+		correr(`git checkout -- ${config.gate.manifests.join(' ')}`);
+	}
+	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
+	anotar(rol, 'OK');
+	console.log(`GATE ${rol}: OK`);
+	return 0;
+}
