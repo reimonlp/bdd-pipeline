@@ -66,7 +66,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. |
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
-| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceEntry`, `mutationWorkDir`. |
+| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`. |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
 | `gate.trailer` | Multiline regex the role's last commit must match. |
 | `gate.failureLines` | Output lines shown for a failing step. |
@@ -112,6 +112,18 @@ export const steps: { pattern: RegExp; run: (world: World, ...values: string[]) 
 Each step's text must match exactly one `pattern`; a capture that is a
 `<placeholder>` is replaced by the example's value. Point the project's Vitest
 `acceptance` project at `<generatedDir>/**/*.test.ts`.
+
+`acceptance-mutate` filters equivalent mutations with the project's
+`acceptance.equivalenceModule`, which exports:
+
+```ts
+export function esEquivalente(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean;
+```
+
+It writes `tmp/mutation-equivalence-entry.ts` (that module bound to
+`src/acceptance/mutation-equivalence.ts`) and bundles it with the project's
+`npx esbuild` into `tmp/mutation-equivalence.mjs`, which the mutation filter runs.
+The IR types (`Feature`, `Scenario`, `Step`, `Example`) are in `src/acceptance/ir.ts`.
 
 ## Example
 

@@ -40,7 +40,7 @@
 		"stepsModule": "acceptance/steps/index.ts",
 		"generateCommand": ["npm", "run", "--silent", "acceptance:generate"],
 		"runCommand": ["npx", "vitest", "run", "--project", "acceptance"],
-		"equivalenceEntry": "scripts/mutation-equivalence.ts",
+		"equivalenceModule": "acceptance/equivalence.ts",
 		"mutationWorkDir": "tmp/acceptance-mutation"
 	},
 	"gate": {

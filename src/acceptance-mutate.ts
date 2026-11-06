@@ -2,9 +2,13 @@
 // Runs the APS gherkin-mutator on one feature with the persistent runner adapter
 // (src/acceptance-runner-worker.ts) and the project's equivalence filter.
 import { spawnSync } from 'node:child_process';
-import { basename, join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderEntrada } from './acceptance/mutation-equivalence.ts';
 import { cargarConfig, sinTilde } from './config.ts';
+
+const ENTRADA = 'tmp/mutation-equivalence-entry.ts';
 
 const FILTRO = fileURLToPath(new URL('../clj/mutation-filter.clj', import.meta.url));
 // APS splits --runner-worker on whitespace: the bdd-pipeline path must not contain spaces.
@@ -27,11 +31,14 @@ export function main(args: string[]): number {
 	const build = spawnSync(generar, generarArgs, { stdio: 'inherit' });
 	if (build.status !== 0) return build.status ?? 1;
 
-	// The equivalence filter uses the project's step handlers (TypeScript without extensions): bundle it once.
-	// The bundle path is the seam mutation-filter.clj reads.
+	// The filter is bdd-pipeline's shim bound to the project's equivalence module (TypeScript
+	// that may import without extensions): bundle both once. The bundle path is the seam
+	// mutation-filter.clj reads.
+	mkdirSync('tmp', { recursive: true });
+	writeFileSync(ENTRADA, renderEntrada(resolve(acceptance.equivalenceModule)));
 	const bundle = spawnSync(
 		'npx',
-		['esbuild', acceptance.equivalenceEntry, '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs'],
+		['esbuild', ENTRADA, '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs'],
 		{ stdio: 'inherit' }
 	);
 	if (bundle.status !== 0) return bundle.status ?? 1;

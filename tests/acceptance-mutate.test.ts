@@ -4,9 +4,11 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { proyectoDeAceptacion } from './proyecto-de-aceptacion.ts';
 
 const FILTRO = resolve('clj/mutation-filter.clj');
 const WORKER = resolve('src/acceptance-runner-worker.ts');
+const SHIM = resolve('src/acceptance/mutation-equivalence.ts');
 const APS = join(homedir(), 'Work/Acceptance-Pipeline-Specification/bb.edn');
 
 let raiz: string;
@@ -53,7 +55,7 @@ describe('acceptance-mutate', () => {
 	it('genera, empaqueta el filtro del proyecto y corre gherkin-mutator con el filtro y el worker de bdd-pipeline', () => {
 		expect(correr(['una.feature', '--level', 'soft']).codigo).toBe(0);
 		expect(registro('npm')).toEqual(['run', '--silent', 'acceptance:generate']);
-		expect(registro('npx')).toEqual(['esbuild', 'scripts/mutation-equivalence.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs']);
+		expect(registro('npx')).toEqual(['esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs']);
 		expect(registro('bb')).toEqual([
 			'--config', join(raiz, 'Work/Acceptance-Pipeline-Specification/bb.edn'),
 			'-f', FILTRO,
@@ -70,6 +72,35 @@ describe('acceptance-mutate', () => {
 		]);
 	});
 
+	it('el filtro que empaqueta une el shim de bdd-pipeline con el módulo de equivalencias del proyecto', () => {
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence-entry.ts'), 'utf8')).toBe(
+			[
+				'// Generado por bdd-pipeline acceptance-mutate. No editar.',
+				`import { esEquivalente } from ${JSON.stringify(join(proyecto, 'acceptance/equivalence.ts'))};`,
+				`import { filtrarEquivalentes } from ${JSON.stringify(SHIM)};`,
+				'',
+				'filtrarEquivalentes(esEquivalente);',
+				''
+			].join('\n')
+		);
+	});
+
+	it('el filtro lee {feature, candidates} por stdin y escribe los índices equivalentes según el proyecto', () => {
+		proyectoDeAceptacion(proyecto);
+		config = escribirConfig(config, configEjemplo());
+		expect(correr(['saludo.feature']).codigo).toBe(0);
+		const feature = { name: 'Saludo', scenarios: [{ name: 'Saludar', steps: [], examples: [{ nombre: 'Ana', saludo: 'Hola Ana' }] }] };
+		const candidates = [
+			{ scenario: 0, example: 0, key: 'saludo', mutated: 'Hola Luis' },
+			{ scenario: 0, example: 0, key: 'saludo', mutated: 'Chau Ana' },
+			{ scenario: 0, example: 0, key: 'nombre', mutated: 'Luis' }
+		];
+		const r = spawnSync(process.execPath, ['tmp/mutation-equivalence-entry.ts'], { cwd: proyecto, encoding: 'utf8', input: JSON.stringify({ feature, candidates }) });
+		expect(r.stderr).toBe('');
+		expect(r.stdout).toBe('[0]');
+	});
+
 	it('si falla la generación no sigue', () => {
 		falso('npm', 3);
 		expect(correr(['features/una.feature']).codigo).toBe(3);
@@ -77,11 +108,11 @@ describe('acceptance-mutate', () => {
 	});
 
 	it('la config decide los comandos, las rutas y la herramienta APS', () => {
-		const acceptance = { ...(configEjemplo().acceptance as object), featuresDir: 'specs', generatedDir: 'gen', generateCommand: ['npm', 'run', 'gen'], equivalenceEntry: 'eq.ts', mutationWorkDir: 'tmp/mut' };
+		const acceptance = { ...(configEjemplo().acceptance as object), featuresDir: 'specs', generatedDir: 'gen', generateCommand: ['npm', 'run', 'gen'], equivalenceModule: 'eq.ts', mutationWorkDir: 'tmp/mut' };
 		config = escribirConfig(config, configEjemplo({ acceptance, tools: { ...(configEjemplo().tools as object), apsBbEdn: '/aps/bb.edn' } }));
 		expect(correr(['una.feature', '--workers', '2']).codigo).toBe(0);
 		expect(registro('npm')).toEqual(['run', 'gen']);
-		expect(registro('npx')[1]).toBe('eq.ts');
+		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence-entry.ts'), 'utf8')).toContain(`import { esEquivalente } from ${JSON.stringify(join(proyecto, 'eq.ts'))};`);
 		const bb = registro('bb');
 		expect(bb.slice(0, 10)).toEqual(['--config', '/aps/bb.edn', '-f', FILTRO, '--feature', 'specs/una.feature', '--work-dir', 'tmp/mut/una', '--generated-dir', 'gen']);
 		expect(bb.join(' ')).toContain('--status-interval 30s --timeout 30m --workers 2');
