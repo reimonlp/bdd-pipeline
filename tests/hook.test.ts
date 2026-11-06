@@ -1,0 +1,124 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo';
+
+let home: string;
+let principal: string;
+let worktree: string;
+
+/** The example config with every role's steps replaced by one that fails while `<home>/falla` exists. */
+function config(cambios: Parameters<typeof configEjemplo>[0] = {}): void {
+	const ejemplo = configEjemplo();
+	const gate = ejemplo.gate as { roles: Record<string, unknown> };
+	const roles = Object.fromEntries(Object.keys(gate.roles).map((r) => [r, { steps: ['propio'] }]));
+	const steps = { propio: { command: `if [ -f ${home}/falla ]; then echo "salida del gate"; exit 1; fi` } };
+	escribirConfig(join(principal, 'bdd-pipeline.config.json'), configEjemplo({ gate: { ...gate, steps, roles }, ...cambios }));
+	git(principal, 'add', '-A');
+	git(principal, 'commit', '-q', '-m', `config\n\nBy spec-writer.\n\n${FIRMA}`);
+}
+
+function hook(entrada: unknown, entorno: Record<string, string> = { CLAUDE_PROJECT_DIR: principal }) {
+	const env = { ...process.env, HOME: home, ...entorno };
+	delete env.BDD_PIPELINE_CONFIG;
+	if (!('CLAUDE_PROJECT_DIR' in entorno)) delete env.CLAUDE_PROJECT_DIR;
+	const r = spawnSync(process.execPath, [CLI, 'hook'], { cwd: principal, input: typeof entrada === 'string' ? entrada : JSON.stringify(entrada), encoding: 'utf8', env });
+	return { codigo: r.status, stderr: r.stderr, stdout: r.stdout };
+}
+
+beforeEach(() => {
+	home = directorioTemporal();
+	principal = join(home, 'Work/tareas-hogar');
+	worktree = join(home, 'Work/tareas-hogar-worktrees/pipeline');
+	for (const repo of [principal, worktree]) {
+		mkdirSync(repo, { recursive: true });
+		repoNuevo(repo);
+	}
+	git(worktree, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy core.\n\n${FIRMA}`);
+	config();
+});
+
+describe('el hook SubagentStop', () => {
+	it('un agente que no es un rol del pipeline termina sin correr nada', () => {
+		const r = hook({ agent_type: 'Explore', agent_id: 'a1' });
+		expect(r.codigo).toBe(0);
+		expect(existsSync(join(worktree, 'tmp/ultimo-subagent-stop.json'))).toBe(false);
+		expect(existsSync(join(principal, 'tmp/ultimo-subagent-stop.json'))).toBe(false);
+	});
+
+	it('una entrada que no es JSON no bloquea', () => {
+		expect(hook('no es json').codigo).toBe(0);
+	});
+
+	it('con el gate verde deja terminar al rol, en el worktree compartido', () => {
+		const entrada = { agent_type: 'core', agent_id: 'a1' };
+		const r = hook(entrada);
+		expect(r.codigo).toBe(0);
+		expect(r.stderr).toBe('');
+		expect(readFileSync(join(worktree, 'tmp/ultimo-subagent-stop.json'), 'utf8')).toBe(`${JSON.stringify(entrada)}\n`);
+		const log = readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8');
+		expect(log).toMatch(/^\d\d:\d\d core: hook SubagentStop: verificando gate\.\.\.$/m);
+		expect(log).toMatch(/^\d\d:\d\d core: gate: OK$/m);
+		expect(log).toMatch(/^\d\d:\d\d core: hook SubagentStop: gate OK, permitiendo cierre del rol$/m);
+	});
+
+	it('un rol de especificación corre su gate en el checkout principal', () => {
+		writeFileSync(join(home, 'falla'), '');
+		const r = hook({ subagent_type: 'spec-writer', session_id: 's1' });
+		expect(r.codigo).toBe(2);
+		expect(existsSync(join(principal, 'tmp/gate-bloqueos-s1'))).toBe(true);
+		expect(existsSync(join(worktree, 'tmp/ultimo-subagent-stop.json'))).toBe(false);
+	});
+
+	it('con el gate en rojo devuelve el error al rol, y tras 3 bloqueos lo deja parar', () => {
+		writeFileSync(join(home, 'falla'), '');
+		const entrada = { agent_type: 'core', agent_id: 'a1' };
+		for (const n of [1, 2, 3]) {
+			const r = hook(entrada);
+			expect(r.codigo).toBe(2);
+			expect(r.stderr).toContain('GATE core: FALLA en propio\nsalida del gate');
+			expect(r.stderr.endsWith(`\n\nCorregí la falla, commiteá y volvé a terminar. Para correr el gate vos: node ${principal}/scripts/gate.ts core\n`)).toBe(true);
+			expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain(`core: hook SubagentStop: gate falló (intento ${n} de 3), devolviendo errores al subagente`);
+		}
+		expect(hook(entrada).codigo).toBe(0);
+		expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain('core: hook SubagentStop: límite de 3 bloqueos alcanzado, permitiendo parada para revisión');
+	});
+
+	it('cuando el gate vuelve a pasar, el contador de bloqueos se reinicia', () => {
+		writeFileSync(join(home, 'falla'), '');
+		hook({ agent_type: 'core', agent_id: 'a1' });
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(true);
+		rmSync(join(home, 'falla'));
+		expect(hook({ agent_type: 'core', agent_id: 'a1' }).codigo).toBe(0);
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(false);
+	});
+
+	it('sin CLAUDE_PROJECT_DIR usa el checkout principal de la config', () => {
+		writeFileSync(join(home, 'falla'), '');
+		const r = hook({ agent_type: 'spec-writer', agent_id: 'a2' }, {});
+		expect(r.codigo).toBe(2);
+		expect(existsSync(join(principal, 'tmp/gate-bloqueos-a2'))).toBe(true);
+	});
+});
+
+describe('la config decide', () => {
+	it('la ruta del worktree, el límite de bloqueos y el comando que se le sugiere al rol', () => {
+		const otro = join(home, 'otro-wt');
+		mkdirSync(otro);
+		repoNuevo(otro);
+		git(otro, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy qa.\n\n${FIRMA}`);
+		const ejemplo = configEjemplo();
+		config({
+			paths: { ...(ejemplo.paths as object), worktree: '~/otro-wt' },
+			hook: { maxBlocks: 1 },
+			commands: { ...(ejemplo.commands as object), hookGate: 'bdd-pipeline gate' }
+		});
+		writeFileSync(join(home, 'falla'), '');
+		const r = hook({ agent_type: 'qa', agent_id: 'a3' });
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toContain('Para correr el gate vos: bdd-pipeline gate qa\n');
+		expect(readFileSync(join(otro, 'tmp/progreso.log'), 'utf8')).toContain('gate falló (intento 1 de 1)');
+		expect(hook({ agent_type: 'qa', agent_id: 'a3' }).codigo).toBe(0);
+	});
+});

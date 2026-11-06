@@ -1,0 +1,87 @@
+// bdd-pipeline hook — the SubagentStop hook: when a role finishes, run its gate
+// where it works (main checkout for the specification roles, shared worktree for
+// the others). If it fails, exit 2 and the error goes back to the subagent,
+// which keeps working. After hook.maxBlocks blocks of the same subagent it lets
+// it stop, to avoid a loop; the orchestrator sees the failure when verifying.
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cargarConfig, encontrarConfig, expandir, rutaDelProyecto } from './config.ts';
+
+const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
+
+/** jq's `a // b`: the alternative when the value is missing, null or false. */
+function campo(entrada: Record<string, unknown>, ...claves: string[]): string | undefined {
+	for (const clave of claves) {
+		const valor = entrada[clave];
+		if (valor !== undefined && valor !== null && valor !== false) return String(valor);
+	}
+	return undefined;
+}
+
+function leerEntrada(texto: string): Record<string, unknown> {
+	try {
+		const datos = JSON.parse(texto);
+		return datos !== null && typeof datos === 'object' ? datos : {};
+	} catch {
+		return {};
+	}
+}
+
+const reloj = () => new Date().toTimeString().slice(0, 5);
+
+export function main(): number {
+	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
+	const config = cargarConfig(archivo);
+	const proyecto = process.env.CLAUDE_PROJECT_DIR || rutaDelProyecto(config, config.paths.mainCheckout);
+	// $(cat): the trailing newlines go away.
+	const entrada = readFileSync(0, 'utf8').replace(/\n+$/, '');
+	const datos = leerEntrada(entrada);
+	const rol = campo(datos, 'agent_type', 'subagent_type') ?? '';
+	const agente = campo(datos, 'agent_id', 'session_id') ?? 'sin-id';
+	let worktree: string;
+	if (config.roles.specification.includes(rol)) worktree = proyecto;
+	else if (config.roles.implementation.includes(rol)) worktree = rutaDelProyecto(config, config.paths.worktree);
+	else return 0;
+
+	const tmp = join(worktree, config.paths.tmp);
+	const contador = join(tmp, `gate-bloqueos-${agente}`);
+	mkdirSync(tmp, { recursive: true });
+	writeFileSync(join(tmp, 'ultimo-subagent-stop.json'), `${entrada}\n`);
+
+	const anotar = (mensaje: string) => {
+		try {
+			appendFileSync(join(tmp, 'progreso.log'), `${reloj()} ${rol}: hook SubagentStop: ${mensaje}\n`);
+		} catch {
+			// The log is only for the orchestrator's Monitor.
+		}
+	};
+
+	anotar('verificando gate...');
+	// One stream, in write order, as `$(gate 2>&1)` gives it. The gate uses this same config, as the old hook ran the main checkout's gate.
+	const gate = spawnSync('bash', ['-c', '"$0" "$@" 2>&1', process.execPath, CLI, 'gate', rol], {
+		cwd: worktree,
+		encoding: 'utf8',
+		maxBuffer: 256 * 1024 * 1024,
+		env: { ...process.env, BDD_PIPELINE_CONFIG: archivo }
+	});
+	if (gate.status === 0) {
+		rmSync(contador, { force: true });
+		anotar('gate OK, permitiendo cierre del rol');
+		return 0;
+	}
+	const previo = existsSync(contador) ? Number.parseInt(readFileSync(contador, 'utf8'), 10) : 0;
+	const n = (Number.isNaN(previo) ? 0 : previo) + 1;
+	writeFileSync(contador, `${n}\n`);
+	const limite = config.hook.maxBlocks;
+	if (n > limite) {
+		anotar(`límite de ${limite} bloqueos alcanzado, permitiendo parada para revisión`);
+		return 0;
+	}
+	anotar(`gate falló (intento ${n} de ${limite}), devolviendo errores al subagente`);
+	const salida = (gate.stdout ?? '').replace(/\n+$/, '').split('\n').slice(-70).join('\n');
+	const comando = expandir(config.commands.hookGate, { projectDir: proyecto });
+	process.stderr.write(`${salida}\n\nCorregí la falla, commiteá y volvé a terminar. Para correr el gate vos: ${comando} ${rol}\n`);
+	return 2;
+}
