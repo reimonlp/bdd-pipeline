@@ -1,0 +1,196 @@
+// bdd-pipeline doctor — healthcheck and environment diagnostics.
+// Validates config, git branches, worktree link, paths, external tools, and hooks.
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+
+interface ItemDiagnostico {
+	tipo: 'ok' | 'aviso' | 'error';
+	mensaje: string;
+	detalle?: string;
+}
+
+function correrGit(cwd: string, ...args: string[]): { ok: boolean; salida: string } {
+	const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+	return { ok: r.status === 0, salida: (r.stdout || r.stderr || '').trim() };
+}
+
+function hayComando(cmd: string): boolean {
+	const r = spawnSync('which', [cmd], { encoding: 'utf8' });
+	return r.status === 0;
+}
+
+export function main(): number {
+	const cwd = process.cwd();
+	const items: ItemDiagnostico[] = [];
+
+	let archivoConfig: string;
+	try {
+		archivoConfig = encontrarConfig(cwd);
+	} catch (error) {
+		console.error(`✗ Configuración: ${(error as Error).message}`);
+		return 1;
+	}
+
+	let config: ReturnType<typeof cargarConfig>;
+	try {
+		config = cargarConfig(archivoConfig);
+		items.push({ tipo: 'ok', mensaje: `Configuración: OK (${archivoConfig})` });
+	} catch (error) {
+		console.error(`✗ Configuración inválida en ${archivoConfig}: ${(error as Error).message}`);
+		return 1;
+	}
+
+	// 1. Git y ramas
+	const gitCheck = correrGit(cwd, 'rev-parse', '--is-inside-work-tree');
+	if (!gitCheck.ok) {
+		items.push({ tipo: 'error', mensaje: 'Git: el directorio actual no es un repositorio Git' });
+	} else {
+		// Rama de integración
+		const ramaInt = config.branches.integration;
+		const ramaCheck = correrGit(cwd, 'rev-parse', '--verify', ramaInt);
+		if (ramaCheck.ok) {
+			items.push({ tipo: 'ok', mensaje: `Git: rama de integración '${ramaInt}' presente` });
+		} else {
+			items.push({ tipo: 'error', mensaje: `Git: rama de integración '${ramaInt}' no encontrada en el repositorio` });
+		}
+
+		// Worktree
+		const rutaWorktree = rutaDelProyecto(config, config.paths.worktree);
+		const wtList = correrGit(cwd, 'worktree', 'list', '--porcelain');
+		const lineasWt = wtList.salida.split('\n');
+		const worktrees: { ruta: string; rama?: string }[] = [];
+		let actual: { ruta: string; rama?: string } | undefined;
+
+		for (const linea of lineasWt) {
+			if (linea.startsWith('worktree ')) {
+				actual = { ruta: linea.slice('worktree '.length).trim() };
+				worktrees.push(actual);
+			} else if (linea.startsWith('branch ') && actual) {
+				actual.rama = linea.slice('branch '.length).trim().replace(/^refs\/heads\//, '');
+			}
+		}
+
+		const encontrado = worktrees.find((w) => w.ruta === rutaWorktree);
+		if (!encontrado) {
+			items.push({
+				tipo: 'error',
+				mensaje: `Worktree no vinculado en ${rutaWorktree}`,
+				detalle: `Inicializalo con:\n    git worktree add ${config.paths.worktree} -b ${config.branches.worktree} ${config.branches.integration}`
+			});
+		} else if (encontrado.rama && encontrado.rama !== config.branches.worktree) {
+			items.push({
+				tipo: 'aviso',
+				mensaje: `Worktree en ${rutaWorktree} está en la rama '${encontrado.rama}' (configuración espera '${config.branches.worktree}')`
+			});
+		} else {
+			items.push({ tipo: 'ok', mensaje: `Worktree vinculado en ${rutaWorktree} (rama '${config.branches.worktree}')` });
+		}
+	}
+
+	// 2. Archivos y rutas requeridas
+	const specRuta = join(cwd, config.paths.spec);
+	if (existsSync(specRuta)) {
+		items.push({ tipo: 'ok', mensaje: `Archivo de especificación: ${config.paths.spec}` });
+	} else {
+		items.push({ tipo: 'error', mensaje: `Falta archivo de especificación en ${config.paths.spec}` });
+	}
+
+	const pendingRuta = join(cwd, config.paths.pending);
+	if (existsSync(pendingRuta)) {
+		items.push({ tipo: 'ok', mensaje: `Archivo de pendientes: ${config.paths.pending}` });
+	} else {
+		items.push({ tipo: 'aviso', mensaje: `Archivo de pendientes no encontrado en ${config.paths.pending}` });
+	}
+
+	if (config.acceptance?.featuresDir) {
+		const featDir = join(cwd, config.acceptance.featuresDir);
+		if (existsSync(featDir)) {
+			items.push({ tipo: 'ok', mensaje: `Directorio de features: ${config.acceptance.featuresDir}` });
+		} else {
+			items.push({ tipo: 'aviso', mensaje: `Directorio de features no existe: ${config.acceptance.featuresDir}` });
+		}
+	}
+
+	// 3. Herramientas externas (tools.*)
+	for (const [nombre, rutaDeclarada] of Object.entries(config.tools)) {
+		const ruta = rutaDelProyecto(config, rutaDeclarada);
+		if (!existsSync(ruta)) {
+			items.push({ tipo: 'aviso', mensaje: `Herramienta '${nombre}' (${rutaDeclarada}) no existe en ${ruta}` });
+		} else {
+			// Si no es archivo de datos (ej .edn, .json), chequear si es ejecutable
+			if (!ruta.endsWith('.edn') && !ruta.endsWith('.json')) {
+				try {
+					accessSync(ruta, constants.X_OK);
+					items.push({ tipo: 'ok', mensaje: `Herramienta '${nombre}': ejecutable (${ruta})` });
+				} catch {
+					items.push({ tipo: 'aviso', mensaje: `Herramienta '${nombre}' existe pero no tiene permisos de ejecución (+x)` });
+				}
+			} else {
+				items.push({ tipo: 'ok', mensaje: `Herramienta '${nombre}': archivo presente (${ruta})` });
+			}
+		}
+	}
+
+	// 4. Dependencias del sistema
+	if (config.tools.apsBbEdn || Object.values(config.gate.steps).some((s) => 'command' in s && s.command?.includes('bb '))) {
+		if (hayComando('bb')) {
+			items.push({ tipo: 'ok', mensaje: 'Sistema: babashka (bb) disponible' });
+		} else {
+			items.push({ tipo: 'error', mensaje: 'Sistema: falta Babashka (bb) en $PATH (requerido por gherkin-parser y mutación)' });
+		}
+	}
+
+	// 5. Hook SubagentStop
+	const settingsPath = join(cwd, '.claude/settings.json');
+	if (existsSync(settingsPath)) {
+		try {
+			const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+			const stopHooks = settings?.hooks?.SubagentStop ?? [];
+			const tieneHook = stopHooks.some(
+				(g: { hooks?: { command?: string }[] }) => Array.isArray(g.hooks) && g.hooks.some((h) => typeof h.command === 'string' && h.command.includes('bdd-pipeline hook'))
+			);
+			if (tieneHook) {
+				items.push({ tipo: 'ok', mensaje: 'Claude Code: hook SubagentStop conectado' });
+			} else {
+				items.push({
+					tipo: 'aviso',
+					mensaje: 'Claude Code: hook SubagentStop no configurado en .claude/settings.json',
+					detalle: "Corré 'bdd-pipeline install' para conectarlo."
+				});
+			}
+		} catch {
+			items.push({ tipo: 'aviso', mensaje: 'Claude Code: .claude/settings.json no es JSON válido' });
+		}
+	}
+
+	// Imprimir diagnóstico
+	console.log('\n--- Diagnóstico bdd-pipeline doctor ---');
+	let errores = 0;
+	let avisos = 0;
+
+	for (const item of items) {
+		const icono = item.tipo === 'ok' ? '✓' : item.tipo === 'aviso' ? '!' : '✗';
+		console.log(`${icono} ${item.mensaje}`);
+		if (item.detalle) {
+			console.log(`    ${item.detalle.replace(/\n/g, '\n    ')}`);
+		}
+		if (item.tipo === 'error') errores++;
+		if (item.tipo === 'aviso') avisos++;
+	}
+
+	console.log('---------------------------------------');
+	if (errores > 0) {
+		console.log(`Resultado: ${errores} error(es) bloqueante(s), ${avisos} advertencia(s).\n`);
+		return 1;
+	}
+
+	if (avisos > 0) {
+		console.log(`Resultado: TODO OK (${avisos} advertencia(s) no bloqueante(s)).\n`);
+		return 0;
+	}
+
+	console.log('Resultado: TODO OK. El entorno está listo para el pipeline.\n');
+	return 0;
+}
