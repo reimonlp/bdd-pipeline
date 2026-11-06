@@ -58,6 +58,8 @@ export interface Config {
 		featuresDir: string;
 		generatedDir: string;
 		generatedSuffix: string;
+		/** The project's steps module (exports `createWorld` and `steps`), imported by the generated runtime. */
+		stepsModule: string;
 		generateCommand: string[];
 		runCommand: string[];
 		equivalenceEntry: string;

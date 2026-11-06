@@ -1,0 +1,90 @@
+// Writes one Vitest entrypoint per feature, plus the project's runtime module.
+// The entrypoint depends only on the structure (scenarios by index and name)
+// and runs the IR it receives at run time, so a value mutation runs without
+// regenerating.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Feature } from './ir.ts';
+
+const RUNTIME = fileURLToPath(new URL('./runtime.ts', import.meta.url));
+
+export function stemOf(irPath: string): string {
+	return basename(irPath).replace(/\.json$/, '');
+}
+
+export function metadataNameOf(featurePath: string): string {
+	const slug = featurePath
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+	return `${slug}.json`;
+}
+
+export function renderEntrypoint(feature: Feature, irPathFromTest: string): string {
+	const scenarios = feature.scenarios
+		.map((scenario, index) => `\tscenario(feature, ${index}, ${JSON.stringify(scenario.name)});`)
+		.join('\n');
+	return [
+		// The tareas-hogar entrypoints said this before the split; kept so they only differ in the runtime import.
+		'// Generado por acceptance/generator.ts. No editar.',
+		"import { describe } from 'vitest';",
+		"import { loadFeature, scenario } from './runtime';",
+		'',
+		`const feature = loadFeature(new URL(${JSON.stringify(irPathFromTest)}, import.meta.url));`,
+		'',
+		`describe(${JSON.stringify(feature.name)}, () => {`,
+		scenarios,
+		'});',
+		''
+	].join('\n');
+}
+
+/**
+ * The generated `runtime.ts`: bdd-pipeline's runtime (by absolute path) bound to
+ * the project's Vitest and steps module (relative to the generated dir), so the
+ * tests run under the project's Vitest with a single Vitest instance.
+ */
+export function renderRuntime(outputDir: string, stepsModule: string): string {
+	const pasos = relative(outputDir, stepsModule);
+	return [
+		'// Generado por bdd-pipeline generate. No editar.',
+		"import { describe, it } from 'vitest';",
+		`import { createWorld, steps } from ${JSON.stringify(pasos.startsWith('.') ? pasos : `./${pasos}`)};`,
+		`import { crearRuntime } from ${JSON.stringify(RUNTIME)};`,
+		'',
+		'export const { loadFeature, scenario, runExecution } = crearRuntime({ describe, it, createWorld, steps });',
+		''
+	].join('\n');
+}
+
+export interface Destino {
+	featuresDir: string;
+	generatedSuffix: string;
+}
+
+export function generate(irPath: string, outputDir: string, { featuresDir, generatedSuffix }: Destino): string[] {
+	const feature = JSON.parse(readFileSync(irPath, 'utf8')) as Feature;
+	const stem = stemOf(irPath);
+	const testFile = join(outputDir, `${stem}${generatedSuffix}`);
+	mkdirSync(outputDir, { recursive: true });
+	writeFileSync(testFile, renderEntrypoint(feature, `./${relative(outputDir, irPath)}`));
+
+	const featurePath = `${featuresDir}/${stem}.feature`;
+	const generatedFiles = [testFile];
+	const hash = createHash('sha256');
+	for (const file of generatedFiles) hash.update(readFileSync(file));
+	const metadata = {
+		schema_version: 1,
+		feature_path: featurePath,
+		ir_path: irPath,
+		implementation_hash: `sha256:${hash.digest('hex')}`,
+		hash_scope: 'generated_files',
+		generated_files: generatedFiles
+	};
+	const metadataDir = join(outputDir, 'metadata');
+	mkdirSync(metadataDir, { recursive: true });
+	writeFileSync(join(metadataDir, metadataNameOf(featurePath)), JSON.stringify(metadata, null, 2) + '\n');
+	return generatedFiles;
+}

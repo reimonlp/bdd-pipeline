@@ -1,0 +1,36 @@
+// Dispatches one IR step to the project's step handler whose pattern matches it.
+import type { Example, Step } from './ir.ts';
+
+/** A supported step: the runtime dispatches it with the captures already resolved. */
+export interface StepDefinition<World> {
+	pattern: RegExp;
+	run: (world: World, ...values: string[]) => void;
+}
+
+const PLACEHOLDER = /^<([A-Za-z0-9_]+)>$/;
+
+export function ejecutarPaso<World>(steps: readonly StepDefinition<World>[], world: World, step: Step, example: Example): void {
+	const { definition, captures } = matchStep(steps, step.text);
+	const values = captures.map((capture) => resolveValue(capture, example));
+	// An optional group that did not take part arrives as undefined (for example, a second time window).
+	definition.run(world, ...(values as string[]));
+}
+
+function matchStep<World>(steps: readonly StepDefinition<World>[], text: string): { definition: StepDefinition<World>; captures: (string | undefined)[] } {
+	const matches = steps.flatMap((definition) => {
+		const match = definition.pattern.exec(text);
+		return match ? [{ definition, captures: match.slice(1) }] : [];
+	});
+	if (matches.length === 0) throw new Error(`Paso no soportado: "${text}"`);
+	if (matches.length > 1) throw new Error(`Paso ambiguo (${matches.length} handlers): "${text}"`);
+	return matches[0];
+}
+
+function resolveValue(capture: string | undefined, example: Example): string | undefined {
+	if (capture === undefined) return undefined;
+	const placeholder = PLACEHOLDER.exec(capture);
+	if (!placeholder) return capture;
+	const value = example[placeholder[1]];
+	if (value === undefined) throw new Error(`Falta el valor de ${capture} en el ejemplo`);
+	return value;
+}

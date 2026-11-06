@@ -37,6 +37,7 @@
 		"featuresDir": "features",
 		"generatedDir": "acceptance/generated",
 		"generatedSuffix": ".acceptance.test.ts",
+		"stepsModule": "acceptance/steps/index.ts",
 		"generateCommand": ["npm", "run", "--silent", "acceptance:generate"],
 		"runCommand": ["npx", "vitest", "run", "--project", "acceptance"],
 		"equivalenceEntry": "scripts/mutation-equivalence.ts",

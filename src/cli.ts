@@ -4,6 +4,7 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	next: () => import('./next.ts'),
 	follow: () => import('./follow.ts'),
 	hook: () => import('./hook.ts'),
+	generate: () => import('./acceptance/build.ts'),
 	'acceptance-mutate': () => import('./acceptance-mutate.ts')
 };
 

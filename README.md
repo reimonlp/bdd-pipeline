@@ -2,7 +2,8 @@
 
 The engine of a BDD multi-role agent pipeline: deterministic per-role gates, the
 next-role sequencer, a progress follower for background roles, the Claude Code
-`SubagentStop` hook, and Gherkin mutation (APS) with an ISO date extension.
+`SubagentStop` hook, the APS acceptance runtime and entrypoint generator, and
+Gherkin mutation (APS) with an ISO date extension.
 
 It holds no project facts. Each consumer project describes its paths, branches,
 roles, gate steps and tools in a `bdd-pipeline.config.json` at its root.
@@ -15,6 +16,7 @@ are the workflow's vocabulary: agents and the orchestrator parse them.
 
 - Node 24+ (runs TypeScript natively; no build step).
 - `git`, `bash`.
+- For `generate`: `bb` and the APS checkout (`tools.apsBbEdn`); Vitest in the project.
 - For `acceptance-mutate`: `bb` (babashka), `npx esbuild` in the project, and a
   checkout of the Acceptance Pipeline Specification (`tools.apsBbEdn`).
 - The checkout path must not contain spaces: APS splits `--runner-worker` on whitespace.
@@ -33,6 +35,7 @@ Invoke it by path, like `~/Work/mutator/mutator`:
 | `next [--opus]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). |
 | `follow <rol> [min] [--continuar]` | Streams the role's `progreso.log` and a summary every 5 minutes, for a Monitor. |
 | `hook` | `SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. |
+| `generate` | Parses each feature to IR with the APS `gherkin-parser` and writes its Vitest entrypoint (see [Acceptance](#acceptance)). |
 | `acceptance-mutate <feature> [--level hard\|soft\|full] [--workers n]` | Runs APS gherkin-mutator on one feature. |
 
 ### Finding the config
@@ -63,7 +66,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. |
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
-| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `generateCommand` and `runCommand` (argv arrays), `equivalenceEntry`, `mutationWorkDir`. |
+| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceEntry`, `mutationWorkDir`. |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
 | `gate.trailer` | Multiline regex the role's last commit must match. |
 | `gate.failureLines` | Output lines shown for a failing step. |
@@ -84,6 +87,31 @@ Step kinds:
 | `perChangedFile` | `match`, `exclude`, `skipPending`, `name`, `command` (`{{file}}`), `check` (`mutantsMeasured`) | Once per existing file changed since the feature base. |
 | `perPackageFeature` | `name`, `command` (`{{file}}`) | Once per feature in the package's `## Artefactos` Gherkin line. |
 | `playwright` | `match`, `wrapper`, `projects` | The changed specs per project, skipping a project without them; fails if a spec ran no test. |
+
+## Acceptance
+
+`generate` empties `acceptance.generatedDir` and, for each `*.feature` in
+`acceptance.featuresDir` (sorted), writes:
+
+- `ir/<stem>.json`: the APS IR.
+- `<stem><generatedSuffix>`: a Vitest entrypoint that runs the IR at run time
+  (`ACCEPTANCE_IR` overrides it, which is how mutation runs without regenerating).
+- `metadata/<feature-path-slug>.json`: the APS entrypoint metadata.
+- `runtime.ts`, once: bdd-pipeline's runtime (`src/acceptance/runtime.ts`, by
+  absolute path) bound to the project's `vitest` and its `acceptance.stepsModule`
+  (by relative path). The runtime never imports Vitest itself, so the tests run
+  under the project's own Vitest instance.
+
+The project owns only its steps module, which exports:
+
+```ts
+export function createWorld(): World;
+export const steps: { pattern: RegExp; run: (world: World, ...values: string[]) => void }[];
+```
+
+Each step's text must match exactly one `pattern`; a capture that is a
+`<placeholder>` is replaced by the example's value. Point the project's Vitest
+`acceptance` project at `<generatedDir>/**/*.test.ts`.
 
 ## Example
 
