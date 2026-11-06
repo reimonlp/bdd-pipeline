@@ -40,7 +40,7 @@ export interface PasoPlaywright {
 
 export type DefinicionDePaso = PasoDeComando | PasoPorArchivo | PasoPorFeatureDelPaquete | PasoPlaywright;
 
-export type Chequeo = 'log' | 'specsQuoted' | 'gherkinComplete';
+export type Chequeo = 'log' | 'specsQuoted' | 'gherkinComplete' | 'traceability';
 
 export interface Config {
 	paths: { mainCheckout: string; worktree: string; tmp: string; spec: string; pending: string; agents: string };

@@ -42,6 +42,8 @@ Invoke it by path, like `~/Work/mutator/mutator`:
 | `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. |
 | `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |
 | `abort [--hard]` / `reset` | Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). |
+| `audit [paquete]` | Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. |
+| `mutate <archivo> [--max n] [--test-command cmd]` | Zero-dependency token/AST mutation testing engine: verifies test suite assertion strength and kills surviving mutants. |
 
 ### Finding the config
 
@@ -77,7 +79,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `gate.failureLines` | Output lines shown for a failing step. |
 | `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features. |
 | `gate.steps` | Step definitions, by name (see below). |
-| `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`. |
+| `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`, `traceability`. |
 | `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line. |
 | `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`. |
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |

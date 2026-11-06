@@ -204,7 +204,22 @@ const gherkinCompleto: Verificacion = (paquete) => {
 	return sinSuperficie.length > 0 ? `faltan las secciones con **Puede editar** de: ${sinSuperficie.join(', ')}` : undefined;
 };
 
-const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = { log: conLog, specsQuoted: specsTextuales, gherkinComplete: gherkinCompleto };
+/** Each S# must be mapped to at least one test in the package (e.g. `- S1: ...` or `- @s1: ...`). */
+const trazabilidadCompleta: Verificacion = (paquete) => {
+	const specs = [...(secciones(paquete).get('Specs') ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
+	if (specs.length === 0) return undefined;
+	const texto = readFileSync(paquete, 'utf8');
+	const mapeados = new Set([...texto.matchAll(/-\s*@?(S\d+)\s*:\s*`?([^\n`]+)`?/gi)].map((m) => m[1].toUpperCase()));
+	const faltantes = specs.filter((s) => !mapeados.has(s.toUpperCase()));
+	return faltantes.length > 0 ? `faltan escenarios por mapear a tests en trazabilidad: ${faltantes.join(', ')}` : undefined;
+};
+
+const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = {
+	log: conLog,
+	specsQuoted: specsTextuales,
+	gherkinComplete: gherkinCompleto,
+	traceability: trazabilidadCompleta
+};
 
 /** The role left its work committed: clean tree and the last commit signed by the role. */
 function commitDelRol(rol: string): string | undefined {

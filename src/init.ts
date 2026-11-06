@@ -15,6 +15,8 @@ const PLANTILLA_PAQUETE = `# <feature>
 
 ## Artefactos
 
+### Trazabilidad (@s ↔ test)
+
 ## core
 Puede editar:
 
@@ -305,6 +307,43 @@ export function main(args: string[]): number {
 		mkdirSync(join(cwd, 'docs'), { recursive: true });
 		writeFileSync(specPath, SPEC_INICIAL);
 		console.log('escrito docs/spec.md');
+	}
+
+	const checkpointsPath = join(cwd, 'docs/pipeline/CHECKPOINTS.md');
+	if (!existsSync(checkpointsPath) || force) {
+		mkdirSync(join(cwd, 'docs/pipeline'), { recursive: true });
+		writeFileSync(
+			checkpointsPath,
+			`# Checkpoints de Auditoría BDD (Matriz de Calidad)
+
+## C1 — Arnés y Entorno
+- [ ] bdd-pipeline.config.json presente y válido.
+- [ ] docs/spec.md y docs/pipeline/pendientes.txt presentes.
+- [ ] bdd-pipeline doctor termina exit 0.
+
+## C2 — Coherencia de Estado
+- [ ] Una sola feature activa en tmp/paquete-actual.
+- [ ] Paquete existe y no contiene basura de sesiones previas.
+
+## C3 — Especificación y Contrato Gherkin
+- [ ] Pedido original del usuario textual en ## Log (L1).
+- [ ] Reglas de dominio citadas textualmente en ## Specs (S1..Sn).
+- [ ] Escenarios Gherkin (.feature) listados en ## Artefactos.
+
+## C4 — Trazabilidad de Escenarios (@s ↔ test)
+- [ ] Cada escenario S# / @s# mapeado a su archivo/función de test en ### Trazabilidad.
+
+## C5 — Disciplina de Superficies (Puede editar)
+- [ ] Cada rol de implementación respeta los límites de su sección Puede editar.
+
+## C6 — Verificación Determinista
+- [ ] Gates verdes verificados por bdd-pipeline gate <rol>.
+
+## C7 — Prueba de Mutación
+- [ ] Mutantes medidos y eliminados; los tests realmente muerden.
+`
+		);
+		console.log('escrito docs/pipeline/CHECKPOINTS.md');
 	}
 
 	// Manejo de .gitignore

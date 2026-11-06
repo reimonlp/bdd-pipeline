@@ -290,4 +290,34 @@ describe('la config decide', () => {
 		expect(r.codigo).toBe(1);
 		expect(r.salida).toBe('uso: node scripts/gate.ts <analyst|spec-writer|gherkin-writer|core|acceptance|ui|cleaner|architect|hardener|qa>\n');
 	});
+
+	it('valida el chequeo de trazabilidad de escenarios a tests', () => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { roles: Record<string, { checks?: string[]; steps: string[] }> };
+		conConfig({ gate: { ...gate, roles: { ...gate.roles, qa: { checks: ['traceability'], steps: [] } } } });
+
+		// Paquete con S1 y S2 en Specs pero sin mapeo en trazabilidad
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(
+			join(repo, 'docs/pipeline/paquetes/ejemplo.md'),
+			'# ej\n\n## Specs\n- **S1** (§1): «regla 1»\n- **S2** (§2): «regla 2»\n\n## Artefactos\n'
+		);
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/ejemplo.md\n');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `paquete\n\nBy qa.\n\n${FIRMA}`);
+
+		const rFalla = correrGate('qa');
+		expect(rFalla.codigo).toBe(1);
+		expect(rFalla.salida).toContain('faltan escenarios por mapear a tests en trazabilidad: S1, S2');
+
+		// Completar trazabilidad
+		writeFileSync(
+			join(repo, 'docs/pipeline/paquetes/ejemplo.md'),
+			'# ej\n\n## Specs\n- **S1** (§1): «regla 1»\n- **S2** (§2): «regla 2»\n\n## Artefactos\n### Trazabilidad (@s ↔ test)\n- S1: `tests/test_regla1.ts`\n- @s2: `tests/test_regla2.ts`\n'
+		);
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `trazabilidad ok\n\nBy qa.\n\n${FIRMA}`);
+		const rOk = correrGate('qa');
+		expect(rOk.codigo).toBe(0);
+	});
 });

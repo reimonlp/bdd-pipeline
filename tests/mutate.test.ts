@@ -1,0 +1,85 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+
+let proyecto: string;
+
+function runMutate(...args: string[]) {
+	const env: NodeJS.ProcessEnv = { ...process.env };
+	delete env.BDD_PIPELINE_CONFIG;
+	const r = spawnSync(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, encoding: 'utf8', env });
+	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+beforeEach(() => {
+	proyecto = directorioTemporal();
+	mkdirSync(join(proyecto, 'src'), { recursive: true });
+	mkdirSync(join(proyecto, 'bin'), { recursive: true });
+
+	escribirConfig(
+		join(proyecto, 'bdd-pipeline.config.json'),
+		configEjemplo({
+			gate: {
+				vars: {
+					testCommand: 'node test.js'
+				}
+			}
+		})
+	);
+});
+
+describe('bdd-pipeline mutate', () => {
+	it('fails if target file does not exist', () => {
+		const r = runMutate('src/inexistente.ts');
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('no existe');
+	});
+
+	it('detects killed and surviving mutants and always restores original file', () => {
+		const codeFile = join(proyecto, 'src/math.js');
+		const originalCode = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		writeFileSync(codeFile, originalCode);
+
+		// Test script: solo prueba que sumar(2, 2) dé 4
+		// Si se muta '+' a '-', 2 - 2 = 0 !== 4 -> Falla el test -> Mutante MUERTO!
+		const testFile = join(proyecto, 'test.js');
+		writeFileSync(
+			testFile,
+			`const { sumar } = require('./src/math.js');
+if (sumar(2, 2) !== 4) process.exit(1);
+`
+		);
+
+		const r = runMutate('src/math.js', '--test-command', 'node test.js');
+		expect(r.codigo).toBe(0);
+		expect(r.stdout).toContain('Score de mutación: 100%');
+		expect(r.stdout).toContain('Muertos (killed):');
+		expect(r.stdout).toContain('Vivos (survived):  0');
+
+		// El archivo original SIEMPRE debe quedar restaurado exactamente
+		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+	});
+
+	it('flags surviving mutant when test assert is weak or missing', () => {
+		const codeFile = join(proyecto, 'src/compare.js');
+		const originalCode = 'function esMayor(a, b) {\n\treturn a > b;\n}\nmodule.exports = { esMayor };\n';
+		writeFileSync(codeFile, originalCode);
+
+		// Test script que NO prueba el caso borde '>' a '>='
+		const testFile = join(proyecto, 'test.js');
+		writeFileSync(
+			testFile,
+			`const { esMayor } = require('./src/compare.js');
+// Solo prueba 10 > 5, pero si '>' se muta a '>=', 10 >= 5 sigue siendo true! Sobrevive!
+if (esMayor(10, 5) !== true) process.exit(1);
+`
+		);
+
+		const r = runMutate('src/compare.js', '--test-command', 'node test.js');
+		expect(r.codigo).toBe(1);
+		expect(r.stdout).toContain('SOBREVIVIENTE');
+		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+	});
+});
