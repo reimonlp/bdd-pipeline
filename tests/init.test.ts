@@ -1,0 +1,91 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { cargarConfig } from '../src/config.ts';
+import { CLI, directorioTemporal, git } from './apoyo.ts';
+
+let proyecto: string;
+
+function runInit(...args: string[]) {
+	const env: NodeJS.ProcessEnv = { ...process.env };
+	delete env.BDD_PIPELINE_CONFIG;
+	const r = spawnSync(process.execPath, [CLI, 'init', ...args], { cwd: proyecto, encoding: 'utf8', env });
+	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+beforeEach(() => {
+	proyecto = directorioTemporal();
+});
+
+describe('bdd-pipeline init', () => {
+	it('fails if bdd-pipeline.config.json already exists unless --force is given', () => {
+		writeFileSync(join(proyecto, 'bdd-pipeline.config.json'), '{}');
+		const r = runInit();
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('ya existe');
+
+		const rForce = runInit('--force');
+		expect(rForce.codigo).toBe(0);
+		expect(rForce.stdout).toContain('escrito bdd-pipeline.config.json');
+	});
+
+	it('creates a valid config that satisfies cargarConfig()', () => {
+		const r = runInit();
+		expect(r.stderr).toBe('');
+		expect(r.codigo).toBe(0);
+
+		const configRuta = join(proyecto, 'bdd-pipeline.config.json');
+		expect(existsSync(configRuta)).toBe(true);
+		const config = cargarConfig(configRuta);
+		expect(config.branches.integration).toBe('main');
+		expect(config.paths.spec).toBe('docs/spec.md');
+		expect(config.roles.specification).toEqual(['analyst', 'spec-writer', 'gherkin-writer']);
+		expect(config.roles.implementation).toEqual(['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa']);
+	});
+
+	it('detects git integration branch when in a git repo', () => {
+		git(proyecto, 'init', '-q', '-b', 'v2');
+		const r = runInit();
+		expect(r.codigo).toBe(0);
+
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.branches.integration).toBe('v2');
+	});
+
+	it('respects --integration and --worktree flags', () => {
+		const r = runInit('--integration', 'trunk', '--worktree', '~/custom-wt');
+		expect(r.codigo).toBe(0);
+
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.branches.integration).toBe('trunk');
+		expect(config.paths.worktree).toBe('~/custom-wt');
+	});
+
+	it('scaffolds required pipeline directories, plantilla and files', () => {
+		const r = runInit();
+		expect(r.codigo).toBe(0);
+
+		expect(existsSync(join(proyecto, 'docs/pipeline/paquete.plantilla.md'))).toBe(true);
+		expect(existsSync(join(proyecto, 'docs/pipeline/pendientes.txt'))).toBe(true);
+		expect(existsSync(join(proyecto, 'docs/pipeline/paquetes'))).toBe(true);
+		expect(existsSync(join(proyecto, 'docs/spec.md'))).toBe(true);
+		expect(existsSync(join(proyecto, 'features'))).toBe(true);
+
+		const plantilla = readFileSync(join(proyecto, 'docs/pipeline/paquete.plantilla.md'), 'utf8');
+		expect(plantilla).toContain('## Specs');
+		expect(plantilla).toContain('## Decisiones');
+		expect(plantilla).toContain('## Artefactos');
+		expect(plantilla).toContain('## core');
+	});
+
+	it('appends tmp/ to .gitignore if not already ignored', () => {
+		writeFileSync(join(proyecto, '.gitignore'), 'node_modules/\n');
+		const r = runInit();
+		expect(r.codigo).toBe(0);
+
+		const gitignore = readFileSync(join(proyecto, '.gitignore'), 'utf8');
+		expect(gitignore).toContain('node_modules/\n');
+		expect(gitignore).toContain('tmp/\n');
+	});
+});
