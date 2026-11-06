@@ -41,6 +41,7 @@ Invoke it by path, like `~/Work/mutator/mutator`:
 | `install` | Renders role agents from templates into `paths.agents` and wires the `SubagentStop` hook in `.claude/settings.json`. |
 | `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. |
 | `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |
+| `abort [--hard]` / `reset` | Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). |
 
 ### Finding the config
 

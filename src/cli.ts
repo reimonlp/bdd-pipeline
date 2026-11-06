@@ -9,7 +9,9 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	install: () => import('./install.ts'),
 	init: () => import('./init.ts'),
 	doctor: () => import('./doctor.ts'),
-	status: () => import('./status.ts')
+	status: () => import('./status.ts'),
+	abort: () => import('./abort.ts'),
+	reset: () => import('./abort.ts')
 };
 
 const [comando, ...args] = process.argv.slice(2);
