@@ -9,7 +9,7 @@ import { proyectoDeAceptacion } from './proyecto-de-aceptacion.ts';
 const FILTRO = resolve('clj/mutation-filter.clj');
 const WORKER = resolve('src/acceptance-runner-worker.ts');
 const SHIM = resolve('src/acceptance/mutation-equivalence.ts');
-const APS = join(homedir(), 'Work/Acceptance-Pipeline-Specification/bb.edn');
+const APS = join(homedir(), 'Work/vendor/Acceptance-Pipeline-Specification/bb.edn');
 
 let raiz: string;
 let proyecto: string;
@@ -57,7 +57,7 @@ describe('acceptance-mutate', () => {
 		expect(registro('npm')).toEqual(['run', '--silent', 'acceptance:generate']);
 		expect(registro('npx')).toEqual(['esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs']);
 		expect(registro('bb')).toEqual([
-			'--config', join(raiz, 'Work/Acceptance-Pipeline-Specification/bb.edn'),
+			'--config', join(raiz, 'Work/vendor/Acceptance-Pipeline-Specification/bb.edn'),
 			'-f', FILTRO,
 			'--feature', 'features/una.feature',
 			'--work-dir', 'tmp/acceptance-mutation/una',

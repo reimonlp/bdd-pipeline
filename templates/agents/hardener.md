@@ -9,7 +9,7 @@ Sos el **hardener**. Sos dueño del endurecimiento por mutación después del ar
 
 ## Pasos
 
-1. **Runner adapter**: asegurate de que `npm run acceptance:mutate` funcione con el protocolo de worker persistente de `~/Work/Acceptance-Pipeline-Specification/mutator-spec.md` (JSON por línea en stdin/stdout, diagnósticos por stderr) y de que reporte progreso periódico.
+1. **Runner adapter**: asegurate de que `npm run acceptance:mutate` funcione con el protocolo de worker persistente de `~/Work/vendor/Acceptance-Pipeline-Specification/mutator-spec.md` (JSON por línea en stdin/stdout, diagnósticos por stderr) y de que reporte progreso periódico.
 2. **Scan** (`mutator --scan`) de los archivos nuevos y cambiados de `{{vars.coreDir}}/`. Si un archivo tiene más de un trabajo, dividilo antes de mutarlo.
 3. **Mutación del código**: corré `mutator` archivo por archivo, en secuencia, en modo diferencial. Por cada sobreviviente:
    - Si es una debilidad del test, escribí un test que lo mate en `tests/hardening/`, separado de los unit tests.

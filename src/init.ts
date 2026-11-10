@@ -167,10 +167,10 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			}
 		},
 		tools: {
-			mutator: '~/Work/mutator/mutator',
-			crapper: '~/Work/crapper/crapper',
-			dryer: '~/Work/dryer/dryer',
-			apsBbEdn: '~/Work/Acceptance-Pipeline-Specification/bb.edn'
+			mutator: '~/Work/vendor/mutator/mutator',
+			crapper: '~/Work/vendor/crapper/crapper',
+			dryer: '~/Work/vendor/dryer/dryer',
+			apsBbEdn: '~/Work/vendor/Acceptance-Pipeline-Specification/bb.edn'
 		},
 		acceptance: acceptanceConfig,
 		gate: {

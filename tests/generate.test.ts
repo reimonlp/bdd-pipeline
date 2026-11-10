@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, directorioTemporal } from './apoyo.ts';
 import { proyectoDeAceptacion } from './proyecto-de-aceptacion.ts';
 
-const APS = join(homedir(), 'Work/Acceptance-Pipeline-Specification/bb.edn');
+const APS = join(homedir(), 'Work/vendor/Acceptance-Pipeline-Specification/bb.edn');
 const RUNTIME = resolve('src/acceptance/runtime.ts');
 
 let proyecto: string;

@@ -23,7 +23,7 @@ are the workflow's vocabulary: agents and the orchestrator parse them.
 
 ## Usage
 
-Invoke it by path, like `~/Work/mutator/mutator`:
+Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 
 ```sh
 ~/Work/bdd-pipeline/bdd-pipeline <command> [args...]
