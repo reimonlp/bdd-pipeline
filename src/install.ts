@@ -2,14 +2,23 @@
 // directory and wires the SubagentStop hook in `.claude/settings.json`
 // (see README.md, «Install»). Run it from the project root.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, expandir, type Config } from './config.ts';
+import { cargarConfig, casa, expandir, type Config } from './config.ts';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 const PLANTILLAS = join(RAIZ, 'templates/agents');
-/** The command the hook runs: this checkout's launcher, by absolute path. */
-export const COMANDO_DEL_HOOK = `${join(RAIZ, 'bdd-pipeline')} hook`;
+/**
+ * The command the hook runs: this checkout's launcher. Under the user's home it
+ * is written as `"$HOME/..."`, so a committed settings.json does not carry the
+ * user name (the hook runs in a shell; quoted, since the home may have spaces).
+ * Elsewhere, by absolute path.
+ */
+export function comandoDelHook(lanzador: string, home: string): string {
+	const dentro = home !== '' && home !== sep && lanzador.startsWith(home.endsWith(sep) ? home : `${home}${sep}`);
+	if (!dentro) return `${lanzador} hook`;
+	return `"$HOME/${relative(home, lanzador)}" hook`;
+}
 /** Any `bdd-pipeline hook` command, wherever that checkout lives: it is this command's own entry. */
 const PROPIO = /(^|[/"'\s])bdd-pipeline["']?\s+hook\s*$/;
 const MARCA = /^<!-- slot: ([\w-]+) -->$/;
@@ -90,7 +99,7 @@ export function conectarHook(settings: Settings, nuestro: Hook, reemplaza: strin
 
 function hookDe(config: Config): Hook {
 	const { timeout, statusMessage } = config.hook;
-	return { type: 'command', command: COMANDO_DEL_HOOK, ...(timeout === undefined ? {} : { timeout }), ...(statusMessage === undefined ? {} : { statusMessage }) };
+	return { type: 'command', command: comandoDelHook(join(RAIZ, 'bdd-pipeline'), casa()), ...(timeout === undefined ? {} : { timeout }), ...(statusMessage === undefined ? {} : { statusMessage }) };
 }
 
 type Escritura = { ruta: string; texto: string };

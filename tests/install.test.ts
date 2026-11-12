@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { comandoDelHook } from '../src/install.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
 
 const FIXTURES = resolve('tests/fixtures/tareas-hogar-agents');
@@ -16,8 +17,9 @@ function config(cambios: Parameters<typeof configEjemplo>[0] = {}): void {
 	escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo(cambios));
 }
 
-function install() {
-	const env: NodeJS.ProcessEnv = { ...process.env };
+/** By default HOME is a directory that does not hold this checkout, so the hook command stays absolute. */
+function install(home = '/sin-este-checkout') {
+	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
 	delete env.BDD_PIPELINE_CONFIG;
 	const r = spawnSync(process.execPath, [CLI, 'install'], { cwd: proyecto, encoding: 'utf8', env });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -141,6 +143,32 @@ describe('install: SubagentStop hook', () => {
 		escribirSettings({ hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: 'echo ajeno' }] }] } });
 		expect(install().codigo).toBe(0);
 		expect(settings().hooks.SubagentStop).toEqual([{ hooks: [{ type: 'command', command: 'echo ajeno' }] }, { hooks: [nuestro] }]);
+	});
+
+	it('writes the hook relative to $HOME when this checkout lives under it, so settings.json carries no user name', () => {
+		const casa = resolve('..');
+		expect(install(casa).codigo).toBe(0);
+		const comando = settings().hooks.SubagentStop[0].hooks[0].command;
+		expect(comando).toBe('"$HOME/bdd-pipeline/bdd-pipeline" hook');
+		expect(comando).not.toContain(casa);
+	});
+
+	it('leaves a $HOME-relative entry untouched on a second install', () => {
+		const casa = resolve('..');
+		expect(install(casa).codigo).toBe(0);
+		const antes = readFileSync(join(proyecto, '.claude/settings.json'), 'utf8');
+		const r = install(casa);
+		expect(r.stdout).toContain('sin cambios .claude/settings.json');
+		expect(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8')).toBe(antes);
+	});
+
+	it('quotes the $HOME-relative path, since the home may have characters the shell would split', () => {
+		expect(comandoDelHook('/home/a b/x/bdd-pipeline', '/home/a b')).toBe('"$HOME/x/bdd-pipeline" hook');
+	});
+
+	it('keeps the absolute path when the checkout is outside $HOME or $HOME is a mere prefix of its name', () => {
+		expect(comandoDelHook('/opt/bdd-pipeline/bdd-pipeline', '/home/u')).toBe('/opt/bdd-pipeline/bdd-pipeline hook');
+		expect(comandoDelHook('/home/user2/bdd-pipeline', '/home/user')).toBe('/home/user2/bdd-pipeline hook');
 	});
 
 	it('never touches settings.local.json', () => {
