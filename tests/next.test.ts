@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, gitConFecha, repoNuevo } from './apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from './apoyo.ts';
 
 const UNA_LECTURA_MS = 15_000;
 const INICIO = 1_700_000_000;
@@ -190,5 +190,61 @@ describe('la config decide', () => {
 		const prompts = { ...(configEjemplo().prompts as object), learnings: '(Memoria: equipo/{{role}}.)' };
 		config = escribirConfig(join(home, 'config.json'), configEjemplo({ prompts }));
 		expect(correrPipeline(ESPECIFICADO)).toContain('(Memoria: equipo/core.)');
+	});
+});
+
+describe('next: a role that can be skipped', () => {
+	const HASTA_UI: [string, number][] = [
+		['core', 10],
+		['acceptance', 20],
+		['ui', 30]
+	];
+
+	/** The feature starts at the current HEAD and the config lets the cleaner be skipped. */
+	function conSalto(): void {
+		const ejemplo = configEjemplo();
+		config = escribirConfig(join(home, 'bdd-pipeline.config.json'), configEjemplo({ roles: { ...ejemplo.roles, skippable: { cleaner: { untouched: ['src/lib/core/'] } } } }));
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+	}
+
+	function tocar(archivo: string): void {
+		mkdirSync(join(worktree, archivo, '..'), { recursive: true });
+		writeFileSync(join(worktree, archivo), 'x');
+		git(worktree, 'add', '-A');
+		git(worktree, 'commit', '-q', '-m', `un cambio\n\nBy ui.\n\n${FIRMA}`);
+	}
+
+	it('proposes the skip with its reason and command, and still gives the prompt in case the skip fails', () => {
+		conSalto();
+		historia(HASTA_UI);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain(`SALTEAR: cleaner — la feature no tocó src/lib/core/. Correr \`cd ${worktree} && bdd-pipeline skip cleaner\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.`);
+		expect(salida).toContain('SIGUIENTE: cleaner\n\nRol: cleaner. Feature: una.');
+	});
+
+	it('does not propose it when the feature touched a watched path', () => {
+		conSalto();
+		historia(HASTA_UI);
+		tocar('src/lib/core/regla.ts');
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).not.toContain('SALTEAR');
+		expect(salida).toContain('SIGUIENTE: cleaner');
+	});
+
+	it('does not propose it for a role without a rule', () => {
+		conSalto();
+		historia([...HASTA_UI, ['cleaner', 5]]);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).not.toContain('SALTEAR');
+		expect(salida).toContain('SIGUIENTE: architect');
+	});
+
+	it('a skipped role does not count for how long the role usually takes', () => {
+		conSalto();
+		historia(HASTA_UI);
+		gitConFecha(worktree, INICIO + 61 * 60, 'commit', '-q', '--allow-empty', '-m', 'Saltear cleaner: x\n\nBy cleaner.\n\nSkipped-By: bdd-pipeline');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		historia(HASTA_UI);
+		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: cleaner sin historial.');
 	});
 });

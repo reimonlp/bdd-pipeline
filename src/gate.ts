@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir } from './config.ts';
+import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 
 interface Paso {
 	nombre: string;
@@ -24,6 +25,11 @@ interface Paso {
 }
 
 let config: Config;
+
+/** For the commands that reuse the gate's view of the feature (`bdd-pipeline skip`). */
+export function usar(c: Config): void {
+	config = c;
+}
 
 const tmp = (archivo: string) => join(config.paths.tmp, archivo);
 /** The package of the feature in progress: the orchestrator writes its path here when the feature starts. */
@@ -50,7 +56,7 @@ function baseDeLaFeature(): string {
 }
 
 /** Files changed since the feature started. */
-function cambiados(): string[] {
+export function cambiados(): string[] {
 	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);
 }
 
@@ -152,7 +158,7 @@ function pasos(rol: string): Paso[] {
 	});
 }
 
-function paqueteActual(): string | undefined {
+export function paqueteActual(): string | undefined {
 	if (!existsSync(paqueteActualRuta())) return undefined;
 	const ruta = readFileSync(paqueteActualRuta(), 'utf8').trim();
 	return existsSync(ruta) ? ruta : undefined;
@@ -221,11 +227,20 @@ const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = {
 	traceability: trazabilidadCompleta
 };
 
+/** A skip commit carries no changes and the role's skip rule holds: nobody worked, so there is no author trailer to ask for. */
+function saltoInvalido(rol: string): string | undefined {
+	if (lineas('git diff --name-only HEAD~1 HEAD').length > 0) return 'el commit dice Skipped-By pero trae cambios';
+	const paquete = paqueteActual();
+	const salto = evaluarSalto(config, rol, paquete ? readFileSync(paquete, 'utf8') : undefined, cambiados());
+	return salto.saltear ? undefined : `el commit dice Skipped-By pero el rol no se puede saltear: ${salto.motivo}`;
+}
+
 /** The role left its work committed: clean tree and the last commit signed by the role. */
 function commitDelRol(rol: string): string | undefined {
 	if (correr('git status --porcelain').salida.trim() !== '') return 'hay cambios sin commitear';
 	const mensaje = correr('git log -1 --format=%B').salida;
 	if (!mensaje.includes(`By ${rol}.`)) return `el último commit no dice "By ${rol}."`;
+	if (mensaje.split('\n').includes(MARCA_DE_SALTO)) return saltoInvalido(rol);
 	if (!new RegExp(config.gate.trailer, 'm').test(mensaje)) return 'el último commit no tiene el trailer Co-Authored-By (la línea Firma: del prompt)';
 	return undefined;
 }
@@ -236,9 +251,7 @@ function superficie(rol: string): string[] | undefined {
 	if (!paquete) return undefined;
 	const fija = config.roles.fixedSurfaces[rol];
 	if (fija) return [...fija, paquete];
-	const seccion = readFileSync(paquete, 'utf8').split(/^## /m).find((s) => s.startsWith(`${rol}\n`));
-	const linea = seccion?.split('\n').find((l) => l.includes('**Puede editar**'));
-	return linea ? [...linea.matchAll(/`([^`]+)`/g)].map((m) => m[1]) : undefined;
+	return superficieDelPaquete(readFileSync(paquete, 'utf8'), rol);
 }
 
 function permitido(archivo: string, rutas: string[]): boolean {
@@ -269,7 +282,7 @@ function anotar(rol: string, mensaje: string): void {
 }
 
 export function main(args: string[]): number {
-	config = cargarConfig();
+	usar(cargarConfig());
 	const rol = args[0];
 	if (!rol || !Object.hasOwn(config.gate.roles, rol)) {
 		console.error(`uso: ${config.commands.gate} <${Object.keys(config.gate.roles).join('|')}>`);

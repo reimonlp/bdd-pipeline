@@ -32,7 +32,8 @@ Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 | Command | Does |
 |---|---|
 | `gate <rol>` | Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step. |
-| `next [--opus]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). |
+| `next [--opus]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. |
+| `skip <rol>` | Skips a role with nothing to do, without launching a model: if its `roles.skippable` rule holds, leaves an empty commit `By <rol>.` with the reason and runs the role's gate on it. Exit 1, with the branch as it was, when the rule does not hold or the gate fails. |
 | `follow <rol> [min] [--continuar]` | Streams the role's `progreso.log` and a summary every 5 minutes, for a Monitor. |
 | `hook` | `SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. |
 | `generate` | Parses each feature to IR with the APS `gherkin-parser` and writes its Vitest entrypoint (see [Acceptance](#acceptance)). |
@@ -72,6 +73,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `roles.specification`, `roles.implementation` | The ordered chain. |
 | `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. |
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
+| `roles.skippable` | Optional. Per role, the rule that lets `skip` skip it: `emptySurface` (its package section's «Puede editar» line lists no files) and/or `untouched` (the feature changed nothing under these path prefixes). Without it no role is skipped. A skip commit carries `Skipped-By: bdd-pipeline` instead of the author trailer, and the gate checks that it is empty and that the rule holds. |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
 | `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`. |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
@@ -81,7 +83,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `gate.steps` | Step definitions, by name (see below). |
 | `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`, `traceability`. |
 | `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line. |
-| `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`. |
+| `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`, and optionally `skip` (the `SALTEAR:` line). |
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |
 | `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |
 | `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. |

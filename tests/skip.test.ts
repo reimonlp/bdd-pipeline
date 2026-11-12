@@ -1,0 +1,198 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { comandoDeSalto } from '../src/salto.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
+
+const PAQUETE = 'docs/pipeline/paquetes/una.md';
+const SALTEABLES = { cleaner: { untouched: ['src/lib/core/'] }, core: { emptySurface: true } };
+
+let raiz: string;
+let repo: string;
+let config: string;
+
+/** The example config with the skip rules (`null`: without the key) and one fake step per role, so no real tool runs. */
+function configurar(skippable: unknown = SALTEABLES): void {
+	const ejemplo = configEjemplo();
+	const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+	const propio = { steps: ['propio'] };
+	config = escribirConfig(
+		join(raiz, 'bdd-pipeline.config.json'),
+		configEjemplo({
+			roles: skippable === null ? ejemplo.roles : { ...ejemplo.roles, skippable },
+			gate: { ...gate, steps: { ...gate.steps, propio: { command: 'npm run propio --silent' } }, roles: { ...gate.roles, cleaner: propio, core: propio, qa: propio } }
+		})
+	);
+}
+
+function correr(comando: string, rol: string) {
+	const r = spawnSync(process.execPath, [CLI, comando, rol], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config } });
+	return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+}
+
+const saltear = (rol: string) => correr('skip', rol);
+const mensaje = () => git(repo, 'log', '-1', '--format=%B');
+const cabeza = () => git(repo, 'rev-parse', 'HEAD');
+
+function commit(archivo: string, texto: string, rol = 'ui'): void {
+	mkdirSync(join(repo, archivo, '..'), { recursive: true });
+	writeFileSync(join(repo, archivo), texto);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-q', '-m', `un cambio\n\nBy ${rol}.\n\n${FIRMA}`);
+}
+
+/** The package of the feature, with the `## core` section the test needs. */
+function paquete(puedeEditar: string): void {
+	commit(PAQUETE, `# una\n\n## core\n\n- **Puede editar**: ${puedeEditar}\n`, 'gherkin-writer');
+	writeFileSync(join(repo, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+}
+
+beforeEach(() => {
+	raiz = directorioTemporal();
+	repo = join(raiz, 'repo');
+	mkdirSync(join(raiz, 'bin'));
+	mkdirSync(repo);
+	repoNuevo(repo);
+	git(repo, 'checkout', '-q', '-b', 'wt');
+	writeFileSync(join(raiz, 'bin/npm'), `#!/bin/bash\necho "npm $*" >> "${raiz}/llamadas"\n[ ! -f "${raiz}/falla" ]\n`);
+	chmodSync(join(raiz, 'bin/npm'), 0o755);
+	configurar();
+});
+
+describe('skip: a role whose watched paths the feature did not touch', () => {
+	it('leaves an empty commit signed by the role, with the reason, and its gate passes on it', () => {
+		commit('src/lib/ui/Fila.svelte', 'x');
+		const antes = cabeza();
+		const r = saltear('cleaner');
+		expect(r.salida).toContain('GATE cleaner: OK');
+		expect(r.codigo).toBe(0);
+		expect(mensaje()).toBe('Saltear cleaner: la feature no tocó src/lib/core/\n\nBy cleaner.\n\nSkipped-By: bdd-pipeline');
+		expect(git(repo, 'rev-parse', 'HEAD~1')).toBe(antes);
+		expect(git(repo, 'diff', '--name-only', 'HEAD~1', 'HEAD')).toBe('');
+		expect(correr('gate', 'cleaner').codigo).toBe(0);
+	});
+
+	it('refuses, without a commit, when the feature touched one of them', () => {
+		commit('src/lib/core/regla.ts', 'x');
+		const antes = cabeza();
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR cleaner: NO — la feature tocó src/lib/core/regla.ts');
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('refuses and undoes its commit when the gate of the role fails', () => {
+		commit('src/lib/ui/Fila.svelte', 'x');
+		const antes = cabeza();
+		writeFileSync(join(raiz, 'falla'), '');
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE cleaner: FALLA en propio');
+		expect(r.salida).toContain('SALTEAR cleaner: NO — su gate no pasa: lanzar el rol');
+		expect(cabeza()).toBe(antes);
+	});
+});
+
+describe('skip: a role whose package section lists no files', () => {
+	it('merges the integration branch, as the role would, and leaves the empty commit', () => {
+		paquete('nada.');
+		git(repo, 'checkout', '-q', 'v2');
+		commit('docs/otra.md', 'x', 'spec-writer');
+		const integracion = cabeza();
+		git(repo, 'checkout', '-q', 'wt');
+		const r = saltear('core');
+		expect(r.salida).toContain('GATE core: OK');
+		expect(r.codigo).toBe(0);
+		expect(mensaje()).toBe('Saltear core: su sección del paquete no lista archivos\n\nBy core.\n\nSkipped-By: bdd-pipeline');
+		expect(git(repo, 'merge-base', '--is-ancestor', integracion, 'HEAD')).toBe('');
+	});
+
+	it('refuses when the section lists a file', () => {
+		paquete('`src/lib/core/regla.ts`.');
+		const antes = cabeza();
+		const r = saltear('core');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR core: NO — su sección del paquete lista archivos');
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('refuses when the package has no section for the role', () => {
+		commit(PAQUETE, '# una\n', 'gherkin-writer');
+		writeFileSync(join(repo, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		const r = saltear('core');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR core: NO — el paquete no tiene la línea **Puede editar** de core');
+	});
+});
+
+describe('skip: what it never does', () => {
+	it('refuses a role without a rule in the config', () => {
+		const antes = cabeza();
+		const r = saltear('qa');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR qa: NO — roles.skippable no tiene una regla para qa');
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('refuses every role when the config has no skip rules', () => {
+		configurar(null);
+		commit('src/lib/ui/Fila.svelte', 'x');
+		expect(saltear('cleaner').codigo).toBe(1);
+	});
+
+	it('refuses with uncommitted changes', () => {
+		writeFileSync(join(repo, 'suelto.txt'), 'x');
+		const antes = cabeza();
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR cleaner: NO — hay cambios sin commitear');
+		expect(cabeza()).toBe(antes);
+	});
+});
+
+describe('gate: a commit that says it was skipped', () => {
+	const salteado = 'Saltear cleaner: a mano\n\nBy cleaner.\n\nSkipped-By: bdd-pipeline';
+
+	it('fails when it carries changes', () => {
+		writeFileSync(join(repo, 'cambio.txt'), 'x');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', salteado);
+		const r = correr('gate', 'cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE cleaner: FALLA — el commit dice Skipped-By pero trae cambios');
+	});
+
+	it('fails when the skip rule of the role does not hold', () => {
+		commit('src/lib/core/regla.ts', 'x');
+		git(repo, 'commit', '-q', '--allow-empty', '-m', salteado);
+		const r = correr('gate', 'cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE cleaner: FALLA — el commit dice Skipped-By pero el rol no se puede saltear: la feature tocó src/lib/core/regla.ts');
+	});
+
+	it('still asks an ordinary commit for its trailer', () => {
+		writeFileSync(join(repo, 'cambio.txt'), 'x');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', 'un cambio\n\nBy cleaner.');
+		const r = correr('gate', 'cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('no tiene el trailer Co-Authored-By');
+	});
+});
+
+describe('the command that skips a role', () => {
+	const con = (commands: Record<string, string>) => ({ commands }) as unknown as Parameters<typeof comandoDeSalto>[0];
+
+	it('is the one the config names', () => {
+		expect(comandoDeSalto(con({ gate: 'x gate', skip: 'mi-skip' }))).toBe('mi-skip');
+	});
+
+	it('without one, is the launcher of the gate command with skip', () => {
+		expect(comandoDeSalto(con({ gate: '~/Work/bdd-pipeline/bdd-pipeline gate' }))).toBe('~/Work/bdd-pipeline/bdd-pipeline skip');
+	});
+
+	it('without one and with a gate that is not the launcher, is the bare launcher', () => {
+		expect(comandoDeSalto(con({ gate: 'node scripts/gate.ts' }))).toBe('bdd-pipeline skip');
+	});
+});

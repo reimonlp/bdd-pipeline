@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import type { ReglaDeSalto } from './salto.ts';
 
 export const NOMBRE = 'bdd-pipeline.config.json';
 
@@ -52,6 +53,8 @@ export interface Config {
 		fixedSurfaces: Record<string, string[]>;
 		mergesIntegration: string;
 		handoff: Record<string, string[]>;
+		/** Roles `bdd-pipeline skip` may skip, each with its rule (see salto.ts). Without it, no role is skipped. */
+		skippable?: Record<string, ReglaDeSalto>;
 	};
 	tools: Record<string, string>;
 	acceptance: {
@@ -76,7 +79,7 @@ export interface Config {
 		roles: Record<string, { checks?: Chequeo[]; steps: string[] }>;
 	};
 	models: { default: string; escalated: string; claudeNames: Record<string, string>; geminiNames: Record<string, string> };
-	commands: { gate: string; hookGate: string; follow: string; acceptanceMutate: string };
+	commands: { gate: string; hookGate: string; follow: string; acceptanceMutate: string; skip?: string };
 	prompts: { learnings: string; closing: string };
 	follow: { suiteLogs: Record<string, string> };
 	hook: {

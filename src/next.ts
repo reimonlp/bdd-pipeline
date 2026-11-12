@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDelProyecto } from './config.ts';
+import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
 
 const PAUSA_S = 4 * 3600;
 const MUESTRAS = 20;
@@ -103,7 +104,9 @@ function minutosPorRol(): Map<string, number[]> {
 		const tab = commit.indexOf('\t');
 		if (tab < 0) continue;
 		const momento = Number(commit.slice(0, tab));
-		const rol = /^By ([\w-]+)\.$/m.exec(commit.slice(tab + 1))?.[1];
+		const mensaje = commit.slice(tab + 1);
+		// A skipped role took no time: counting it would pull the role's usual duration towards zero.
+		const rol = mensaje.split('\n').includes(MARCA_DE_SALTO) ? undefined : /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
 		if (rol && anterior !== undefined && momento - anterior < PAUSA_S) porRol.set(rol, [...(porRol.get(rol) ?? []), (momento - anterior) / 60]);
 		anterior = momento;
 	}
@@ -159,7 +162,8 @@ export function main(args: string[]): number {
 		console.log(`SIGUIENTE: ${deEspecificacion}\n\nRol: ${deEspecificacion}. Feature: ${feature}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${firma(deEspecificacion)}\n${lineaDeProgreso(deEspecificacion, PRINCIPAL)}`);
 		return 0;
 	}
-	const hechos = commitsPorRol(baseDeLaFeature(paquete));
+	const base = baseDeLaFeature(paquete);
+	const hechos = commitsPorRol(base);
 	const siguiente = IMPLEMENTACION.find((r) => !hechos.has(r));
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
@@ -172,6 +176,8 @@ export function main(args: string[]): number {
 		.filter((r) => hechos.has(r))
 		.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
 	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1)));
+	const salto = evaluarSalto(config, siguiente, leer(join(PRINCIPAL, paquete)), git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean));
+	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
 	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspaso)}`);
 	return 0;
 }

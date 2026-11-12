@@ -2,6 +2,7 @@
 const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number | void | Promise<number | void> }>> = {
 	gate: () => import('./gate.ts'),
 	next: () => import('./next.ts'),
+	skip: () => import('./skip.ts'),
 	follow: () => import('./follow.ts'),
 	hook: () => import('./hook.ts'),
 	generate: () => import('./acceptance/build.ts'),
