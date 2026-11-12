@@ -62,6 +62,25 @@ describe('bdd-pipeline doctor', () => {
 		expect(r.stdout).toContain('TODO OK');
 	});
 
+	it('recognizes the quoted hook command that install writes', () => {
+		git(proyecto, 'worktree', 'add', worktree, '-b', 'wt/pipeline');
+		escribirConfig(
+			join(proyecto, 'bdd-pipeline.config.json'),
+			configEjemplo({
+				paths: { mainCheckout: proyecto, worktree, spec: 'docs/spec.md', pending: 'docs/pipeline/pendientes.txt', tmp: 'tmp', agents: '.claude/agents' },
+				branches: { integration: 'v2', worktree: 'wt/pipeline' },
+				tools: {}
+			})
+		);
+		mkdirSync(join(proyecto, '.claude'), { recursive: true });
+		const hook = { type: 'command', command: '"$HOME/Work/bdd-pipeline/bdd-pipeline" hook' };
+		writeFileSync(join(proyecto, '.claude/settings.json'), JSON.stringify({ hooks: { SubagentStop: [{ hooks: [hook] }] } }));
+
+		const r = runDoctor();
+		expect(r.stdout).toContain('hook SubagentStop conectado');
+		expect(r.stdout).not.toContain('no configurado');
+	});
+
 	it('detects and flags missing worktree', () => {
 		const wtInexistente = join(proyecto, 'wt-inexistente');
 		escribirConfig(

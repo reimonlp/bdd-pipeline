@@ -20,7 +20,7 @@ export function comandoDelHook(lanzador: string, home: string): string {
 	return `"$HOME/${relative(home, lanzador)}" hook`;
 }
 /** Any `bdd-pipeline hook` command, wherever that checkout lives: it is this command's own entry. */
-const PROPIO = /(^|[/"'\s])bdd-pipeline["']?\s+hook\s*$/;
+export const PROPIO = /(^|[/"'\s])bdd-pipeline["']?\s+hook\s*$/;
 const MARCA = /^<!-- slot: ([\w-]+) -->$/;
 
 /**

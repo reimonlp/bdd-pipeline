@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
 	tipo: 'ok' | 'aviso' | 'error';
@@ -149,7 +150,7 @@ export function main(): number {
 			const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
 			const stopHooks = settings?.hooks?.SubagentStop ?? [];
 			const tieneHook = stopHooks.some(
-				(g: { hooks?: { command?: string }[] }) => Array.isArray(g.hooks) && g.hooks.some((h) => typeof h.command === 'string' && h.command.includes('bdd-pipeline hook'))
+				(g: { hooks?: { command?: string }[] }) => Array.isArray(g.hooks) && g.hooks.some((h) => typeof h.command === 'string' && PROPIO.test(h.command))
 			);
 			if (tieneHook) {
 				items.push({ tipo: 'ok', mensaje: 'Claude Code: hook SubagentStop conectado' });
