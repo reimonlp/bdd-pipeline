@@ -66,7 +66,7 @@ describe('install: agents', () => {
 		const agents = configEjemplo().agents as { roles: Record<string, unknown> };
 		config({ agents: { ...agents, roles: { ...agents.roles, core: { model: 'claude-haiku-5-5', effort: 'high' } } } });
 		expect(install().codigo).toBe(0);
-		expect(agente('core')).toMatch(/^---\nname: core\n.*\nmodel: claude-haiku-5-5\neffort: high\n---\n/);
+		expect(agente('core')).toMatch(/^---\nname: core\n.*\nmodel: claude-haiku-5-5\neffort: high\nomitClaudeMd: true\ntools: [^\n]+\n---\n/);
 	});
 
 	it('fills project facts from config vars and from the role overlay', () => {
