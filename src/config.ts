@@ -22,13 +22,15 @@ export interface PasoPorArchivo {
 	skipPending?: boolean;
 	name: string;
 	command: string;
-	check?: 'mutantsMeasured';
+	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
 }
 
 export interface PasoPorFeatureDelPaquete {
 	kind: 'perPackageFeature';
 	name: string;
 	command: string;
+	/** `nothingLeftToMutate`: the run's summary says `total=0`, so the feature's committed manifest covers it. */
+	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
 }
 
 export interface PasoPlaywright {

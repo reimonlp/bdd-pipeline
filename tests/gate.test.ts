@@ -321,3 +321,57 @@ describe('la config decide', () => {
 		expect(rOk.codigo).toBe(0);
 	});
 });
+
+describe('gate: a package feature whose mutation manifest has to be committed', () => {
+	/** A package listing one feature, and a step that mutates each package feature and asks for nothing left to mutate. */
+	function conFeatureDelPaquete(): void {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = { kind: 'perPackageFeature', name: 'mutar {{file}}', command: 'npm run mutar --silent -- {{file}}', check: 'nothingLeftToMutate' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { ...gate.steps, mutar: paso }, roles: { ...gate.roles, qa: { steps: ['mutar'] } } } }));
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(repo, 'docs/pipeline/paquetes/una.md'), '# una\n\n## Artefactos\n\n- Gherkin: `features/una.feature` (S1)\n');
+		writeFileSync(join(repo, 'features/una.feature'), 'Feature: una\n');
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/una.md\n');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `paquete\n\nBy qa.\n\n${FIRMA}`);
+	}
+
+	const resumen = (total: number) => writeFileSync(join(raiz, 'salida'), `killed x\ntotal=${total} killed=${total} survived=0 errors=0 skipped_scenarios=6 skipped_mutations=59\n`);
+
+	it('passes when the run finds nothing left to mutate: the committed manifest covers the feature', () => {
+		conFeatureDelPaquete();
+		resumen(0);
+		const r = correrGate();
+		expect(r.salida).toContain('✓ mutar features/una.feature');
+		expect(r.codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run mutar --silent -- features/una.feature']);
+	});
+
+	it('fails when the run still had mutations to execute, even with none surviving, and does not keep it as green', () => {
+		conFeatureDelPaquete();
+		resumen(12);
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE qa: FALLA en mutar features/una.feature — quedaban 12 mutaciones sin registrar: el manifest del feature no está commiteado o quedó viejo. Corré la mutación y commiteá el .feature');
+		resumen(0);
+		expect(correrGate().salida).toContain('✓ mutar features/una.feature');
+	});
+
+	it('fails when the run does not print its summary', () => {
+		conFeatureDelPaquete();
+		writeFileSync(join(raiz, 'salida'), 'nada\n');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('la mutación no escribió su resumen (total=…)');
+	});
+
+	it('without the check, a package feature step only needs exit 0', () => {
+		conFeatureDelPaquete();
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { ...gate.steps, mutar: { kind: 'perPackageFeature', name: 'mutar {{file}}', command: 'npm run mutar --silent -- {{file}}' } }, roles: { ...gate.roles, qa: { steps: ['mutar'] } } } }));
+		resumen(12);
+		expect(correrGate().codigo).toBe(0);
+	});
+});

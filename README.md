@@ -93,9 +93,11 @@ Step kinds:
 | `kind` | Fields | Runs |
 |---|---|---|
 | `command` (default) | `command` | Once. |
-| `perChangedFile` | `match`, `exclude`, `skipPending`, `name`, `command` (`{{file}}`), `check` (`mutantsMeasured`) | Once per existing file changed since the feature base. |
-| `perPackageFeature` | `name`, `command` (`{{file}}`) | Once per feature in the package's `## Artefactos` Gherkin line. |
+| `perChangedFile` | `match`, `exclude`, `skipPending`, `name`, `command` (`{{file}}`), `check` | Once per existing file changed since the feature base. |
+| `perPackageFeature` | `name`, `command` (`{{file}}`), `check` | Once per feature in the package's `## Artefactos` Gherkin line. |
 | `playwright` | `match`, `wrapper`, `projects` | The changed specs per project, skipping a project without them; fails if a spec ran no test. |
+
+`check` adds what an exit 0 does not guarantee: `mutantsMeasured` (the mutator ran at least one mutant of the file's sites) or `nothingLeftToMutate` (the run's summary says `total=0`: the feature's mutation manifest is committed and current, so the gate does not redo the whole mutation on every run).
 
 ## Acceptance
 

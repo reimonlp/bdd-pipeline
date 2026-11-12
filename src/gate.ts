@@ -95,7 +95,17 @@ function sinMutantesMedidos(salida: string): string | undefined {
 	return sitios > 0 && killed + survived === 0 ? `ningún mutante medido de ${sitios} sitios: revisá la cobertura` : undefined;
 }
 
-const VERIFICACIONES = { mutantsMeasured: sinMutantesMedidos };
+/**
+ * A feature whose mutation manifest is committed and current has nothing left to mutate. If the run still executed
+ * mutations, the role never ran it or did not commit the feature: the gate would redo the whole mutation on every run.
+ */
+function quedabaPorMutar(salida: string): string | undefined {
+	const total = /^total=(\d+)\b/m.exec(salida);
+	if (!total) return 'la mutación no escribió su resumen (total=…)';
+	return Number(total[1]) > 0 ? `quedaban ${total[1]} mutaciones sin registrar: el manifest del feature no está commiteado o quedó viejo. Corré la mutación y commiteá el .feature` : undefined;
+}
+
+const VERIFICACIONES = { mutantsMeasured: sinMutantesMedidos, nothingLeftToMutate: quedabaPorMutar };
 
 /** Each spec belongs to one project and a project without specs is skipped: a spec without tests would make none fail. */
 function specsSinCorrer(specs: string[]): (salida: string) => string | undefined {
@@ -142,7 +152,11 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 		}
 		case 'perPackageFeature':
 			return paquete
-				? artefactos(paquete).map(({ feature: file }) => ({ nombre: expandir(definicion.name, valores({ file })), comando: expandir(definicion.command, valores({ file })) }))
+				? artefactos(paquete).map(({ feature: file }) => ({
+						nombre: expandir(definicion.name, valores({ file })),
+						comando: expandir(definicion.command, valores({ file })),
+						verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined
+					}))
 				: [];
 		case 'playwright':
 			return suitePlaywright(definicion);

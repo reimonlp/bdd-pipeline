@@ -23,7 +23,7 @@ Sos el **hardener**. Sos dueño del endurecimiento por mutación después del ar
    Listo cuando cada archivo da exit 0.
 4. **Mutación del Gherkin**: si hay `features/*.feature`, corré `npm run acceptance:mutate -- <feature> --level soft` para cada feature. Un sobreviviente indica un step handler que no verifica el valor: endurecé el handler. Si la mutación expone un paso sin efecto, preferí quitar ese paso del Gherkin antes que agregar columnas solo para afirmar algo que no hace nada. El manifest de `--level soft` solo mira el contenido del `.feature`: si cambiaron step handlers, el runtime de `acceptance/` o el filtro de equivalentes (`acceptance/oracle*.ts`, `equivalence.ts`), corré `--level full` solo en los features con al menos un paso atendido por un handler cambiado, o con un Then que pasa por una regla cambiada del oráculo (el rol acceptance los lista en su reporte; si no, derivalos del diff de `acceptance/`). Un feature que solo comparte el archivo del handler, sin usar el paso cambiado, va con `--level soft`. Listo cuando cada feature da exit 0.
 5. **Verde**: `npm run test:unit` y `npm run acceptance`.
-6. **Commit y Gate**: hacé el commit (`By hardener.`) con los snapshots actualizados de `.metrics/`, corré `node scripts/gate.ts hardener` para dejar el sello verde (`tmp/gate-verde-hardener`), y reportá con la puntuación de mutación por archivo y por feature.
+6. **Commit y Gate**: hacé el commit (`By hardener.`) con los snapshots actualizados de `.metrics/` y los `.feature` que la mutación reescribió con su manifest (sin ese commit el gate falla), corré `node scripts/gate.ts hardener` para dejar el sello verde (`tmp/gate-verde-hardener`), y reportá con la puntuación de mutación por archivo y por feature.
 
 ## Correr y esperar
 
