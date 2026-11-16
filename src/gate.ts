@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir } from './config.ts';
+import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 
 interface Paso {
@@ -186,7 +187,8 @@ function secciones(paquete: string): Map<string, string> {
 
 /** The features listed in `## Artefactos` (Gherkin line), with the S# each one covers. */
 function artefactos(paquete: string): { feature: string; specs: string[] }[] {
-	const linea = secciones(paquete).get('Artefactos')?.split('\n').find((l) => l.includes('Gherkin:')) ?? '';
+	const seccion = seccionDe(secciones(paquete), MARCADORES.artefactos);
+	const linea = (seccion === undefined ? undefined : lineaDeGherkin(seccion)) ?? '';
 	const dir = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	return [...linea.matchAll(new RegExp(`\`(${dir}\\/[^\`]+\\.feature)\`\\s*\\(([^)]*)\\)`, 'g'))].map((m) => ({ feature: m[1], specs: m[2].match(/S\d+/g) ?? [] }));
 }
@@ -197,7 +199,7 @@ const normalizar = (texto: string) => texto.replace(/\s+/g, ' ');
 
 /** Each `S#` in `## Specs` quotes a rule of the spec verbatim. */
 const specsTextuales: Verificacion = (paquete) => {
-	const specs = secciones(paquete).get('Specs') ?? '';
+	const specs = seccionDe(secciones(paquete), MARCADORES.specs) ?? '';
 	const citas = [...specs.matchAll(/\*\*(S\d+)\*\*[^«]*«([\s\S]*?)»/g)];
 	if (citas.length === 0) return '## Specs no tiene ningún S# con su cita «…»';
 	const spec = normalizar(readFileSync(config.paths.spec, 'utf8'));
@@ -205,11 +207,11 @@ const specsTextuales: Verificacion = (paquete) => {
 	return fuera.length > 0 ? `estas citas no están textuales en ${config.paths.spec}: ${fuera.join(', ')}` : undefined;
 };
 
-const conLog: Verificacion = (paquete) => (/^- L1 /m.test(secciones(paquete).get('Log') ?? '') ? undefined : '## Log no tiene L1 con el pedido del usuario');
+const conLog: Verificacion = (paquete) => (/^- L1 /m.test(seccionDe(secciones(paquete), MARCADORES.log) ?? '') ? undefined : '## Log no tiene L1 con el pedido del usuario');
 
 /** Each S# is covered by some feature, each feature exists and is pending, and each implementation role with a surface has it. */
 const gherkinCompleto: Verificacion = (paquete) => {
-	const specs = [...(secciones(paquete).get('Specs') ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
+	const specs = [...(seccionDe(secciones(paquete), MARCADORES.specs) ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
 	const lista = artefactos(paquete);
 	if (lista.length === 0) return `## Artefactos no lista features con sus S# («\`${config.acceptance.featuresDir}/x.feature\` (S1, S2)»)`;
 	const cubiertos = new Set(lista.flatMap((a) => a.specs));
@@ -220,13 +222,13 @@ const gherkinCompleto: Verificacion = (paquete) => {
 	const fuera = pendientes();
 	const sinPendiente = lista.map((a) => stemDeFeature(a.feature.slice(`${config.acceptance.featuresDir}/`.length))).filter((f) => !fuera.has(f));
 	if (sinPendiente.length > 0) return `agregá a ${config.paths.pending}: ${sinPendiente.join(', ')}`;
-	const sinSuperficie = config.roles.withSurface.filter((r) => !secciones(paquete).get(r)?.includes('**Puede editar**'));
-	return sinSuperficie.length > 0 ? `faltan las secciones con **Puede editar** de: ${sinSuperficie.join(', ')}` : undefined;
+	const sinSuperficie = config.roles.withSurface.filter((r) => !tieneLineaDeSuperficie(secciones(paquete).get(r) ?? ''));
+	return sinSuperficie.length > 0 ? `faltan las secciones con **${MARCADORES.puedeEditar.es}** de: ${sinSuperficie.join(', ')}` : undefined;
 };
 
 /** Each S# must be mapped to at least one test in the package (e.g. `- S1: ...` or `- @s1: ...`). */
 const trazabilidadCompleta: Verificacion = (paquete) => {
-	const specs = [...(secciones(paquete).get('Specs') ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
+	const specs = [...(seccionDe(secciones(paquete), MARCADORES.specs) ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
 	if (specs.length === 0) return undefined;
 	const texto = readFileSync(paquete, 'utf8');
 	const mapeados = new Set([...texto.matchAll(/-\s*@?(S\d+)\s*:\s*`?([^\n`]+)`?/gi)].map((m) => m[1].toUpperCase()));
@@ -284,7 +286,7 @@ function fueraDeSuperficie(rol: string): string | undefined {
 /** Everything that decides the result of the steps: with a clean tree, if it did not change, repeating them gives no new information. */
 function huella(): string {
 	const hash = createHash('sha256');
-	for (const modulo of ['./gate.ts', './config.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
 	hash.update(config.texto).update(correr(`git rev-parse HEAD ${baseDeLaFeature()}`).salida);
 	for (const anotado of [paqueteActualRuta(), baseDeFeatureRuta()]) if (existsSync(anotado)) hash.update(readFileSync(anotado));
 	return hash.digest('hex');

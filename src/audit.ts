@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+import { tieneLineaDeSuperficie } from './marcadores.ts';
 
 interface CheckpointResult {
 	id: string;
@@ -107,7 +108,7 @@ export function main(args: string[]): number {
 	// C5 — Disciplina de superficies (Puede editar)
 	const rolesFaltantes = config.roles.withSurface.filter((r) => {
 		const seccion = textoPaquete.split(/^## /m).find((s) => s.startsWith(`${r}\n`));
-		return !seccion || !seccion.includes('**Puede editar**');
+		return !seccion || !tieneLineaDeSuperficie(seccion);
 	});
 	const c5Ok = rolesFaltantes.length === 0;
 

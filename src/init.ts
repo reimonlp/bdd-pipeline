@@ -11,27 +11,27 @@ const PLANTILLA_PAQUETE = `# <feature>
 
 ## Specs
 
-## Decisiones
+## Decisions
 
-## Artefactos
+## Artifacts
 
-### Trazabilidad (@s ↔ test)
+### Traceability (@s ↔ test)
 
 ## core
-Puede editar:
+Allowed edits:
 
 ## acceptance
-Puede editar:
+Allowed edits:
 
 ## ui
-Puede editar:
+Allowed edits:
 `;
 
-const SPEC_INICIAL = `# Especificación del Proyecto
+const SPEC_INICIAL = `# Project Specification
 
-## Resumen
+## Summary
 
-## Reglas de Dominio
+## Domain Rules
 `;
 
 function detectarRamaIntegracion(cwd: string): string {
@@ -314,33 +314,33 @@ export function main(args: string[]): number {
 		mkdirSync(join(cwd, 'docs/pipeline'), { recursive: true });
 		writeFileSync(
 			checkpointsPath,
-			`# Checkpoints de Auditoría BDD (Matriz de Calidad)
+			`# BDD Audit Checkpoints (Quality Matrix)
 
-## C1 — Arnés y Entorno
-- [ ] bdd-pipeline.config.json presente y válido.
-- [ ] docs/spec.md y docs/pipeline/pendientes.txt presentes.
-- [ ] bdd-pipeline doctor termina exit 0.
+## C1 — Harness and Environment
+- [ ] bdd-pipeline.config.json present and valid.
+- [ ] docs/spec.md and docs/pipeline/pendientes.txt present.
+- [ ] bdd-pipeline doctor exits 0.
 
-## C2 — Coherencia de Estado
-- [ ] Una sola feature activa en tmp/paquete-actual.
-- [ ] Paquete existe y no contiene basura de sesiones previas.
+## C2 — State Coherence
+- [ ] A single active feature in tmp/paquete-actual.
+- [ ] The package exists and holds no leftovers from earlier sessions.
 
-## C3 — Especificación y Contrato Gherkin
-- [ ] Pedido original del usuario textual en ## Log (L1).
-- [ ] Reglas de dominio citadas textualmente en ## Specs (S1..Sn).
-- [ ] Escenarios Gherkin (.feature) listados en ## Artefactos.
+## C3 — Specification and Gherkin Contract
+- [ ] The user's original request verbatim in ## Log (L1).
+- [ ] Domain rules quoted verbatim in ## Specs (S1..Sn).
+- [ ] Gherkin scenarios (.feature) listed in ## Artifacts.
 
-## C4 — Trazabilidad de Escenarios (@s ↔ test)
-- [ ] Cada escenario S# / @s# mapeado a su archivo/función de test en ### Trazabilidad.
+## C4 — Scenario Traceability (@s ↔ test)
+- [ ] Each S# / @s# scenario mapped to its test file/function in ### Traceability.
 
-## C5 — Disciplina de Superficies (Puede editar)
-- [ ] Cada rol de implementación respeta los límites de su sección Puede editar.
+## C5 — Surface Discipline (Allowed edits)
+- [ ] Each implementation role stays within the limits of its Allowed edits section.
 
-## C6 — Verificación Determinista
-- [ ] Gates verdes verificados por bdd-pipeline gate <rol>.
+## C6 — Deterministic Verification
+- [ ] Green gates verified by bdd-pipeline gate <role>.
 
-## C7 — Prueba de Mutación
-- [ ] Mutantes medidos y eliminados; los tests realmente muerden.
+## C7 — Mutation Testing
+- [ ] Mutants measured and killed; the tests really bite.
 `
 		);
 		console.log('escrito docs/pipeline/CHECKPOINTS.md');

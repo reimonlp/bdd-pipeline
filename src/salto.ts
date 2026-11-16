@@ -3,6 +3,7 @@
 // the package and at the files the feature changed. `bdd-pipeline next` uses it
 // to propose the skip, `bdd-pipeline skip` to do it and the gate to check it.
 import type { Config } from './config.ts';
+import { empiezaConTitulo, lineaDeSuperficie, MARCADORES } from './marcadores.ts';
 
 /** `emptySurface`: the role's package section lists no files. `untouched`: the feature changed nothing under these paths. */
 export type ReglaDeSalto = { emptySurface?: boolean; untouched?: string[] };
@@ -12,7 +13,7 @@ export type Salto = { saltear: boolean; motivo: string };
 /** The backticked paths of the role section's «Puede editar» line; undefined when the package has no such line. */
 export function superficieDelPaquete(paquete: string, rol: string): string[] | undefined {
 	const seccion = paquete.split(/^## /m).find((s) => s.startsWith(`${rol}\n`));
-	const linea = seccion?.split('\n').find((l) => l.includes('**Puede editar**'));
+	const linea = seccion === undefined ? undefined : lineaDeSuperficie(seccion);
 	return linea ? [...linea.matchAll(/`([^`]+)`/g)].map((m) => m[1]) : undefined;
 }
 
@@ -23,7 +24,7 @@ export function evaluarSalto(config: Config, rol: string, paquete: string | unde
 	const motivos: string[] = [];
 	if (regla.emptySurface) {
 		const superficie = paquete === undefined ? undefined : superficieDelPaquete(paquete, rol);
-		if (!superficie) return { saltear: false, motivo: `el paquete no tiene la línea **Puede editar** de ${rol}` };
+		if (!superficie) return { saltear: false, motivo: `el paquete no tiene la línea **${MARCADORES.puedeEditar.es}** de ${rol}` };
 		if (superficie.length > 0) return { saltear: false, motivo: `su sección del paquete lista archivos (${superficie.join(', ')})` };
 		motivos.push('su sección del paquete no lista archivos');
 	}

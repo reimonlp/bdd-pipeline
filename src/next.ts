@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDelProyecto } from './config.ts';
+import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
 
 const PAUSA_S = 4 * 3600;
@@ -43,15 +44,20 @@ function leer(ruta: string): string | undefined {
 }
 
 /** A package section has its own content (not only the template text). */
-function llena(paquete: string, titulo: string, marca: RegExp): boolean {
-	const seccion = readFileSync(paquete, 'utf8').split(/^## /m).find((s) => s.startsWith(`${titulo}\n`)) ?? '';
-	return marca.test(seccion);
+function llena(paquete: string, marcador: Marcador, marca: RegExp): boolean {
+	const secciones = new Map(
+		readFileSync(paquete, 'utf8')
+			.split(/^## /m)
+			.slice(1)
+			.map((s) => [s.slice(0, s.indexOf('\n')), s] as [string, string])
+	);
+	return marca.test(seccionDe(secciones, marcador) ?? '');
 }
 
 function siguienteDeEspecificacion(paquete: string): string | undefined {
-	if (!llena(paquete, 'Specs', /\*\*S\d+\*\*[^«]*«/)) return 'spec-writer';
+	if (!llena(paquete, MARCADORES.specs, /\*\*S\d+\*\*[^«]*«/)) return 'spec-writer';
 	const features = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	if (!llena(paquete, 'Artefactos', new RegExp(`\`${features}\\/[^\`]+\\.feature\``))) return 'gherkin-writer';
+	if (!llena(paquete, MARCADORES.artefactos, new RegExp(`\`${features}\\/[^\`]+\\.feature\``))) return 'gherkin-writer';
 	return undefined;
 }
 

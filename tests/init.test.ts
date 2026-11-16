@@ -74,8 +74,8 @@ describe('bdd-pipeline init', () => {
 
 		const plantilla = readFileSync(join(proyecto, 'docs/pipeline/paquete.plantilla.md'), 'utf8');
 		expect(plantilla).toContain('## Specs');
-		expect(plantilla).toContain('## Decisiones');
-		expect(plantilla).toContain('## Artefactos');
+		expect(plantilla).toContain('## Decisions');
+		expect(plantilla).toContain('## Artifacts');
 		expect(plantilla).toContain('## core');
 	});
 
