@@ -90,6 +90,8 @@ function valores(extra: Record<string, string> = {}) {
 
 /** Without coverage the mutator marks everything as uncovered and exits 0: a file with sites and no mutant run was not measured. */
 function sinMutantesMedidos(salida: string): string | undefined {
+	// A file with no mutation sites (types and constants only) has nothing to measure; the command prints the scan line instead of a table.
+	if (/^Scan: 0 mutation sites/m.test(salida)) return undefined;
 	const total = /^Total\s+(\d+)\s+(\d+)\s+\d+\s+(\d+)/m.exec(salida);
 	if (!total) return 'el mutator no escribió su tabla de resultados';
 	const [killed, survived, sitios] = total.slice(1).map(Number);
