@@ -16,9 +16,15 @@ const CADA_RESUMEN_MS = 5 * 60_000;
 const MINUTO_MS = 60_000;
 
 interface Seguimiento {
-	inicio: number;
-	ultimaNovedad: number;
+	start: number;
+	lastUpdate: number;
 	leido: number;
+}
+
+/** Reads a tracking record, accepting the legacy Spanish keys `inicio` and `ultimaNovedad`. */
+export function normalizarSeguimiento(crudo: Record<string, unknown>): Seguimiento {
+	const { inicio, ultimaNovedad, ...resto } = crudo;
+	return { ...resto, start: crudo.start ?? inicio, lastUpdate: crudo.lastUpdate ?? ultimaNovedad } as Seguimiento;
 }
 
 const tamano = (ruta: string) => (existsSync(ruta) ? statSync(ruta).size : 0);
@@ -37,10 +43,10 @@ export function main(args: string[]): number | void {
 	const anotado = join(carpeta, `seguimiento-${rol}.json`);
 
 	function estadoInicial(): Seguimiento {
-		const nuevo = { inicio: Date.now(), ultimaNovedad: Date.now(), leido: tamano(log) };
+		const nuevo = { start: Date.now(), lastUpdate: Date.now(), leido: tamano(log) };
 		if (!continuar || !existsSync(anotado)) return nuevo;
 		try {
-			return JSON.parse(readFileSync(anotado, 'utf8'));
+			return normalizarSeguimiento(JSON.parse(readFileSync(anotado, 'utf8')));
 		} catch {
 			return nuevo;
 		}
@@ -90,21 +96,21 @@ export function main(args: string[]): number | void {
 		const relativa = config.follow.suiteLogs[rol];
 		if (!relativa) return '';
 		const suite = join(directorio, relativa);
-		if (!existsSync(suite) || statSync(suite).mtimeMs < estado.inicio) return '';
+		if (!existsSync(suite) || statSync(suite).mtimeMs < estado.start) return '';
 		return `; la suite lleva ${readFileSync(suite, 'utf8').split('✓').length - 1} tests pasados`;
 	}
 
 	function mostrarNovedades(): void {
 		const texto = novedades();
 		if (texto === '') return;
-		estado.ultimaNovedad = Date.now();
+		estado.lastUpdate = Date.now();
 		process.stdout.write(texto);
 		anotar();
 	}
 
 	function resumir(): void {
-		const lleva = Math.round((Date.now() - estado.inicio) / MINUTO_MS);
-		const quieto = Math.round((Date.now() - estado.ultimaNovedad) / MINUTO_MS);
+		const lleva = Math.round((Date.now() - estado.start) / MINUTO_MS);
+		const quieto = Math.round((Date.now() - estado.lastUpdate) / MINUTO_MS);
 		console.log(`${rol}: lleva ${lleva} min${estimado ? ` (estimado ${estimado})` : ''}; última novedad hace ${quieto} min${testsPasados()}`);
 	}
 

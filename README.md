@@ -128,8 +128,10 @@ Each step's text must match exactly one `pattern`; a capture that is a
 `acceptance.equivalenceModule`, which exports:
 
 ```ts
-export function esEquivalente(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean;
+export function isEquivalent(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean;
 ```
+
+(The legacy name `esEquivalente` is still accepted when `isEquivalent` is not exported.)
 
 It writes `tmp/mutation-equivalence-entry.ts` (that module bound to
 `src/acceptance/mutation-equivalence.ts`) and bundles it with the project's

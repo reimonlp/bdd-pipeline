@@ -67,7 +67,7 @@ export interface Config {
 		stepsModule: string;
 		generateCommand: string[];
 		runCommand: string[];
-		/** The project's module exporting `esEquivalente(feature, candidata)`. */
+		/** The project's module exporting `isEquivalent(feature, candidate)` (legacy name `esEquivalente` still accepted). */
 		equivalenceModule: string;
 		mutationWorkDir: string;
 	};

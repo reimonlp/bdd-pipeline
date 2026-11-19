@@ -68,9 +68,19 @@ describe('rearmar el seguimiento con --continuar', () => {
 		await arrancar();
 		const estado = anotado();
 		const ahora = Date.now();
-		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ ...estado, inicio: ahora - 50 * MINUTO_MS, ultimaNovedad: ahora - 20 * MINUTO_MS }));
+		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ ...estado, start: ahora - 50 * MINUTO_MS, lastUpdate: ahora - 20 * MINUTO_MS }));
 		const salida = await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'));
 		expect(salida).toContain('qa: lleva 50 min (estimado 27); última novedad hace 20 min');
+	});
+
+	it('lee también el seguimiento anotado con las claves legadas inicio y ultimaNovedad', async () => {
+		await arrancar();
+		const ahora = Date.now();
+		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ leido: anotado().leido, inicio: ahora - 50 * MINUTO_MS, ultimaNovedad: ahora - 20 * MINUTO_MS }));
+		const salida = await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'));
+		expect(salida).toContain('qa: lleva 50 min (estimado 27); última novedad hace 20 min');
+		expect(anotado()).toMatchObject({ start: expect.any(Number), lastUpdate: expect.any(Number) });
+		expect(anotado()).not.toHaveProperty('inicio');
 	});
 
 	it('si el log se truncó lo lee desde el principio, sin fragmentos', async () => {
@@ -99,7 +109,7 @@ describe('rearmar el seguimiento con --continuar', () => {
 describe('un seguimiento nuevo', () => {
 	it('no hereda el tiempo del rol anterior', async () => {
 		await arrancar();
-		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ ...anotado(), inicio: Date.now() - 50 * MINUTO_MS }));
+		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ ...anotado(), start: Date.now() - 50 * MINUTO_MS }));
 		await arrancar();
 		const salida = await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'));
 		expect(salida).toContain('qa: lleva 0 min');
@@ -129,7 +139,7 @@ describe('la config decide', () => {
 		const principal = join(home, 'Work/tareas-hogar/tmp');
 		mkdirSync(principal, { recursive: true });
 		writeFileSync(join(principal, 'progreso.log'), '10:00 spec-writer: en el principal\n');
-		writeFileSync(join(principal, 'seguimiento-spec-writer.json'), JSON.stringify({ inicio: Date.now(), ultimaNovedad: Date.now(), leido: 0 }));
+		writeFileSync(join(principal, 'seguimiento-spec-writer.json'), JSON.stringify({ start: Date.now(), lastUpdate: Date.now(), leido: 0 }));
 		expect(await seguir(['spec-writer', '--continuar'], (s) => s.includes('lleva'))).toContain('10:00 spec-writer: en el principal');
 	});
 
@@ -144,7 +154,7 @@ describe('la config decide', () => {
 
 	it('el log de la suite que cuenta tests pasados', async () => {
 		config = escribirConfig(join(home, 'config.json'), configEjemplo({ follow: { suiteLogs: { qa: 'tmp/suite.log' } } }));
-		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ inicio: Date.now() - MINUTO_MS, ultimaNovedad: Date.now(), leido: 0 }));
+		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ start: Date.now() - MINUTO_MS, lastUpdate: Date.now(), leido: 0 }));
 		writeFileSync(join(tmp, 'suite.log'), '✓ uno\n✓ dos\n');
 		writeFileSync(join(tmp, 'qa.log'), '✓ uno\n');
 		const salida = await seguir(['qa', '--continuar'], (s) => s.includes('lleva'));

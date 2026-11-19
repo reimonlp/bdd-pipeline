@@ -77,28 +77,51 @@ describe('acceptance-mutate', () => {
 		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence-entry.ts'), 'utf8')).toBe(
 			[
 				'// Generado por bdd-pipeline acceptance-mutate. No editar.',
-				`import { esEquivalente } from ${JSON.stringify(join(proyecto, 'acceptance/equivalence.ts'))};`,
+				`import * as equivalence from ${JSON.stringify(join(proyecto, 'acceptance/equivalence.ts'))};`,
 				`import { filtrarEquivalentes } from ${JSON.stringify(SHIM)};`,
 				'',
-				'filtrarEquivalentes(esEquivalente);',
+				'filtrarEquivalentes(equivalence);',
 				''
 			].join('\n')
 		);
 	});
 
-	it('el filtro lee {feature, candidates} por stdin y escribe los índices equivalentes según el proyecto', () => {
+	const feature = { name: 'Saludo', scenarios: [{ name: 'Saludar', steps: [], examples: [{ nombre: 'Ana', saludo: 'Hola Ana' }] }] };
+	const candidates = [
+		{ scenario: 0, example: 0, key: 'saludo', mutated: 'Hola Luis' },
+		{ scenario: 0, example: 0, key: 'saludo', mutated: 'Chau Ana' },
+		{ scenario: 0, example: 0, key: 'nombre', mutated: 'Luis' }
+	];
+
+	function filtrar(moduloDeEquivalencia?: string): { stderr: string; stdout: string } {
 		proyectoDeAceptacion(proyecto);
+		if (moduloDeEquivalencia) writeFileSync(join(proyecto, 'acceptance/equivalence.ts'), moduloDeEquivalencia);
 		config = escribirConfig(config, configEjemplo());
 		expect(correr(['saludo.feature']).codigo).toBe(0);
-		const feature = { name: 'Saludo', scenarios: [{ name: 'Saludar', steps: [], examples: [{ nombre: 'Ana', saludo: 'Hola Ana' }] }] };
-		const candidates = [
-			{ scenario: 0, example: 0, key: 'saludo', mutated: 'Hola Luis' },
-			{ scenario: 0, example: 0, key: 'saludo', mutated: 'Chau Ana' },
-			{ scenario: 0, example: 0, key: 'nombre', mutated: 'Luis' }
-		];
-		const r = spawnSync(process.execPath, ['tmp/mutation-equivalence-entry.ts'], { cwd: proyecto, encoding: 'utf8', input: JSON.stringify({ feature, candidates }) });
+		return spawnSync(process.execPath, ['tmp/mutation-equivalence-entry.ts'], { cwd: proyecto, encoding: 'utf8', input: JSON.stringify({ feature, candidates }) });
+	}
+
+	it('el filtro lee {feature, candidates} por stdin y escribe los índices equivalentes según el proyecto (nombre legado esEquivalente)', () => {
+		const r = filtrar();
 		expect(r.stderr).toBe('');
 		expect(r.stdout).toBe('[0]');
+	});
+
+	it('el filtro usa isEquivalent cuando el proyecto lo exporta', () => {
+		const r = filtrar("export const isEquivalent = (_f: unknown, c: { key: string }) => c.key === 'nombre';\n");
+		expect(r.stderr).toBe('');
+		expect(r.stdout).toBe('[2]');
+	});
+
+	it('isEquivalent tiene prioridad sobre esEquivalente si el módulo exporta ambos', () => {
+		const r = filtrar('export const isEquivalent = () => true;\nexport const esEquivalente = () => false;\n');
+		expect(r.stderr).toBe('');
+		expect(r.stdout).toBe('[0,1,2]');
+	});
+
+	it('un módulo sin ninguno de los dos nombres falla con un mensaje claro', () => {
+		const r = filtrar('export const otra = 1;\n');
+		expect(r.stderr).toContain('exports neither isEquivalent nor esEquivalente');
 	});
 
 	it('si falla la generación no sigue', () => {
@@ -112,7 +135,7 @@ describe('acceptance-mutate', () => {
 		config = escribirConfig(config, configEjemplo({ acceptance, tools: { ...(configEjemplo().tools as object), apsBbEdn: '/aps/bb.edn' } }));
 		expect(correr(['una.feature', '--workers', '2']).codigo).toBe(0);
 		expect(registro('npm')).toEqual(['run', 'gen']);
-		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence-entry.ts'), 'utf8')).toContain(`import { esEquivalente } from ${JSON.stringify(join(proyecto, 'eq.ts'))};`);
+		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence-entry.ts'), 'utf8')).toContain(`import * as equivalence from ${JSON.stringify(join(proyecto, 'eq.ts'))};`);
 		const bb = registro('bb');
 		expect(bb.slice(0, 10)).toEqual(['--config', '/aps/bb.edn', '-f', FILTRO, '--feature', 'specs/una.feature', '--work-dir', 'tmp/mut/una', '--generated-dir', 'gen']);
 		expect(bb.join(' ')).toContain('--status-interval 30s --timeout 30m --workers 2');
