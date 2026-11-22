@@ -23,6 +23,8 @@ interface Paso {
 	comando: string;
 	/** What an exit 0 does not guarantee: returns the problem, if any. */
 	verificar?: (salida: string) => string | undefined;
+	/** With `reuse`: the fingerprint under which a pass of this step is recorded and reused. */
+	reuso?: string;
 }
 
 let config: Config;
@@ -147,11 +149,15 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 			const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
 			return cambiados()
 				.filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f))
-				.map((file) => ({
-					nombre: expandir(definicion.name, valores({ file })),
-					comando: expandir(definicion.command, valores({ file })),
-					verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined
-				}));
+				.map((file) => {
+					const comando = expandir(definicion.command, valores({ file }));
+					return {
+						nombre: expandir(definicion.name, valores({ file })),
+						comando,
+						verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
+						reuso: definicion.reuse ? huellaDeArchivo(comando, file) : undefined
+					};
+				});
 		}
 		case 'perPackageFeature':
 			return paquete
@@ -294,6 +300,31 @@ function huella(): string {
 	return hash.digest('hex');
 }
 
+/** What decides one file's result for a `reuse` step: the engine, the config, the feature base, the command and the file itself. */
+function huellaDeArchivo(comando: string, archivo: string): string {
+	const hash = createHash('sha256');
+	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	hash.update(config.texto).update(correr(`git rev-parse ${baseDeLaFeature()}`).salida);
+	if (existsSync(baseDeFeatureRuta())) hash.update(readFileSync(baseDeFeatureRuta()));
+	return hash.update(comando).update(readFileSync(archivo)).digest('hex');
+}
+
+const pasadosRuta = (rol: string) => tmp(`gate-pasos-${rol}.json`);
+
+/** The fingerprints of the `reuse` steps that passed, by step name. */
+function pasados(rol: string): Record<string, string> {
+	try {
+		return JSON.parse(readFileSync(pasadosRuta(rol), 'utf8')) as Record<string, string>;
+	} catch {
+		return {};
+	}
+}
+
+function anotarPasado(rol: string, paso: Paso): void {
+	if (!paso.reuso || !existsSync(config.paths.tmp)) return;
+	writeFileSync(pasadosRuta(rol), JSON.stringify({ ...pasados(rol), [paso.nombre]: paso.reuso }, null, '\t'));
+}
+
 /** One line for the orchestrator's Monitor (bdd-pipeline follow). */
 function anotar(rol: string, mensaje: string): void {
 	if (existsSync(config.paths.tmp)) appendFileSync(tmp('progreso.log'), `${new Date().toTimeString().slice(0, 5)} ${rol}: gate: ${mensaje}\n`);
@@ -326,6 +357,11 @@ export function main(args: string[]): number {
 	}
 	try {
 		for (const paso of pasos(rol)) {
+			if (paso.reuso && pasados(rol)[paso.nombre] === paso.reuso) {
+				anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} con este archivo`);
+				console.log(`✓ ${paso.nombre} (already passed with this file)`);
+				continue;
+			}
 			anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 			const { ok, salida } = correr(paso.comando);
 			const problema = ok ? paso.verificar?.(salida) : undefined;
@@ -334,6 +370,7 @@ export function main(args: string[]): number {
 				console.error(`GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}`);
 				return 1;
 			}
+			anotarPasado(rol, paso);
 			console.log(`✓ ${paso.nombre}`);
 		}
 	} finally {

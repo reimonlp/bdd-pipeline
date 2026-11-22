@@ -167,6 +167,82 @@ describe('el gate no repite lo que ya pasó', () => {
 	});
 });
 
+describe('a per-file step with reuse skips the files that already passed in this feature', () => {
+	/** A role whose only step runs once per changed `src/*.ts`, logs the file and fails if `falla-<name>` exists. */
+	function configConPasoPorArchivo(reuse: boolean, comando = 'echo {{file}} >> RAIZ/corridos && test ! -e RAIZ/falla-$(basename {{file}})'): void {
+		const base = configEjemplo();
+		const gate = base.gate as Record<string, Record<string, unknown>>;
+		const paso = { kind: 'perChangedFile', match: '^src/[^/]+\\.ts$', name: 'mutar {{file}}', command: comando.replaceAll('RAIZ', raiz), ...(reuse ? { reuse: true } : {}) };
+		escribirConfig(config, { ...base, gate: { ...gate, roles: { ...gate.roles, mutador: { steps: ['mutar'] } }, steps: { ...gate.steps, mutar: paso } } });
+	}
+
+	const corridos = (): string[] => (existsSync(join(raiz, 'corridos')) ? readFileSync(join(raiz, 'corridos'), 'utf8').trim().split('\n') : []);
+
+	function correrConArchivos(): void {
+		commitDe('mutador', 'src/a.ts');
+		commitDe('mutador', 'src/b.ts');
+		writeFileSync(join(raiz, 'falla-b.ts'), '');
+		expect(correrGate('mutador').codigo).toBe(1);
+		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+		rmSync(join(raiz, 'falla-b.ts'));
+		rmSync(join(raiz, 'corridos'));
+	}
+
+	it('after a failure, a new commit that changes only other files reruns only the file that failed', () => {
+		configConPasoPorArchivo(true);
+		correrConArchivos();
+		commitDe('mutador', 'tests/b.test.ts');
+		const r = correrGate('mutador');
+		expect(r.codigo).toBe(0);
+		expect(corridos()).toEqual(['src/b.ts']);
+		expect(r.salida).toContain('✓ mutar src/a.ts (already passed with this file)');
+		expect(r.salida).toContain('GATE mutador: OK');
+	});
+
+	it('a file whose content changed runs again', () => {
+		configConPasoPorArchivo(true);
+		correrConArchivos();
+		commitDe('mutador', 'src/a.ts');
+		expect(correrGate('mutador').codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+	});
+
+	it('if the step command changes, every file runs again', () => {
+		configConPasoPorArchivo(true);
+		correrConArchivos();
+		configConPasoPorArchivo(true, 'echo {{file}} >> RAIZ/corridos && true');
+		commitDe('mutador', 'tests/b.test.ts');
+		expect(correrGate('mutador').codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+	});
+
+	it('if the feature base changes, every file runs again', () => {
+		configConPasoPorArchivo(true);
+		correrConArchivos();
+		writeFileSync(join(repo, 'tmp', 'base-de-feature'), `x\n${git(repo, 'rev-parse', 'v2')}\n`);
+		commitDe('mutador', 'tests/b.test.ts');
+		correrGate('mutador');
+		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+	});
+
+	it('without reuse, every file runs again as before', () => {
+		configConPasoPorArchivo(false);
+		correrConArchivos();
+		commitDe('mutador', 'tests/b.test.ts');
+		expect(correrGate('mutador').codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+	});
+
+	it('a file whose step failed is not recorded as passed', () => {
+		configConPasoPorArchivo(true);
+		correrConArchivos();
+		writeFileSync(join(raiz, 'falla-b.ts'), '');
+		commitDe('mutador', 'tests/b.test.ts');
+		expect(correrGate('mutador').codigo).toBe(1);
+		expect(corridos()).toEqual(['src/b.ts']);
+	});
+});
+
 describe('la suite de los specs cambiados', () => {
 	const SPEC = 'e2e/nuevo.spec.ts';
 

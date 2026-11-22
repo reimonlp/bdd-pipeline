@@ -23,6 +23,12 @@ export interface PasoPorArchivo {
 	name: string;
 	command: string;
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
+	/**
+	 * Skip a file that already passed this step in the same feature with the same content, command, config and gate
+	 * (<tmp>/gate-pasos-<rol>.json). Other files (tests included) may have changed since: it trusts the earlier
+	 * measurement the way a differential mutation run trusts the killed mutants of an unchanged function.
+	 */
+	reuse?: boolean;
 }
 
 export interface PasoPorFeatureDelPaquete {
