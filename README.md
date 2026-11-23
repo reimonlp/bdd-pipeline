@@ -94,12 +94,12 @@ Step kinds:
 |---|---|---|
 | `command` (default) | `command` | Once. |
 | `perChangedFile` | `match`, `exclude`, `skipPending`, `name`, `command` (`{{file}}`), `check`, `reuse` | Once per existing file changed since the feature base. |
-| `perPackageFeature` | `name`, `command` (`{{file}}`), `check` | Once per feature in the package's `## Artefactos` Gherkin line. |
+| `perPackageFeature` | `name`, `command` (`{{file}}`), `check`, `reuse` | Once per feature in the package's `## Artefactos` Gherkin line. |
 | `playwright` | `match`, `wrapper`, `projects` | The changed specs per project, skipping a project without them; fails if a spec ran no test. |
 
 `check` adds what an exit 0 does not guarantee: `mutantsMeasured` (the mutator ran at least one mutant of the file's sites) or `nothingLeftToMutate` (the run's summary says `total=0`: the feature's mutation manifest is committed and current, so the gate does not redo the whole mutation on every run).
 
-`reuse: true` (per-file steps only) skips a file that already passed that step earlier in the same feature, while the file, the expanded command, the config, the feature base and the gate itself are unchanged; other files, tests included, may have changed. After a failure on one file, the next run repeats only that file and the ones that changed. The passes are recorded in `<tmp>/gate-pasos-<rol>.json`; deleting it forces every file to run. It trusts the earlier measurement the way a differential mutation run trusts the killed mutants of an unchanged function, so a test weakened later in the same feature is not caught by the reused files.
+`reuse: true` (per-file and per-package-feature steps) skips a file that already passed that step earlier in the same feature, while the file, the expanded command, the config, the feature base and the gate itself are unchanged; other files, tests included, may have changed. After a failure on one file, the next run repeats only that file and the ones that changed. The passes are recorded in `<tmp>/gate-pasos-<rol>.json`; deleting it forces every file to run. It trusts the earlier measurement the way a differential mutation run trusts the killed mutants of an unchanged function, so a test weakened later in the same feature is not caught by the reused files. On a `nothingLeftToMutate` Gherkin mutation step at `--level soft` the reuse is exact: that outcome depends only on the `.feature` file, which holds its own manifest.
 
 ## Acceptance
 

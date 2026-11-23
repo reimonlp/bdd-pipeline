@@ -450,4 +450,31 @@ describe('gate: a package feature whose mutation manifest has to be committed', 
 		resumen(12);
 		expect(correrGate().codigo).toBe(0);
 	});
+
+	function conReuso(): void {
+		conFeatureDelPaquete();
+		const ejemplo = JSON.parse(readFileSync(config, 'utf8')) as { gate: { steps: Record<string, Record<string, unknown>> } };
+		ejemplo.gate.steps.mutar = { ...ejemplo.gate.steps.mutar, reuse: true };
+		escribirConfig(config, ejemplo);
+		resumen(0);
+		expect(correrGate().codigo).toBe(0);
+	}
+
+	it('with reuse, a package feature that already passed is not run again after a commit that does not touch it', () => {
+		conReuso();
+		const antes = llamadas().length;
+		commitDeQa();
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('✓ mutar features/una.feature (already passed with this file)');
+		expect(llamadas()).toHaveLength(antes);
+	});
+
+	it('with reuse, a package feature whose content changed runs again', () => {
+		conReuso();
+		const antes = llamadas().length;
+		commitDeQa('features/una.feature');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toHaveLength(antes + 1);
+	});
 });

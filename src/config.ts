@@ -37,6 +37,8 @@ export interface PasoPorFeatureDelPaquete {
 	command: string;
 	/** `nothingLeftToMutate`: the run's summary says `total=0`, so the feature's committed manifest covers it. */
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
+	/** As in `PasoPorArchivo`: skip a feature that already passed with the same content in this feature. */
+	reuse?: boolean;
 }
 
 export interface PasoPlaywright {

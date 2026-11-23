@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir } from './config.ts';
+import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 
@@ -136,6 +136,17 @@ function suitePlaywright(definicion: { match: string; wrapper?: string; projects
 	return [{ nombre: `playwright ${lista}`, comando, verificar: specsSinCorrer(specs) }];
 }
 
+/** One run of a per-file step: with `reuse`, fingerprinted so an unchanged file that already passed is not repeated. */
+function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, file: string): Paso {
+	const comando = expandir(definicion.command, valores({ file }));
+	return {
+		nombre: expandir(definicion.name, valores({ file })),
+		comando,
+		verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
+		reuso: definicion.reuse && existsSync(file) ? huellaDeArchivo(comando, file) : undefined
+	};
+}
+
 function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string | undefined): Paso[] {
 	switch (definicion.kind) {
 		case undefined:
@@ -149,23 +160,11 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 			const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
 			return cambiados()
 				.filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f))
-				.map((file) => {
-					const comando = expandir(definicion.command, valores({ file }));
-					return {
-						nombre: expandir(definicion.name, valores({ file })),
-						comando,
-						verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
-						reuso: definicion.reuse ? huellaDeArchivo(comando, file) : undefined
-					};
-				});
+				.map((file) => pasoDeArchivo(definicion, file));
 		}
 		case 'perPackageFeature':
 			return paquete
-				? artefactos(paquete).map(({ feature: file }) => ({
-						nombre: expandir(definicion.name, valores({ file })),
-						comando: expandir(definicion.command, valores({ file })),
-						verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined
-					}))
+				? artefactos(paquete).map(({ feature: file }) => pasoDeArchivo(definicion, file))
 				: [];
 		case 'playwright':
 			return suitePlaywright(definicion);
