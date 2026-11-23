@@ -6,7 +6,7 @@
 // tests) and its steps module (`acceptance.stepsModule`).
 import { readFileSync } from 'node:fs';
 import { ejecutarPaso, type StepDefinition } from './dispatch.ts';
-import type { Example, Feature, Step } from './ir.ts';
+import type { Example, Feature, Scenario, Step } from './ir.ts';
 
 export interface Proyecto<World> {
 	describe: (name: string, body: () => void) => void;
@@ -26,16 +26,28 @@ export function crearRuntime<World>({ describe, it, createWorld, steps }: Proyec
 		const current = feature.scenarios[index];
 		if (current?.name !== name) {
 			it(name, () => {
-				throw new Error(`El IR no tiene el escenario ${index} "${name}"; regenerar los entrypoints.`);
+				throw faltaEscenario(index, name);
 			});
 			return;
 		}
-		const examples: Example[] = current.examples.length > 0 ? current.examples : [{}];
-		const allSteps = [...(feature.background ?? []), ...current.steps];
+		const allSteps = stepsOf(feature, current);
 		describe(name, () => {
-			examples.forEach((example, i) => {
+			examplesOf(current).forEach((example, i) => {
 				it(`example_${i + 1}`, () => runExecution(allSteps, example));
 			});
+		});
+	}
+
+	/**
+	 * Runs `feature` the way the entrypoint generated from `entrypoint` runs it, without a
+	 * test runner: the entrypoint's scenarios by index and name. Throws the first failure.
+	 */
+	function runFeature(entrypoint: Feature, feature: Feature): void {
+		entrypoint.scenarios.forEach(({ name }, index) => {
+			const current = feature.scenarios[index];
+			if (current?.name !== name) throw faltaEscenario(index, name);
+			const allSteps = stepsOf(feature, current);
+			for (const example of examplesOf(current)) runExecution(allSteps, example);
 		});
 	}
 
@@ -46,5 +58,17 @@ export function crearRuntime<World>({ describe, it, createWorld, steps }: Proyec
 		}
 	}
 
-	return { loadFeature, scenario, runExecution };
+	return { loadFeature, scenario, runExecution, runFeature };
+}
+
+function faltaEscenario(index: number, name: string): Error {
+	return new Error(`El IR no tiene el escenario ${index} "${name}"; regenerar los entrypoints.`);
+}
+
+function examplesOf(scenario: Scenario): Example[] {
+	return scenario.examples.length > 0 ? scenario.examples : [{}];
+}
+
+function stepsOf(feature: Feature, scenario: Scenario): Step[] {
+	return [...(feature.background ?? []), ...scenario.steps];
 }

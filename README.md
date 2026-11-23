@@ -75,7 +75,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
 | `roles.skippable` | Optional. Per role, the rule that lets `skip` skip it: `emptySurface` (its package section's «Puede editar» line lists no files) and/or `untouched` (the feature changed nothing under these path prefixes). Without it no role is skipped. A skip commit carries `Skipped-By: bdd-pipeline` instead of the author trailer, and the gate checks that it is empty and that the rule holds. |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
-| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`. |
+| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`; optional `mutationRunner` (`process` or `in-process`, see below). |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
 | `gate.trailer` | Multiline regex the role's last commit must match. |
 | `gate.failureLines` | Output lines shown for a failing step. |
@@ -139,6 +139,20 @@ It writes `tmp/mutation-equivalence-entry.ts` (that module bound to
 `src/acceptance/mutation-equivalence.ts`) and bundles it with the project's
 `npx esbuild` into `tmp/mutation-equivalence.mjs`, which the mutation filter runs.
 The IR types (`Feature`, `Scenario`, `Step`, `Example`) are in `src/acceptance/ir.ts`.
+
+How each mutant runs depends on `acceptance.mutationRunner`:
+
+- `process` (the default): the runner worker starts `acceptance.runCommand` on the
+  feature's generated test with `ACCEPTANCE_IR` pointing at the mutated IR. Each
+  mutant pays the test runner's startup.
+- `in-process`: `acceptance-mutate` also writes `tmp/mutation-runtime-entry.ts`
+  (the steps module bound to the runtime) and bundles it with `npx esbuild
+  --packages=external` into `tmp/mutation-runtime.mjs`. Each runner worker loads
+  that bundle once in a thread and runs every mutated IR against the scenarios of
+  the feature's generated entrypoint, as the generated test would, without a test
+  runner. Handlers must be synchronous, as the runtime already runs them; what they
+  print goes to the job's output. A mutant past its timeout ends the thread, and
+  the next mutant starts a new one.
 
 ## Example
 

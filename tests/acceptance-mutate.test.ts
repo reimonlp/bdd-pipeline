@@ -4,11 +4,13 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { renderEntradaRuntime } from '../src/acceptance/mutation-runtime.ts';
 import { proyectoDeAceptacion } from './proyecto-de-aceptacion.ts';
 
 const FILTRO = resolve('clj/mutation-filter.clj');
 const WORKER = resolve('src/acceptance-runner-worker.ts');
 const SHIM = resolve('src/acceptance/mutation-equivalence.ts');
+const RUNTIME = resolve('src/acceptance/runtime.ts');
 const APS = join(homedir(), 'Work/vendor/Acceptance-Pipeline-Specification/bb.edn');
 
 let raiz: string;
@@ -124,6 +126,32 @@ describe('acceptance-mutate', () => {
 		expect(r.stderr).toContain('exports neither isEquivalent nor esEquivalente');
 	});
 
+	it('con mutationRunner in-process empaqueta una vez los pasos del proyecto con el runtime, antes de mutar', () => {
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'in-process' } }));
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(registro('npx')).toEqual([
+			'esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs',
+			'esbuild', 'tmp/mutation-runtime-entry.ts', '--bundle', '--platform=node', '--format=esm', '--packages=external', '--log-level=warning', '--outfile=tmp/mutation-runtime.mjs'
+		]);
+		expect(readFileSync(join(proyecto, 'tmp/mutation-runtime-entry.ts'), 'utf8')).toBe(
+			[
+				'// Generado por bdd-pipeline acceptance-mutate. No editar.',
+				`import { createWorld, steps } from ${JSON.stringify(join(proyecto, 'acceptance/steps/index.ts'))};`,
+				`import { crearRuntime } from ${JSON.stringify(RUNTIME)};`,
+				'',
+				'export const { runFeature } = crearRuntime({ describe: () => {}, it: () => {}, createWorld, steps });',
+				''
+			].join('\n')
+		);
+	});
+
+	it('si falla el empaquetado del runtime no corre el mutador', () => {
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'in-process' } }));
+		writeFileSync(join(raiz, 'bin', 'npx'), `#!/bin/bash\n[[ "$2" == tmp/mutation-runtime-entry.ts ]] && exit 4\nexit 0\n`);
+		expect(correr(['una.feature']).codigo).toBe(4);
+		expect(registro('bb')).toEqual([]);
+	});
+
 	it('si falla la generación no sigue', () => {
 		falso('npm', 3);
 		expect(correr(['features/una.feature']).codigo).toBe(3);
@@ -179,5 +207,111 @@ describe('el runner worker', () => {
 		config = escribirConfig(config, configEjemplo({ acceptance }));
 		await job({ id: 'm3', feature_json: 'x.json', generated_dir: 'g' });
 		expect(registro('corredor')).toEqual(['--uno', 'g/una.spec.ts']);
+	});
+});
+
+describe('el runner worker en proceso', () => {
+	// Counts its loads, prints from a handler, and never ends for the name Bucle.
+	const PASOS = `import { appendFileSync } from 'node:fs';
+
+appendFileSync('cargas.log', 'carga\\n');
+
+interface World { nombre: string }
+
+export function createWorld(): World {
+	return { nombre: '' };
+}
+
+export const steps = [
+	{ pattern: /^un saludador$/, run: () => {} },
+	{
+		pattern: /^el nombre (.+)$/,
+		run: (world: World, nombre: string) => {
+			while (nombre === 'Bucle');
+			world.nombre = nombre;
+		}
+	},
+	{
+		pattern: /^el saludo es (.+)$/,
+		run: (world: World, saludo: string) => {
+			console.log('el handler imprime');
+			const esperado = ['Hola', world.nombre].filter(Boolean).join(' ');
+			if (saludo !== esperado) throw new Error(\`saludo \${saludo}, esperaba \${esperado}\`);
+		}
+	}
+];
+`;
+	const IR = {
+		name: 'Saludo',
+		background: [{ keyword: 'Given', text: 'un saludador' }],
+		scenarios: [
+			{
+				name: 'Saludar',
+				steps: [{ keyword: 'Given', text: 'el nombre <nombre>' }, { keyword: 'Then', text: 'el saludo es <saludo>' }],
+				examples: [{ nombre: 'Ana', saludo: 'Hola Ana' }, { nombre: 'Luis', saludo: 'Hola Luis' }]
+			},
+			{ name: 'Sin nombre', steps: [{ keyword: 'Then', text: 'el saludo es Hola' }], examples: [] }
+		]
+	};
+
+	beforeEach(() => {
+		config = proyectoDeAceptacion(proyecto, { mutationRunner: 'in-process' });
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), PASOS);
+		mkdirSync(join(proyecto, 'acceptance/generated/ir'), { recursive: true });
+		writeFileSync(join(proyecto, 'acceptance/generated/ir/saludo.json'), JSON.stringify(IR));
+		// The worker loads what acceptance-mutate bundles; without imports to resolve, the entry itself serves as the bundle.
+		mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+		writeFileSync(join(proyecto, 'tmp/mutation-runtime.mjs'), renderEntradaRuntime(join(proyecto, 'acceptance/steps/index.ts')));
+	});
+
+	/** Writes the IR with `cambio` applied as tmp/<id>.json and returns its job. */
+	function mutante(id: string, cambio: (feature: typeof IR) => void = () => {}, timeout?: string): object {
+		const feature = structuredClone(IR);
+		cambio(feature);
+		writeFileSync(join(proyecto, 'tmp', `${id}.json`), JSON.stringify(feature));
+		return { id, feature_json: `tmp/${id}.json`, generated_dir: 'acceptance/generated', ...(timeout ? { timeout } : {}) };
+	}
+
+	/** Sends every job to one worker process and returns its answers by id; every stdout line must be a protocol line. */
+	function jobs(lineas: object[]): Promise<Record<string, Record<string, unknown>>> {
+		return new Promise((resolver) => {
+			const proceso = spawn(process.execPath, [WORKER], {
+				cwd: proyecto,
+				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'saludo' }
+			});
+			let salida = '';
+			proceso.stdout.on('data', (t) => (salida += String(t)));
+			proceso.on('close', () => {
+				const respuestas = salida.trim().split('\n').map((linea) => JSON.parse(linea) as Record<string, unknown>);
+				resolver(Object.fromEntries(respuestas.map((r) => [r.id, r])));
+			});
+			proceso.stdin.end(lineas.map((linea) => `${JSON.stringify(linea)}\n`).join(''));
+		});
+	}
+
+	it('corre cada IR mutado sin Vitest y con los pasos cargados una sola vez: el original pasa y un valor que el handler verifica falla', async () => {
+		const r = await jobs([mutante('m1'), mutante('m2', (f) => void (f.scenarios[0].examples[1].saludo = 'Chau Luis'))]);
+		expect(r.m1).toMatchObject({ outcome: 'test_success', error: '' });
+		expect(r.m2).toMatchObject({ outcome: 'test_failure', error: '' });
+		expect(r.m2.output).toContain('saludo Chau Luis, esperaba Hola Luis');
+		expect(registro('npx')).toEqual([]);
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n');
+	});
+
+	it('un escenario que el IR mutado ya no tiene con ese nombre es test_failure, como en el test generado', async () => {
+		const r = await jobs([mutante('m1', (f) => void (f.scenarios[1].name = 'Otro'))]);
+		expect(r.m1).toMatchObject({ outcome: 'test_failure' });
+		expect(r.m1.output).toContain('El IR no tiene el escenario 1 "Sin nombre"');
+	});
+
+	it('un mutante que no termina es infrastructure_error al vencer su timeout, y el worker sigue con el job siguiente', async () => {
+		const r = await jobs([mutante('m1', (f) => void (f.scenarios[0].examples[0].nombre = 'Bucle'), '300ms'), mutante('m2')]);
+		expect(r.m1).toMatchObject({ outcome: 'infrastructure_error', error: 'timeout 300ms' });
+		expect(r.m2).toMatchObject({ outcome: 'test_success' });
+	});
+
+	it('lo que imprime un handler va al output del job, no al stdout del protocolo', async () => {
+		const r = await jobs([mutante('m1')]);
+		expect(r.m1.output).toContain('el handler imprime');
 	});
 });

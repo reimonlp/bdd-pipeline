@@ -56,6 +56,11 @@ describe('paths', () => {
 		expect(() => cargarConfig(escribirConfig(join(raiz, 'c.json'), sinRamas))).toThrow(/branches/);
 	});
 
+	it('an unknown acceptance.mutationRunner is an error that names the valid ones', () => {
+		const config = configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'inprocess' } });
+		expect(() => cargarConfig(escribirConfig(join(raiz, 'c.json'), config))).toThrow('bdd-pipeline: acceptance.mutationRunner "inprocess" no es process ni in-process');
+	});
+
 	it('invalid JSON is an error that names the file', () => {
 		writeFileSync(join(raiz, 'c.json'), '{');
 		expect(() => cargarConfig(join(raiz, 'c.json'))).toThrow(/c\.json/);

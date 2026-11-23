@@ -1,13 +1,20 @@
 // Persistent APS runner adapter (mutator-spec.md): one JSON line per job on
-// stdin, one JSON line per answer on stdout, diagnostics on stderr. Runs the
-// generated acceptance test of the feature against the mutated IR (ACCEPTANCE_IR),
-// with the project's acceptance.runCommand.
+// stdin, one JSON line per answer on stdout, diagnostics on stderr. By default it
+// runs the generated acceptance test of the feature against the mutated IR
+// (ACCEPTANCE_IR) with the project's acceptance.runCommand; with
+// acceptance.mutationRunner "in-process" it runs the mutated IR in a long-lived
+// thread (acceptance/mutation-thread.ts) that loaded the steps once.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { BUNDLE_RUNTIME } from './acceptance/mutation-runtime.ts';
+import type { Respuesta } from './acceptance/mutation-thread.ts';
 import { cargarConfig } from './config.ts';
+
+const HILO = fileURLToPath(new URL('./acceptance/mutation-thread.ts', import.meta.url));
 
 type Job = { id: string; feature_json: string; generated_dir: string; timeout?: string };
 
@@ -18,7 +25,15 @@ export function parseTimeoutMs(timeout: string | undefined): number {
 	return Number(match[1]) * factor;
 }
 
-function runJob(feature: string, comando: string[], sufijo: string, job: Job): Promise<{ outcome: string; output: string; error: string }> {
+type Resultado = { outcome: string; output: string; error: string };
+
+interface Runner {
+	run: (job: Job) => Promise<Resultado>;
+	/** Called once every job was answered. */
+	close: () => void;
+}
+
+function runJob(feature: string, comando: string[], sufijo: string, job: Job): Promise<Resultado> {
 	return new Promise((done) => {
 		const testFile = `${job.generated_dir}/${feature}${sufijo}`;
 		const [programa, ...args] = comando;
@@ -42,6 +57,65 @@ function runJob(feature: string, comando: string[], sufijo: string, job: Job): P
 	});
 }
 
+/**
+ * One long-lived thread runs the jobs one after another, so the steps load once. A job past
+ * its timeout, or a thread that fails, discards the thread: the next job starts a new one.
+ */
+function runnerEnProceso(feature: string): Runner {
+	let hilo: Worker | undefined;
+	let cola: Promise<unknown> = Promise.resolve();
+
+	function nuevoHilo(): Worker {
+		const nuevo = new Worker(HILO, { workerData: { bundle: resolve(BUNDLE_RUNTIME) }, stdout: true, stderr: true });
+		// The thread captures what handlers print; anything else is a diagnostic.
+		nuevo.stdout.pipe(process.stderr);
+		nuevo.stderr.pipe(process.stderr);
+		nuevo.on('error', () => {});
+		nuevo.on('exit', () => {
+			if (hilo === nuevo) hilo = undefined;
+		});
+		return nuevo;
+	}
+
+	function enHilo(job: Job): Promise<Resultado> {
+		const actual = (hilo ??= nuevoHilo());
+		return new Promise((done) => {
+			const terminar = (resultado: Resultado) => {
+				clearTimeout(timer);
+				actual.off('message', alResponder);
+				actual.off('error', alFallar);
+				actual.off('exit', alSalir);
+				done(resultado);
+			};
+			const descartar = (error: string) => {
+				if (hilo === actual) hilo = undefined;
+				void actual.terminate();
+				terminar({ outcome: 'infrastructure_error', output: '', error });
+			};
+			const alResponder = (r: Respuesta) => {
+				if (r.id === job.id) terminar({ outcome: r.outcome, output: r.output, error: '' });
+			};
+			const alFallar = (error: Error) => descartar(String(error));
+			const alSalir = (code: number) => descartar(`el hilo salió con ${code}`);
+			const timer = setTimeout(() => descartar(`timeout ${job.timeout ?? '60s'}`), parseTimeoutMs(job.timeout));
+			actual.on('message', alResponder);
+			actual.on('error', alFallar);
+			actual.on('exit', alSalir);
+			actual.postMessage({ id: job.id, featureJson: resolve(job.feature_json), entrypointIr: resolve(job.generated_dir, 'ir', `${feature}.json`) });
+		});
+	}
+
+	return {
+		run: (job) => {
+			// Even a thread that cannot start answers its job, so the queue never rejects.
+			const turno = cola.then(() => enHilo(job)).catch((error: unknown): Resultado => ({ outcome: 'infrastructure_error', output: '', error: String(error) }));
+			cola = turno;
+			return turno;
+		},
+		close: () => void hilo?.terminate()
+	};
+}
+
 function main(): void {
 	const feature = process.env.ACCEPTANCE_FEATURE;
 	if (!feature) {
@@ -49,6 +123,10 @@ function main(): void {
 		process.exit(2);
 	}
 	const { acceptance } = cargarConfig();
+	const runner: Runner =
+		acceptance.mutationRunner === 'in-process'
+			? runnerEnProceso(feature)
+			: { run: (job) => runJob(feature, acceptance.runCommand, acceptance.generatedSuffix, job), close: () => {} };
 	const lines = createInterface({ input: process.stdin });
 	const pending: Promise<void>[] = [];
 	lines.on('line', (line) => {
@@ -57,13 +135,13 @@ function main(): void {
 		const started = process.hrtime.bigint();
 		console.error(`worker: ${job.id}`);
 		pending.push(
-			runJob(feature, acceptance.runCommand, acceptance.generatedSuffix, job).then((result) => {
+			runner.run(job).then((result) => {
 				const duration = Number(process.hrtime.bigint() - started);
 				process.stdout.write(JSON.stringify({ id: job.id, ...result, duration }) + '\n');
 			})
 		);
 	});
-	lines.on('close', () => void Promise.all(pending));
+	lines.on('close', () => void Promise.all(pending).then(runner.close));
 }
 
 // Run as a program (APS spawns it); importing it only exposes parseTimeoutMs.

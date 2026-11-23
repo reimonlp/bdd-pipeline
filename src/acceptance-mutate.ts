@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderEntrada } from './acceptance/mutation-equivalence.ts';
+import { BUNDLE_RUNTIME, ENTRADA_RUNTIME, renderEntradaRuntime } from './acceptance/mutation-runtime.ts';
 import { cargarConfig, sinTilde } from './config.ts';
 
 const ENTRADA = 'tmp/mutation-equivalence-entry.ts';
@@ -42,6 +43,17 @@ export function main(args: string[]): number {
 		{ stdio: 'inherit' }
 	);
 	if (bundle.status !== 0) return bundle.status ?? 1;
+
+	if (acceptance.mutationRunner === 'in-process') {
+		// Bundled so the project's TypeScript (imports without extensions) loads in plain Node; its packages stay external.
+		writeFileSync(ENTRADA_RUNTIME, renderEntradaRuntime(resolve(acceptance.stepsModule)));
+		const runtime = spawnSync(
+			'npx',
+			['esbuild', ENTRADA_RUNTIME, '--bundle', '--platform=node', '--format=esm', '--packages=external', '--log-level=warning', `--outfile=${BUNDLE_RUNTIME}`],
+			{ stdio: 'inherit' }
+		);
+		if (runtime.status !== 0) return runtime.status ?? 1;
+	}
 
 	const result = spawnSync(
 		'bb',

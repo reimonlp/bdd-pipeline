@@ -78,6 +78,12 @@ export interface Config {
 		/** The project's module exporting `isEquivalent(feature, candidate)` (legacy name `esEquivalente` still accepted). */
 		equivalenceModule: string;
 		mutationWorkDir: string;
+		/**
+		 * How the runner worker runs each mutant: `process` (default) starts `runCommand` on the
+		 * generated test; `in-process` runs the mutated IR in a long-lived thread that loaded the
+		 * steps module once (synchronous handlers only, as the runtime runs them).
+		 */
+		mutationRunner?: 'process' | 'in-process';
 	};
 	gate: {
 		manifests: string[];
@@ -131,6 +137,10 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	}
 	const faltan = SECCIONES.filter((s) => typeof datos[s] !== 'object' || datos[s] === null);
 	if (faltan.length > 0) throw new Error(`bdd-pipeline: a ${archivo} le faltan las secciones: ${faltan.join(', ')}`);
+	const runner = (datos.acceptance as Record<string, unknown>).mutationRunner;
+	if (runner !== undefined && runner !== 'process' && runner !== 'in-process') {
+		throw new Error(`bdd-pipeline: acceptance.mutationRunner ${JSON.stringify(runner)} no es process ni in-process`);
+	}
 	return { ...(datos as unknown as Config), archivo, texto };
 }
 
