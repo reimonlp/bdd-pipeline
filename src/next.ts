@@ -149,6 +149,34 @@ function estimacion(rol: string, siguen: string[]): string {
 	].join('\n');
 }
 
+function imprimirDeEspecificacion(rol: string, paquete: string): void {
+	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
+	console.log(estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION]));
+	console.log(`SIGUIENTE: ${rol}\n\nRol: ${rol}. Feature: ${basename(paquete, '.md')}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${firma(rol)}\n${lineaDeProgreso(rol, PRINCIPAL)}`);
+}
+
+/** The next specification role of the main checkout's package; once specified, its chain waits for the worktree's feature. */
+function siguienteDelPrincipal(anotado: string, enImplementacion: string | undefined): number {
+	const paquete = leer(join(PRINCIPAL, anotado));
+	if (!paquete) {
+		console.log(`No hay feature en especificación: el ${config.roles.specification[0]} arranca una nueva (escribí ${anotado} del checkout principal).`);
+		return 0;
+	}
+	const rol = siguienteDeEspecificacion(join(PRINCIPAL, paquete));
+	if (rol) {
+		imprimirDeEspecificacion(rol, paquete);
+		return 0;
+	}
+	const feature = basename(paquete, '.md');
+	const otra = enImplementacion && enImplementacion !== paquete ? basename(enImplementacion, '.md') : undefined;
+	console.log(
+		otra
+			? `Especificación de ${feature} completa: mostrala al usuario para que la apruebe. Su ${config.roles.implementation[0]} arranca después del sync de ${otra}: entonces escribí ${paquete} en ${anotado} del worktree y pedí next.`
+			: `Especificación de ${feature} completa: mostrala al usuario para que la apruebe; después pedí next.`
+	);
+	return 0;
+}
+
 export function main(args: string[]): number {
 	config = cargarConfig();
 	PRINCIPAL = rutaDelProyecto(config, config.paths.mainCheckout);
@@ -156,7 +184,10 @@ export function main(args: string[]): number {
 	escalado = args.includes('--opus');
 	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
 	const anotado = join(config.paths.tmp, 'paquete-actual');
-	const paquete = leer(join(WORKTREE, anotado)) ?? leer(join(PRINCIPAL, anotado));
+	const enImplementacion = leer(join(WORKTREE, anotado));
+	// --especificacion: the main checkout's feature, specified while the worktree implements another one.
+	if (args.includes('--especificacion')) return siguienteDelPrincipal(anotado, enImplementacion);
+	const paquete = enImplementacion ?? leer(join(PRINCIPAL, anotado));
 	if (!paquete) {
 		console.log(`No hay feature en curso: el ${ESPECIFICACION[0]} arranca una nueva (escribí ${anotado}).`);
 		return 0;
@@ -164,8 +195,7 @@ export function main(args: string[]): number {
 	const feature = basename(paquete, '.md');
 	const deEspecificacion = siguienteDeEspecificacion(join(PRINCIPAL, paquete));
 	if (deEspecificacion) {
-		console.log(estimacion(deEspecificacion, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(deEspecificacion) + 1), ...IMPLEMENTACION]));
-		console.log(`SIGUIENTE: ${deEspecificacion}\n\nRol: ${deEspecificacion}. Feature: ${feature}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${firma(deEspecificacion)}\n${lineaDeProgreso(deEspecificacion, PRINCIPAL)}`);
+		imprimirDeEspecificacion(deEspecificacion, paquete);
 		return 0;
 	}
 	const base = baseDeLaFeature(paquete);

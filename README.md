@@ -32,7 +32,7 @@ Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 | Command | Does |
 |---|---|
 | `gate <rol>` | Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step. |
-| `next [--opus]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. |
+| `next [--opus] [--especificacion]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. It follows the worktree's feature (`<tmp>/paquete-actual` of the worktree, else of the main checkout); with `--especificacion`, only the main checkout's feature and its specification roles, so the next feature is specified while the worktree implements the current one: once specified, it says to get it approved and to start its chain after the current feature's sync. |
 | `skip <rol>` | Skips a role with nothing to do, without launching a model: if its `roles.skippable` rule holds, leaves an empty commit `By <rol>.` with the reason and runs the role's gate on it. Exit 1, with the branch as it was, when the rule does not hold or the gate fails. |
 | `follow <rol> [min] [--continuar]` | Streams the role's `progreso.log` and a summary every 5 minutes, for a Monitor. |
 | `hook` | `SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. |

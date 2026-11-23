@@ -248,3 +248,45 @@ describe('next: a role that can be skipped', () => {
 		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: cleaner sin historial.');
 	});
 });
+
+describe('next --especificacion: the next feature is specified while the current one is implemented', () => {
+	const OTRO = 'docs/pipeline/paquetes/otra.md';
+
+	/** The worktree implements una; the main checkout specifies otra. */
+	function otraEnEspecificacion(contenido: string): void {
+		mkdirSync(join(principal, 'tmp'), { recursive: true });
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${OTRO}\n`);
+		writeFileSync(join(principal, OTRO), contenido.replaceAll('# una', '# otra'));
+	}
+
+	it('gives the specification role of the main checkout feature, while plain next keeps giving the chain of the worktree feature', () => {
+		otraEnEspecificacion(SIN_ESPECIFICAR);
+		const salida = correrPipeline(ESPECIFICADO, '--especificacion');
+		expect(salida).toContain('SIGUIENTE: spec-writer');
+		expect(salida).toContain('Rol: spec-writer. Feature: otra.');
+		expect(salida).toContain(`Paquete: ${OTRO}`);
+		expect(salida).toContain(`>> ${principal}/tmp/progreso.log`);
+		const cadena = correrPipeline(ESPECIFICADO);
+		expect(cadena).toContain('SIGUIENTE: core');
+		expect(cadena).toContain('Feature: una.');
+	});
+
+	it('gives gherkin-writer once the spec-writer filled the specs', () => {
+		otraEnEspecificacion(SIN_GHERKIN);
+		expect(correrPipeline(ESPECIFICADO, '--especificacion')).toContain('Rol: gherkin-writer. Feature: otra.');
+	});
+
+	it('with the specification complete it does not start the chain: approval, then core after the current feature syncs', () => {
+		otraEnEspecificacion(ESPECIFICADO);
+		const salida = correrPipeline(ESPECIFICADO, '--especificacion');
+		expect(salida).toBe(
+			`Especificación de otra completa: mostrala al usuario para que la apruebe. Su core arranca después del sync de una: entonces escribí ${OTRO} en tmp/paquete-actual del worktree y pedí next.\n`
+		);
+	});
+
+	it('without a feature in the main checkout it says how to start one', () => {
+		expect(correrPipeline(ESPECIFICADO, '--especificacion')).toBe(
+			'No hay feature en especificación: el analyst arranca una nueva (escribí tmp/paquete-actual del checkout principal).\n'
+		);
+	});
+});
