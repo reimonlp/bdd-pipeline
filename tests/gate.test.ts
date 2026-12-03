@@ -582,3 +582,54 @@ describe('gate: an empty quote in ## Specs does not count as a quote', () => {
 		expect(r.salida).toContain('estas citas no están textuales en docs/spec.md: S2');
 	});
 });
+
+describe('gate: a step with `when.paths` runs only if the commit touches one of them', () => {
+	function conPasos(when: unknown): void {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const gated = when === undefined ? { command: 'npm run gated --silent' } : { command: 'npm run gated --silent', when };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { gated, plain: { command: 'npm run plain --silent' } }, roles: { ...gate.roles, qa: { steps: ['gated', 'plain'] } } } }));
+	}
+	const progreso = () => readFileSync(join(repo, 'tmp/progreso.log'), 'utf8');
+
+	it('skips the step, logs why and counts it as passed when the commit touches none of the paths', () => {
+		conPasos({ paths: ['e2e/', 'package.json'] });
+		commitDeQa('src/otro.txt');
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run plain --silent']);
+		expect(progreso()).toContain('qa: gate: paso gated omitido: el commit no toca e2e/, package.json\n');
+	});
+
+	it.each([
+		['a directory prefix', ['e2e/'], 'e2e/a/b.spec.ts'],
+		['an exact file', ['package.json'], 'package.json']
+	])('runs the step when the commit touches %s', (_, paths, archivo) => {
+		conPasos({ paths });
+		commitDeQa(archivo);
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run gated --silent', 'npm run plain --silent']);
+		expect(progreso()).not.toContain('omitido');
+	});
+
+	it('an entry without a trailing slash does not match by prefix', () => {
+		conPasos({ paths: ['e2e'] });
+		commitDeQa('e2e/a.spec.ts');
+		correrGate();
+		expect(llamadas()).toEqual(['npm run plain --silent']);
+	});
+
+	it.each([[{ paths: [] }], [{ paths: [''] }], [{ paths: 'e2e/' }], [{}]])('rejects the invalid when %j naming the step', (when) => {
+		conPasos(when);
+		const r = correrGate();
+		expect(r.codigo).not.toBe(0);
+		expect(r.salida).toContain('bdd-pipeline: el paso gated: when.paths tiene que ser una lista no vacía de rutas no vacías');
+	});
+
+	it('a step without `when` runs as before', () => {
+		conPasos(undefined);
+		commitDeQa('src/otro.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run gated --silent', 'npm run plain --silent']);
+	});
+});

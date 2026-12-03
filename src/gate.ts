@@ -70,6 +70,11 @@ export function cambiados(): string[] {
 	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);
 }
 
+/** Files the commit under gate changed. */
+function cambiadosDelCommit(): string[] {
+	return lineas('git diff --name-only HEAD~1 HEAD');
+}
+
 function pendientes(): Set<string> {
 	if (!existsSync(config.paths.pending)) return new Set();
 	return new Set(readFileSync(config.paths.pending, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#')));
@@ -184,11 +189,20 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 	}
 }
 
+/** A path ending in / matches by directory prefix; any other matches the exact file. */
+function tocaAlgunaRuta(rutas: string[]): boolean {
+	return cambiadosDelCommit().some((f) => rutas.some((r) => (r.endsWith('/') ? f.startsWith(r) : f === r)));
+}
+
 function pasos(rol: string): Paso[] {
 	const paquete = paqueteActual();
 	return config.gate.roles[rol].steps.flatMap((nombre) => {
 		const definicion = config.gate.steps[nombre];
 		if (!definicion) throw new Error(`bdd-pipeline: el rol ${rol} usa el paso ${nombre}, que no está en gate.steps`);
+		if (definicion.when && !tocaAlgunaRuta(definicion.when.paths)) {
+			anotar(rol, `paso ${nombre} omitido: el commit no toca ${definicion.when.paths.join(', ')}`);
+			return [];
+		}
 		return pasosDe(nombre, definicion, paquete);
 	});
 }
@@ -301,7 +315,7 @@ function fueraDeSuperficie(rol: string): string | undefined {
 	if (!config.roles.withSurface.includes(rol) && !config.roles.fixedSurfaces[rol]) return undefined;
 	const rutas = superficie(rol);
 	if (!rutas) return undefined;
-	const fuera = lineas('git diff --name-only HEAD~1 HEAD').filter((f) => !config.gate.toolOwned.some((t) => f.startsWith(t)) && !permitido(f, rutas));
+	const fuera = cambiadosDelCommit().filter((f) => !config.gate.toolOwned.some((t) => f.startsWith(t)) && !permitido(f, rutas));
 	return fuera.length > 0 ? `el commit toca archivos fuera de tu sección del paquete: ${fuera.join(', ')}` : undefined;
 }
 

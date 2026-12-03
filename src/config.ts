@@ -53,7 +53,10 @@ export interface PasoPlaywright {
 	projects: string[];
 }
 
-export type DefinicionDePaso = PasoDeComando | PasoPorArchivo | PasoPorFeatureDelPaquete | PasoPlaywright;
+export type DefinicionDePaso = (PasoDeComando | PasoPorArchivo | PasoPorFeatureDelPaquete | PasoPlaywright) & {
+	/** The step runs only if the commit under gate touches one of these paths (a path ending in / is a directory prefix). */
+	when?: { paths: string[] };
+};
 
 export type Chequeo = 'log' | 'specsQuoted' | 'gherkinComplete' | 'traceability';
 
@@ -153,7 +156,20 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	if (espera !== undefined && (typeof espera !== 'number' || !(espera > 0))) {
 		throw new Error(`bdd-pipeline: hook.waitMinutes ${JSON.stringify(espera)} no es un número de minutos mayor que 0`);
 	}
+	validarWhen(datos.gate as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** Each step's `when.paths` is a non-empty list of non-empty strings. */
+function validarWhen(gate: Record<string, unknown>): void {
+	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown } }>;
+	for (const [nombre, paso] of Object.entries(pasos)) {
+		if (paso.when === undefined) continue;
+		const rutas = paso.when.paths;
+		if (!Array.isArray(rutas) || rutas.length === 0 || rutas.some((r) => typeof r !== 'string' || r === '')) {
+			throw new Error(`bdd-pipeline: el paso ${nombre}: when.paths tiene que ser una lista no vacía de rutas no vacías`);
+		}
+	}
 }
 
 /** `~/x` is under the current HOME; a relative path is relative to the config file. */
