@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
 import { CODIGO_OCUPADO, tomarBloqueo } from './bloqueo.ts';
+import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
@@ -29,6 +30,8 @@ interface Paso {
 	reuso?: string;
 	/** The step starts servers: their ports are checked before it runs. */
 	servidores?: Servidor[];
+	/** A crapper step: on failure, the worst functions come from a second run on the existing coverage. */
+	crap?: boolean;
 }
 
 let config: Config;
@@ -161,7 +164,7 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 	switch (definicion.kind) {
 		case undefined:
 		case 'command':
-			return [{ nombre, comando: expandir(definicion.command, valores()), servidores: definicion.startsServer ? servidoresDelPaso(expandir(definicion.command, valores())) : undefined }];
+			return [{ nombre, comando: expandir(definicion.command, valores()), servidores: definicion.startsServer ? servidoresDelPaso(expandir(definicion.command, valores())) : undefined, crap: definicion.diagnose === 'crap' }];
 		case 'perChangedFile': {
 			const patron = new RegExp(definicion.match);
 			const excluido = definicion.exclude ? new RegExp(definicion.exclude) : undefined;
@@ -219,6 +222,8 @@ const specsTextuales: Verificacion = (paquete) => {
 	const specs = seccionDe(secciones(paquete), MARCADORES.specs) ?? '';
 	const citas = [...specs.matchAll(/\*\*(S\d+)\*\*[^«]*«([\s\S]*?)»/g)];
 	if (citas.length === 0) return '## Specs no tiene ningún S# con su cita «…»';
+	const vacias = citas.filter(([, , cita]) => normalizar(cita).trim() === '').map(([, s]) => s);
+	if (vacias.length > 0) return `la cita «» de ${vacias.join(', ')} está vacía en ${paquete}: citá la regla textual de ${config.paths.spec}`;
 	const spec = normalizar(readFileSync(config.paths.spec, 'utf8'));
 	const fuera = citas.filter(([, , cita]) => !spec.includes(normalizar(cita))).map(([, s]) => s);
 	return fuera.length > 0 ? `estas citas no están textuales en ${config.paths.spec}: ${fuera.join(', ')}` : undefined;
@@ -393,13 +398,17 @@ function correrGate(rol: string): number {
 			}
 			if (ocupado?.matados.length) anotar(rol, `maté el preview huérfano (pid ${ocupado.matados.join(', ')})`);
 			anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
+			const restaurar = paso.crap ? guardarSnapshot() : undefined;
 			const { ok, salida } = correr(paso.comando);
 			const problema = ok ? paso.verificar?.(salida) : undefined;
 			if (!ok || problema) {
 				anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
-				console.error(`GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}`);
+				const ofensores = paso.crap && !ok ? ofensoresDeCrap(paso.comando, correr) : '';
+				restaurar?.();
+				console.error(`GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}${ofensores}`);
 				return 1;
 			}
+			restaurar?.();
 			anotarPasado(rol, paso);
 			console.log(`✓ ${paso.nombre}`);
 		}

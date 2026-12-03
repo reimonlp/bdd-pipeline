@@ -13,6 +13,8 @@ export interface PasoDeComando {
 	command: string;
 	/** The command starts a server (a preview, an emulator): the gate frees an orphan of the project's own preview on its ports first. */
 	startsServer?: boolean;
+	/** `crap`: the command is crapper; when it fails the gate names the worst functions and puts `.metrics/crap.edn` back as it found it. */
+	diagnose?: 'crap';
 }
 
 export interface PasoPorArchivo {

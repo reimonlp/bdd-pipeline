@@ -478,3 +478,107 @@ describe('gate: a package feature whose mutation manifest has to be committed', 
 		expect(llamadas()).toHaveLength(antes + 1);
 	});
 });
+
+describe('gate: the CRAP step names the offenders and leaves the tree as it found it', () => {
+	const TABLA = [
+		'CRAP Report',
+		'===========',
+		'Languages: typescript',
+		'',
+		'Function                       Namespace                              CC    Cov%     CRAP',
+		'------------------------------------------------------------------------------------------',
+		...[90, 80, 70, 60, 50, 40, 30, 20, 11, 9, 3].map((crap, i) => `fn${i + 1}                            src.lib.core.mod${i + 1}                  ${20 - i}   ${i * 5}.0%    ${crap}.5`),
+		''
+	].join('\n');
+
+	/** Fake crapper: logs its arguments, rewrites the snapshot like the real one, prints the table; exit 2 unless `bien` exists. */
+	function crapperFalso(): void {
+		const ruta = join(raiz, 'bin/crapper');
+		writeFileSync(ruta, `#!/bin/bash\necho "crapper $*" >> "${raiz}/llamadas"\nmkdir -p .metrics && echo "{:entries [$RANDOM]}" > .metrics/crap.edn\ncat "${raiz}/tabla"\n[ -f "${raiz}/bien" ]\n`);
+		chmodSync(ruta, 0o755);
+	}
+
+	function conCrapper(): void {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = { command: `${join(raiz, 'bin/crapper')} --threshold 10 --coverage-command 'npm test' src/lib/core`, diagnose: 'crap' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { crapper: paso }, roles: { ...gate.roles, qa: { steps: ['crapper'] } } } }));
+		crapperFalso();
+		writeFileSync(join(raiz, 'tabla'), TABLA);
+		mkdirSync(join(repo, '.metrics'), { recursive: true });
+		commitDeQa('.metrics/crap.edn');
+	}
+
+	const arbol = () => git(repo, 'status', '--porcelain');
+
+	it('lists the worst functions from crapper on the existing coverage, at most 8 lines, and restores .metrics/crap.edn', () => {
+		conCrapper();
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE qa: FALLA en crapper');
+		const bloque = r.salida.split('las peores funciones (CRAP > 10):\n')[1].trimEnd().split('\n');
+		expect(bloque).toEqual([
+			'  src.lib.core.mod1: fn1 — CRAP 90.5, complejidad 20, cobertura 0.0%',
+			'  src.lib.core.mod2: fn2 — CRAP 80.5, complejidad 19, cobertura 5.0%',
+			'  src.lib.core.mod3: fn3 — CRAP 70.5, complejidad 18, cobertura 10.0%',
+			'  src.lib.core.mod4: fn4 — CRAP 60.5, complejidad 17, cobertura 15.0%',
+			'  src.lib.core.mod5: fn5 — CRAP 50.5, complejidad 16, cobertura 20.0%',
+			'  src.lib.core.mod6: fn6 — CRAP 40.5, complejidad 15, cobertura 25.0%',
+			'  src.lib.core.mod7: fn7 — CRAP 30.5, complejidad 14, cobertura 30.0%'
+		]);
+		expect(llamadas()).toEqual(['crapper --threshold 10 --coverage-command npm test src/lib/core', 'crapper --threshold 10 --use-existing-coverage src/lib/core']);
+		expect(arbol()).toBe('');
+		expect(readFileSync(join(repo, '.metrics/crap.edn'), 'utf8')).toBe(git(repo, 'show', 'HEAD:.metrics/crap.edn') + '\n');
+	});
+
+	it('a passing crapper prints no offenders, runs once and leaves the tree clean', () => {
+		conCrapper();
+		writeFileSync(join(raiz, 'bien'), '');
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(r.salida).not.toContain('las peores funciones');
+		expect(llamadas()).toHaveLength(1);
+		expect(arbol()).toBe('');
+	});
+
+	it('another failing step keeps its output as before, without offenders', () => {
+		writeFileSync(join(raiz, 'falla'), '');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).not.toContain('las peores funciones');
+	});
+});
+
+describe('gate: an empty quote in ## Specs does not count as a quote', () => {
+	const PAQUETE = 'docs/pipeline/paquetes/ejemplo.md';
+
+	function conPaquete(specs: string): void {
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, roles: { ...gate.roles, qa: { checks: ['specsQuoted'], steps: [] } } } }));
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(repo, 'docs/spec.md'), '# Spec\n\nregla 1\n\nregla 2\n');
+		writeFileSync(join(repo, PAQUETE), `# ej\n\n## Specs\n${specs}\n\n## Artefactos\n`);
+		writeFileSync(join(repo, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		commitDeQa('docs/hecho.txt');
+	}
+
+	it.each(['«»', '«   »', '«\n  »'])('fails an S# whose quote is %j, naming the S# and the package', (vacia) => {
+		conPaquete(`- **S1** (§1): «regla 1»\n- **S2** (§2): ${vacia}`);
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toBe(`GATE qa: FALLA — la cita «» de S2 está vacía en ${PAQUETE}: citá la regla textual de docs/spec.md\n`);
+	});
+
+	it('still passes when every S# quotes a rule that is in the spec', () => {
+		conPaquete('- **S1** (§1): «regla 1»\n- **S2** (§2): «regla 2»');
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('GATE qa: OK');
+	});
+
+	it('still fails a quote that is not in the spec', () => {
+		conPaquete('- **S1** (§1): «regla 1»\n- **S2** (§2): «otra»');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('estas citas no están textuales en docs/spec.md: S2');
+	});
+});

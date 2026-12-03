@@ -101,6 +101,12 @@ Step kinds:
 
 `reuse: true` (per-file and per-package-feature steps) skips a file that already passed that step earlier in the same feature, while the file, the expanded command, the config, the feature base and the gate itself are unchanged; other files, tests included, may have changed. After a failure on one file, the next run repeats only that file and the ones that changed. The passes are recorded in `<tmp>/gate-pasos-<rol>.json`; deleting it forces every file to run. It trusts the earlier measurement the way a differential mutation run trusts the killed mutants of an unchanged function, so a test weakened later in the same feature is not caught by the reused files. On a `nothingLeftToMutate` Gherkin mutation step at `--level soft` the reuse is exact: that outcome depends only on the `.feature` file, which holds its own manifest.
 
+### CRAP step and empty quotes
+
+A `command` step with `"diagnose": "crap"` is a crapper run. When it fails, the gate runs the same command again on the coverage already on disk (`--coverage-command …` becomes `--use-existing-coverage`) and appends `las peores funciones (CRAP > N):`, at most 7 rows worst first (`namespace: function — CRAP, complejidad, cobertura`; crapper's table has no file or line). Whatever the step's outcome, the gate puts `.metrics/crap.edn` back as it found it, so a failing or passing run leaves the tree clean.
+
+The `specsQuoted` check fails an `S#` whose quote is empty (`«»` or only whitespace), naming the `S#` and the package file; before, an empty quote matched any spec.
+
 ### Gate lock and servers
 
 A gate takes an exclusive lock `<tmp>/gate.lock` (`{pid, role, since}`) before doing anything else. If another gate of the same `<tmp>` is alive, it prints `otro gate corre: <rol> (pid N, desde hh:mm); esperá a que termine` and exits 3 without writing any progress line, stamp or `gate-*` file: a refused gate leaves no trace of a failure. A lock whose pid is dead is taken over. The lock is released on success, failure and exceptions; a gate killed by a signal leaves a dead-pid lock that the next gate takes over (the gate runs its steps synchronously, so it installs no signal handlers).
