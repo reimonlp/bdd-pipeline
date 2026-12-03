@@ -15,6 +15,8 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
+import { CODIGO_OCUPADO, tomarBloqueo } from './bloqueo.ts';
+import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 
@@ -25,6 +27,8 @@ interface Paso {
 	verificar?: (salida: string) => string | undefined;
 	/** With `reuse`: the fingerprint under which a pass of this step is recorded and reused. */
 	reuso?: string;
+	/** The step starts servers: their ports are checked before it runs. */
+	servidores?: Servidor[];
 }
 
 let config: Config;
@@ -133,7 +137,13 @@ function suitePlaywright(definicion: { match: string; wrapper?: string; projects
 	const enProyecto = (proyecto: string) => `{ npx playwright test --list ${proyecto} ${lista} 2>&1 | ${soloSinSpecs} || npx playwright test ${proyecto} ${lista}; }`;
 	const proyectos = definicion.projects.map(enProyecto).join(' && ');
 	const comando = definicion.wrapper ? `${definicion.wrapper} "${proyectos}"` : proyectos;
-	return [{ nombre: `playwright ${lista}`, comando, verificar: specsSinCorrer(specs) }];
+	return [{ nombre: `playwright ${lista}`, comando, verificar: specsSinCorrer(specs), servidores: servidoresDelPaso(comando) }];
+}
+
+/** The servers a step needs: the ones the config declares and the ones its own command names (`preview … --port N`). */
+function servidoresDelPaso(comando: string): Servidor[] {
+	const declarados = config.gate.servers ?? [];
+	return [...declarados, ...servidoresDeComando(comando).filter((s) => !declarados.some((d) => d.port === s.port))];
 }
 
 /** One run of a per-file step: with `reuse`, fingerprinted so an unchanged file that already passed is not repeated. */
@@ -151,7 +161,7 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 	switch (definicion.kind) {
 		case undefined:
 		case 'command':
-			return [{ nombre, comando: expandir(definicion.command, valores()) }];
+			return [{ nombre, comando: expandir(definicion.command, valores()), servidores: definicion.startsServer ? servidoresDelPaso(expandir(definicion.command, valores())) : undefined }];
 		case 'perChangedFile': {
 			const patron = new RegExp(definicion.match);
 			const excluido = definicion.exclude ? new RegExp(definicion.exclude) : undefined;
@@ -336,6 +346,20 @@ export function main(args: string[]): number {
 		console.error(`uso: ${config.commands.gate} <${Object.keys(config.gate.roles).join('|')}>`);
 		return 1;
 	}
+	// A refused gate leaves no trace: nothing is written before the lock is taken.
+	const bloqueo = tomarBloqueo(config.paths.tmp, rol);
+	if (!bloqueo.tomado) {
+		console.error(`GATE ${rol}: ${bloqueo.mensaje}`);
+		return CODIGO_OCUPADO;
+	}
+	try {
+		return correrGate(rol);
+	} finally {
+		bloqueo.liberar();
+	}
+}
+
+function correrGate(rol: string): number {
 	const paquete = paqueteActual();
 	const chequeos = (config.gate.roles[rol].checks ?? []).map((c) => VERIFICACIONES_DEL_PAQUETE[c]);
 	if (chequeos.length > 0 && !paquete) {
@@ -361,6 +385,13 @@ export function main(args: string[]): number {
 				console.log(`✓ ${paso.nombre} (already passed with this file)`);
 				continue;
 			}
+			const ocupado = paso.servidores ? liberarPuertos(paso.servidores) : undefined;
+			if (ocupado && !ocupado.ok) {
+				anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
+				console.error(`GATE ${rol}: FALLA en ${paso.nombre} — ${ocupado.mensaje}`);
+				return 1;
+			}
+			if (ocupado?.matados.length) anotar(rol, `maté el preview huérfano (pid ${ocupado.matados.join(', ')})`);
 			anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 			const { ok, salida } = correr(paso.comando);
 			const problema = ok ? paso.verificar?.(salida) : undefined;

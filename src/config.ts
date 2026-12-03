@@ -11,6 +11,8 @@ export const NOMBRE = 'bdd-pipeline.config.json';
 export interface PasoDeComando {
 	kind?: 'command';
 	command: string;
+	/** The command starts a server (a preview, an emulator): the gate frees an orphan of the project's own preview on its ports first. */
+	startsServer?: boolean;
 }
 
 export interface PasoPorArchivo {
@@ -92,6 +94,8 @@ export interface Config {
 		failureLines: number;
 		vars: Record<string, string>;
 		steps: Record<string, DefinicionDePaso>;
+		/** Optional. Ports the steps that start servers need, each with the preview command that may be killed there if it is an orphan. */
+		servers?: { port: number; command: string }[];
 		roles: Record<string, { checks?: Chequeo[]; steps: string[] }>;
 	};
 	models: { default: string; escalated: string; claudeNames: Record<string, string>; geminiNames: Record<string, string> };

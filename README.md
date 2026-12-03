@@ -31,7 +31,7 @@ Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 
 | Command | Does |
 |---|---|
-| `gate <rol>` | Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step. |
+| `gate <rol>` | Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step; exit 3 when another gate holds the lock (see below). |
 | `next [--opus] [--especificacion]` | Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. It follows the worktree's feature (`<tmp>/paquete-actual` of the worktree, else of the main checkout); with `--especificacion`, only the main checkout's feature and its specification roles, so the next feature is specified while the worktree implements the current one: once specified, it says to get it approved and to start its chain after the current feature's sync. |
 | `skip <rol>` | Skips a role with nothing to do, without launching a model: if its `roles.skippable` rule holds, leaves an empty commit `By <rol>.` with the reason and runs the role's gate on it. Exit 1, with the branch as it was, when the rule does not hold or the gate fails. |
 | `follow <rol> [min] [--continuar]` | Streams the role's `progreso.log` and a summary every 5 minutes, for a Monitor. |
@@ -100,6 +100,12 @@ Step kinds:
 `check` adds what an exit 0 does not guarantee: `mutantsMeasured` (the mutator ran at least one mutant of the file's sites) or `nothingLeftToMutate` (the run's summary says `total=0`: the feature's mutation manifest is committed and current, so the gate does not redo the whole mutation on every run).
 
 `reuse: true` (per-file and per-package-feature steps) skips a file that already passed that step earlier in the same feature, while the file, the expanded command, the config, the feature base and the gate itself are unchanged; other files, tests included, may have changed. After a failure on one file, the next run repeats only that file and the ones that changed. The passes are recorded in `<tmp>/gate-pasos-<rol>.json`; deleting it forces every file to run. It trusts the earlier measurement the way a differential mutation run trusts the killed mutants of an unchanged function, so a test weakened later in the same feature is not caught by the reused files. On a `nothingLeftToMutate` Gherkin mutation step at `--level soft` the reuse is exact: that outcome depends only on the `.feature` file, which holds its own manifest.
+
+### Gate lock and servers
+
+A gate takes an exclusive lock `<tmp>/gate.lock` (`{pid, role, since}`) before doing anything else. If another gate of the same `<tmp>` is alive, it prints `otro gate corre: <rol> (pid N, desde hh:mm); esperá a que termine` and exits 3 without writing any progress line, stamp or `gate-*` file: a refused gate leaves no trace of a failure. A lock whose pid is dead is taken over. The lock is released on success, failure and exceptions; a gate killed by a signal leaves a dead-pid lock that the next gate takes over (the gate runs its steps synchronously, so it installs no signal handlers).
+
+Before a step that starts servers (a `playwright` step, or a `command` step with `"startsServer": true`) the gate checks its ports: the optional `gate.servers` (`[{ "port": 4173, "command": "preview --mode qa --port 4173" }]`) plus any `preview … --port N` found in the step's own command. A listener there is killed only when its command line contains the declared `command` and its parent is pid 1 (an orphan of an interrupted run); any other listener fails the step naming its pid and command, and nothing is killed.
 
 ## Acceptance
 
