@@ -175,3 +175,63 @@ describe('la config decide', () => {
 		expect(r.stderr).toBe('uso: node scripts/progreso.ts <rol> [minutos estimados] [--continuar]\n');
 	});
 });
+
+describe('follow exits by itself when its role is released', () => {
+	const LIBERADO = (rol: string) => `10:31 ${rol}: hook SubagentStop: gate OK, permitiendo cierre del rol\n`;
+
+	/** Runs the follower with `extra` env until it exits on its own or `plazo` ms pass (then it is killed: codigo null). */
+	function correr(args: string[], plazo = 4000, extra: Record<string, string> = {}): Promise<{ codigo: number | null; salida: string }> {
+		return new Promise((resolver) => {
+			const proceso = spawn(process.execPath, [CLI, 'follow', ...args], { env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config, ...extra } });
+			let salida = '';
+			proceso.stdout.on('data', (trozo) => (salida += String(trozo)));
+			const matar = setTimeout(() => proceso.kill(), plazo);
+			proceso.on('close', (codigo) => {
+				clearTimeout(matar);
+				resolver({ codigo, salida });
+			});
+		});
+	}
+
+	it('prints the release line written while nobody followed and exits 0', async () => {
+		await arrancar();
+		appendFileSync(log, LIBERADO('qa'));
+		const r = await correr(['qa', '27', '--continuar']);
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain(LIBERADO('qa'));
+	});
+
+	it('an identical line from before the follow started does not end it', async () => {
+		appendFileSync(log, LIBERADO('qa'));
+		await arrancar();
+		const r = await correr(['qa', '27', '--continuar'], 1500);
+		expect(r.codigo).toBeNull();
+		expect(r.salida).not.toContain('permitiendo cierre');
+	});
+
+	it('a new follow without --continuar ignores the existing log and ends on a release appended later', async () => {
+		appendFileSync(log, LIBERADO('qa'));
+		const pendiente = correr(['qa', '27'], 6000, { BDD_PIPELINE_FOLLOW_POLL_MS: '100' });
+		await new Promise((r) => setTimeout(r, 1500));
+		appendFileSync(log, '10:40 qa: otra cosa\n');
+		await new Promise((r) => setTimeout(r, 500));
+		appendFileSync(log, LIBERADO('qa').replace('10:31', '10:41'));
+		const r = await pendiente;
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toBe('10:40 qa: otra cosa\n10:41 qa: hook SubagentStop: gate OK, permitiendo cierre del rol\n');
+	});
+
+	it('other roles, a failed gate, a waiting gate and the skipped-gate line do not end it, and they are still streamed', async () => {
+		await arrancar();
+		const lineas = [
+			LIBERADO('core'),
+			'10:32 qa: hook SubagentStop: gate falló (intento 1 de 3), devolviendo errores al subagente\n',
+			'10:33 qa: hook SubagentStop: esperando a otro gate (core, pid 1)\n',
+			'10:34 qa: hook SubagentStop: el rol reportó STATUS: QUESTION; no corro el gate\n'
+		];
+		appendFileSync(log, lineas.join(''));
+		const r = await correr(['qa', '27', '--continuar'], 1500);
+		expect(r.codigo).toBeNull();
+		expect(r.salida).toContain(lineas.join(''));
+	});
+});

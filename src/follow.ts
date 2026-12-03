@@ -121,6 +121,12 @@ export function main(args: string[]): number | void {
 			process.stdout.write(texto);
 		}
 		anotar();
+		if (texto !== '' && liberado(texto)) process.stdout.write('', () => process.exit(0));
+	}
+
+	/** The hook logs this line when the role's gate passed and the role may stop: only a line read after the follow started gets here. */
+	function liberado(texto: string): boolean {
+		return texto.split('\n').some((linea) => new RegExp(`^\\d\\d:\\d\\d ${rol}: hook SubagentStop: gate OK, permitiendo cierre del rol$`).test(linea));
 	}
 
 	/** The newest modification among the other logs written since this follow started (an active role writes to its own logs). */
@@ -164,6 +170,6 @@ export function main(args: string[]): number | void {
 		mostrarNovedades();
 		resumir(true);
 	}
-	setInterval(mostrarNovedades, CADA_LECTURA_MS);
+	setInterval(mostrarNovedades, Number(process.env.BDD_PIPELINE_FOLLOW_POLL_MS) || CADA_LECTURA_MS);
 	setInterval(resumir, CADA_RESUMEN_MS);
 }
