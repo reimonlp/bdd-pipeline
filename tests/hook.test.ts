@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
 
 let home: string;
@@ -120,5 +120,71 @@ describe('la config decide', () => {
 		expect(r.stderr).toContain('Para correr el gate vos: bdd-pipeline gate qa\n');
 		expect(readFileSync(join(otro, 'tmp/progreso.log'), 'utf8')).toContain('gate falló (intento 1 de 1)');
 		expect(hook({ agent_type: 'qa', agent_id: 'a3' }).codigo).toBe(0);
+	});
+});
+
+describe('el hook con otro gate corriendo', () => {
+	let dueno: ChildProcess;
+	const bloqueos = () => join(worktree, 'tmp/gate-bloqueos-a1');
+	const registro = () => readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8');
+
+	beforeEach(() => {
+		dueno = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+		mkdirSync(join(worktree, 'tmp'), { recursive: true });
+		writeFileSync(join(worktree, 'tmp/gate.lock'), JSON.stringify({ pid: dueno.pid, role: 'hardener', since: Date.now() }));
+	});
+
+	afterEach(() => void dueno.kill('SIGKILL'));
+
+	/** Runs the hook for core without blocking, polling the lock every 50 ms. */
+	function hookAsincrono(): Promise<{ codigo: number | null; stderr: string }> {
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: principal, BDD_PIPELINE_HOOK_POLL_MS: '50' };
+		delete env.BDD_PIPELINE_CONFIG;
+		const proceso = spawn(process.execPath, [CLI, 'hook'], { cwd: principal, env });
+		proceso.stdin.end(JSON.stringify({ agent_type: 'core', agent_id: 'a1' }));
+		let stderr = '';
+		proceso.stderr.on('data', (t) => (stderr += String(t)));
+		return new Promise((resolver) => proceso.on('close', (codigo) => resolver({ codigo, stderr })));
+	}
+
+	const soltarEn = (ms: number) => setTimeout(() => dueno.kill('SIGKILL'), ms);
+
+	it('waits for the other gate without counting a block, then lets the role stop when the gate passes', async () => {
+		soltarEn(500);
+		const r = await hookAsincrono();
+		expect(r).toEqual({ codigo: 0, stderr: '' });
+		expect(existsSync(bloqueos())).toBe(false);
+		expect(registro()).toContain(`core: hook SubagentStop: esperando a otro gate (hardener, pid ${dueno.pid})\n`);
+		expect(registro().match(/esperando a otro gate/g)).toHaveLength(1);
+		expect(registro()).not.toContain('gate falló');
+		expect(registro()).toContain('hook SubagentStop: gate OK, permitiendo cierre del rol');
+	});
+
+	it('a real failure after the wait still counts as a block and returns the gate output', async () => {
+		writeFileSync(join(home, 'falla'), '');
+		soltarEn(300);
+		const r = await hookAsincrono();
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toContain('GATE core: FALLA en propio\nsalida del gate');
+		expect(r.stderr).not.toContain('otro gate corre');
+		expect(readFileSync(bloqueos(), 'utf8')).toBe('1\n');
+		expect(registro()).toContain('gate falló (intento 1 de 3)');
+	});
+
+	it('gives up after hook.waitMinutes with a clear message and no block counted', async () => {
+		config({ hook: { waitMinutes: 0.01 } });
+		const r = await hookAsincrono();
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toBe(`otro gate sigue corriendo tras 0.01 min (hardener, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`);
+		expect(existsSync(bloqueos())).toBe(false);
+		expect(registro()).toContain(`otro gate sigue corriendo tras 0.01 min (hardener, pid ${dueno.pid})`);
+		expect(registro()).not.toContain('gate falló');
+	});
+
+	it.each([0, -1, 'x'])('rejects hook.waitMinutes %j', (valor) => {
+		config({ hook: { waitMinutes: valor } });
+		const r = hook({ agent_type: 'core', agent_id: 'a1' });
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('hook.waitMinutes');
 	});
 });

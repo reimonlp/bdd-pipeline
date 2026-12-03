@@ -87,6 +87,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |
 | `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |
 | `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. |
+| `hook.waitMinutes` | Optional (default 45). When the hook's gate is refused because another gate holds the lock, the hook is not a failure: it counts no block, waits (polling every 10 s, one `esperando a otro gate` line per minute in `progreso.log`) and runs the gate again once the lock is free; after this many minutes it exits 2 with `otro gate sigue corriendo tras N min`, still without counting a block. |
 
 Step kinds:
 

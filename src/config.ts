@@ -106,6 +106,8 @@ export interface Config {
 	follow: { suiteLogs: Record<string, string> };
 	hook: {
 		maxBlocks: number;
+		/** Minutes the hook waits for another gate's lock before giving up (default 45). */
+		waitMinutes?: number;
 		/** For `install`: the SubagentStop hook's timeout (seconds) and status message. */
 		timeout?: number;
 		statusMessage?: string;
@@ -146,6 +148,10 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	const runner = (datos.acceptance as Record<string, unknown>).mutationRunner;
 	if (runner !== undefined && runner !== 'process' && runner !== 'in-process') {
 		throw new Error(`bdd-pipeline: acceptance.mutationRunner ${JSON.stringify(runner)} no es process ni in-process`);
+	}
+	const espera = (datos.hook as Record<string, unknown>).waitMinutes;
+	if (espera !== undefined && (typeof espera !== 'number' || !(espera > 0))) {
+		throw new Error(`bdd-pipeline: hook.waitMinutes ${JSON.stringify(espera)} no es un número de minutos mayor que 0`);
 	}
 	return { ...(datos as unknown as Config), archivo, texto };
 }

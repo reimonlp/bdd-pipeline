@@ -26,7 +26,7 @@ export function estaVivo(pid: number): boolean {
 	}
 }
 
-function leerBloqueo(ruta: string): Bloqueo | undefined {
+export function leerBloqueo(ruta: string): Bloqueo | undefined {
 	try {
 		const datos = JSON.parse(readFileSync(ruta, 'utf8')) as Partial<Bloqueo>;
 		return typeof datos.pid === 'number' ? (datos as Bloqueo) : undefined;
@@ -72,4 +72,10 @@ export function tomarBloqueo(tmp: string, role: string, pid: number = process.pi
 		rmSync(ruta, { force: true });
 	}
 	return { tomado: false, mensaje: 'otro gate corre: no pude tomar el bloqueo gate.lock; esperá a que termine' };
+}
+
+/** The holder of the lock in `tmp` if it is alive; a missing, unreadable or dead-pid lock has none. */
+export function duenoVivo(tmp: string): Bloqueo | undefined {
+	const otro = leerBloqueo(join(tmp, 'gate.lock'));
+	return otro && estaVivo(otro.pid) ? otro : undefined;
 }

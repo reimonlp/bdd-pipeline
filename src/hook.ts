@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODIGO_OCUPADO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig, expandir, rutaDelProyecto } from './config.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -27,6 +28,14 @@ function leerEntrada(texto: string): Record<string, unknown> {
 	} catch {
 		return {};
 	}
+}
+
+const MINUTO_MS = 60_000;
+const CADA_SONDEO_MS = 10_000;
+
+/** The hook is synchronous: sleep without spinning. */
+function dormir(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 const reloj = () => new Date().toTimeString().slice(0, 5);
@@ -60,12 +69,36 @@ export function main(): number {
 
 	anotar('verificando gate...');
 	// One stream, in write order, as `$(gate 2>&1)` gives it. The gate uses this same config, as the old hook ran the main checkout's gate.
-	const gate = spawnSync('bash', ['-c', '"$0" "$@" 2>&1', process.execPath, CLI, 'gate', rol], {
-		cwd: worktree,
-		encoding: 'utf8',
-		maxBuffer: 256 * 1024 * 1024,
-		env: { ...process.env, BDD_PIPELINE_CONFIG: archivo }
-	});
+	const correrGate = () =>
+		spawnSync('bash', ['-c', '"$0" "$@" 2>&1', process.execPath, CLI, 'gate', rol], {
+			cwd: worktree,
+			encoding: 'utf8',
+			maxBuffer: 256 * 1024 * 1024,
+			env: { ...process.env, BDD_PIPELINE_CONFIG: archivo }
+		});
+	let gate = correrGate();
+	// A gate refused by the lock is not a failed gate: wait for the other one (no block counted, nothing sent to the subagent) and run again.
+	const inicio = Date.now();
+	const tope = (config.hook.waitMinutes ?? 45) * MINUTO_MS;
+	let ultimoAviso = 0;
+	while (gate.status === CODIGO_OCUPADO) {
+		const dueno = duenoVivo(tmp);
+		if (dueno) {
+			if (Date.now() - inicio >= tope) {
+				const minutos = config.hook.waitMinutes ?? 45;
+				anotar(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid})`);
+				process.stderr.write(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`);
+				return 2;
+			}
+			if (Date.now() - ultimoAviso >= MINUTO_MS) {
+				anotar(`esperando a otro gate (${dueno.role}, pid ${dueno.pid})`);
+				ultimoAviso = Date.now();
+			}
+			dormir(Number(process.env.BDD_PIPELINE_HOOK_POLL_MS) || CADA_SONDEO_MS);
+			continue;
+		}
+		gate = correrGate();
+	}
 	if (gate.status === 0) {
 		rmSync(contador, { force: true });
 		anotar('gate OK, permitiendo cierre del rol');
