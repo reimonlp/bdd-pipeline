@@ -6,7 +6,14 @@
 // running and when the last news came, to tell a slow role from a stuck one. A
 // Monitor expires after 30 minutes: with --continuar it resumes from
 // <tmp>/seguimiento-<rol>.json, without losing the role's elapsed time nor what
-// was logged while nobody was following.
+// was logged while nobody was following. If nobody followed for more than an
+// hour (the role was interrupted and resumed), the elapsed clock starts again.
+//
+// The last news is the newest modification among progreso.log and the other
+// <tmp>/*.log files written since the follow started (an active qa role writes
+// to its own logs). The 5-minute summary is printed only when something changed
+// since the previous one (a test counter, or those logs); when nothing did, a
+// role past its estimate says «sin actividad» at most every 15 minutes.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, rutaDelProyecto } from './config.ts';
@@ -14,11 +21,15 @@ import { cargarConfig, rutaDelProyecto } from './config.ts';
 const CADA_LECTURA_MS = 15_000;
 const CADA_RESUMEN_MS = 5 * 60_000;
 const MINUTO_MS = 60_000;
+const PAUSA_MS = 60 * MINUTO_MS;
+const CADA_INACTIVIDAD_MS = 15 * MINUTO_MS;
 
 interface Seguimiento {
 	start: number;
 	lastUpdate: number;
 	leido: number;
+	/** The last time a follower was alive: a follow that is re-armed after a quiet hour is not a pause. */
+	visto?: number;
 }
 
 /** Reads a tracking record, accepting the legacy Spanish keys `inicio` and `ultimaNovedad`. */
@@ -46,7 +57,9 @@ export function main(args: string[]): number | void {
 		const nuevo = { start: Date.now(), lastUpdate: Date.now(), leido: tamano(log) };
 		if (!continuar || !existsSync(anotado)) return nuevo;
 		try {
-			return normalizarSeguimiento(JSON.parse(readFileSync(anotado, 'utf8')));
+			const previo = normalizarSeguimiento(JSON.parse(readFileSync(anotado, 'utf8')));
+			// Nobody was following for over an hour: the role was interrupted and resumed, so its clock starts now (what was logged meanwhile is still shown).
+			return Date.now() - Math.max(previo.lastUpdate, previo.visto ?? 0) > PAUSA_MS ? { ...previo, start: Date.now(), lastUpdate: Date.now() } : previo;
 		} catch {
 			return nuevo;
 		}
@@ -102,23 +115,54 @@ export function main(args: string[]): number | void {
 
 	function mostrarNovedades(): void {
 		const texto = novedades();
-		if (texto === '') return;
-		estado.lastUpdate = Date.now();
-		process.stdout.write(texto);
+		estado.visto = Date.now();
+		if (texto !== '') {
+			estado.lastUpdate = Date.now();
+			process.stdout.write(texto);
+		}
 		anotar();
 	}
 
-	function resumir(): void {
-		const lleva = Math.round((Date.now() - estado.start) / MINUTO_MS);
-		const quieto = Math.round((Date.now() - estado.lastUpdate) / MINUTO_MS);
-		console.log(`${rol}: lleva ${lleva} min${estimado ? ` (estimado ${estimado})` : ''}; última novedad hace ${quieto} min${testsPasados()}`);
+	/** The newest modification among the other logs written since this follow started (an active role writes to its own logs). */
+	function otrosLogs(): number {
+		if (!existsSync(carpeta)) return 0;
+		return readdirSync(carpeta)
+			.filter((nombre) => nombre.endsWith('.log') && nombre !== 'progreso.log')
+			.map((nombre) => statSync(join(carpeta, nombre)))
+			.filter((info) => info.isFile() && info.mtimeMs >= estado.start)
+			.reduce((mas, info) => Math.max(mas, info.mtimeMs), 0);
+	}
+
+	/** When the role last did something visible: progreso.log or another log of its own; the record's own time if there is no log. */
+	function ultimaNovedad(): number {
+		const momentos = [existsSync(log) ? statSync(log).mtimeMs : 0, otrosLogs()];
+		return Math.max(...momentos) || estado.lastUpdate;
+	}
+
+	/** What the previous summary saw: the test counter and the other logs' time. */
+	let resumen = { tests: testsPasados(), logs: otrosLogs() };
+	let ultimaInactividad: number | undefined;
+
+	function resumir(siempre = false): void {
+		const ahora = Date.now();
+		const antes = resumen;
+		resumen = { tests: testsPasados(), logs: otrosLogs() };
+		const lleva = Math.round((ahora - estado.start) / MINUTO_MS);
+		const quieto = Math.max(0, Math.round((ahora - ultimaNovedad()) / MINUTO_MS));
+		if (siempre || resumen.tests !== antes.tests || resumen.logs > antes.logs) {
+			console.log(`${rol}: lleva ${lleva} min${estimado ? ` (estimado ${estimado})` : ''}; última novedad hace ${quieto} min${resumen.tests}`);
+			return;
+		}
+		if (!estimado || lleva <= Number(estimado) || (ultimaInactividad !== undefined && ahora - ultimaInactividad < CADA_INACTIVIDAD_MS)) return;
+		ultimaInactividad = ahora;
+		console.log(`${rol}: sin actividad desde hace ${quieto} min (lleva ${lleva} min, estimado ${estimado})`);
 	}
 
 	anotar();
 	borrarTemporalesHuerfanos();
 	if (continuar) {
 		mostrarNovedades();
-		resumir();
+		resumir(true);
 	}
 	setInterval(mostrarNovedades, CADA_LECTURA_MS);
 	setInterval(resumir, CADA_RESUMEN_MS);

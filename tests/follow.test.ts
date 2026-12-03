@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo.ts';
@@ -44,6 +44,12 @@ function arrancar(): Promise<void> {
 	});
 }
 
+/** Sets a file's modification time `minutos` ago. */
+function hace(ruta: string, minutos: number): void {
+	const momento = (Date.now() - minutos * MINUTO_MS) / 1000;
+	utimesSync(ruta, momento, momento);
+}
+
 const anotado = () => JSON.parse(readFileSync(join(tmp, 'seguimiento-qa.json'), 'utf8'));
 
 beforeEach(() => {
@@ -68,6 +74,7 @@ describe('rearmar el seguimiento con --continuar', () => {
 		await arrancar();
 		const estado = anotado();
 		const ahora = Date.now();
+		hace(log, 20);
 		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ ...estado, start: ahora - 50 * MINUTO_MS, lastUpdate: ahora - 20 * MINUTO_MS }));
 		const salida = await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'));
 		expect(salida).toContain('qa: lleva 50 min (estimado 27); última novedad hace 20 min');
@@ -76,6 +83,7 @@ describe('rearmar el seguimiento con --continuar', () => {
 	it('lee también el seguimiento anotado con las claves legadas inicio y ultimaNovedad', async () => {
 		await arrancar();
 		const ahora = Date.now();
+		hace(log, 20);
 		writeFileSync(join(tmp, 'seguimiento-qa.json'), JSON.stringify({ leido: anotado().leido, inicio: ahora - 50 * MINUTO_MS, ultimaNovedad: ahora - 20 * MINUTO_MS }));
 		const salida = await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'));
 		expect(salida).toContain('qa: lleva 50 min (estimado 27); última novedad hace 20 min');
