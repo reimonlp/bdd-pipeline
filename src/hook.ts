@@ -4,7 +4,7 @@
 // which keeps working. After hook.maxBlocks blocks of the same subagent it lets
 // it stop, to avoid a loop; the orchestrator sees the failure when verifying.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, duenoVivo } from './bloqueo.ts';
@@ -40,6 +40,18 @@ function dormir(ms: number): void {
 
 const reloj = () => new Date().toTimeString().slice(0, 5);
 
+/** `QUESTION` or `BLOCKED` if the role's report says so and was written after HEAD's commit (an older report belongs to an earlier run). */
+function estadoReportado(worktree: string, ruta: string): string | undefined {
+	try {
+		const estado = /^STATUS: (QUESTION|BLOCKED)\s*$/.exec(readFileSync(ruta, 'utf8').split('\n')[0])?.[1];
+		if (!estado) return undefined;
+		const commit = spawnSync('git', ['log', '-1', '--format=%ct'], { cwd: worktree, encoding: 'utf8' });
+		return statSync(ruta).mtimeMs > Number(commit.stdout) * 1000 ? estado : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export function main(): number {
 	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
 	const config = cargarConfig(archivo);
@@ -67,6 +79,11 @@ export function main(): number {
 		}
 	};
 
+	const reportado = estadoReportado(worktree, join(tmp, `reporte-${rol}.txt`));
+	if (reportado) {
+		anotar(`el rol reportó STATUS: ${reportado}; no corro el gate`);
+		return 0;
+	}
 	anotar('verificando gate...');
 	// One stream, in write order, as `$(gate 2>&1)` gives it. The gate uses this same config, as the old hook ran the main checkout's gate.
 	const correrGate = () =>

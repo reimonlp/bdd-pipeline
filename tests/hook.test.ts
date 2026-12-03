@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
@@ -186,5 +186,63 @@ describe('el hook con otro gate corriendo', () => {
 		const r = hook({ agent_type: 'core', agent_id: 'a1' });
 		expect(r.codigo).toBe(1);
 		expect(r.stderr).toContain('hook.waitMinutes');
+	});
+});
+
+describe('el hook no corre el gate si el rol reportó QUESTION o BLOCKED', () => {
+	const entrada = { agent_type: 'core', agent_id: 'a1' };
+	const progreso = () => readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8');
+
+	/** Writes the report with its mtime `segundos` from now (negative: before HEAD's commit). */
+	function reporte(texto: string, segundos: number): void {
+		mkdirSync(join(worktree, 'tmp'), { recursive: true });
+		const ruta = join(worktree, 'tmp/reporte-core.txt');
+		writeFileSync(ruta, texto);
+		const cuando = new Date(Date.now() + segundos * 1000);
+		utimesSync(ruta, cuando, cuando);
+	}
+
+	beforeEach(() => writeFileSync(join(home, 'falla'), ''));
+
+	it.each(['QUESTION', 'BLOCKED'])('with a fresh STATUS: %s it exits 0, logs it and counts no block', (estado) => {
+		reporte(`STATUS: ${estado}\nCOMMIT: abc\n`, 60);
+		const r = hook(entrada);
+		expect(r.codigo).toBe(0);
+		expect(r.stderr).toBe('');
+		expect(progreso()).toMatch(new RegExp(`^\\d\\d:\\d\\d core: hook SubagentStop: el rol reportó STATUS: ${estado}; no corro el gate$`, 'm'));
+		expect(progreso()).not.toContain('gate: ');
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(false);
+	});
+
+	const sigueCorriendoElGate = () => {
+		const r = hook(entrada);
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toContain('GATE core: FALLA en propio');
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(true);
+		expect(progreso()).not.toContain('no corro el gate');
+	};
+
+	it.each([
+		['STATUS: DONE'],
+		['COMMIT: abc\nSTATUS: QUESTION'],
+		['STATUS: QUESTIONS'],
+		['']
+	])('a fresh report whose first line is %j runs the gate as before', (texto) => {
+		reporte(texto, 60);
+		sigueCorriendoElGate();
+	});
+
+	it('without a report it runs the gate as before', () => {
+		sigueCorriendoElGate();
+	});
+
+	it('an unreadable report (a directory) runs the gate as before', () => {
+		mkdirSync(join(worktree, 'tmp/reporte-core.txt'), { recursive: true });
+		sigueCorriendoElGate();
+	});
+
+	it('a QUESTION report older than the last commit of HEAD is stale: the gate runs as before', () => {
+		reporte('STATUS: QUESTION\n', -3600);
+		sigueCorriendoElGate();
 	});
 });
