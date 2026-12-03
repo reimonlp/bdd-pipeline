@@ -21,9 +21,10 @@ let PRINCIPAL: string;
 let WORKTREE: string;
 let escalado = false;
 
-/** The tracking trailer with the role's model (frontmatter of <agents>/<rol>.md, or the escalated model on an escalated retry). */
+/** The tracking trailer with the role's model (frontmatter of <agents>/<rol>.md, or the escalated model on an escalated retry); empty when the project asks for no trailer (`gate.trailer` empty). */
 function firma(rol: string): string {
 	const { models } = config;
+	if (!config.gate.trailer) return '';
 	const claude = (modelo: string) => `Firma: Co-Authored-By: Claude ${models.claudeNames[modelo] ?? modelo} <noreply@anthropic.com>`;
 	if (escalado) return claude(models.escalated);
 	const definicion = leer(join(PRINCIPAL, config.paths.agents, `${rol}.md`)) ?? '';
@@ -96,7 +97,7 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 		`Paquete: ${paquete}`,
 		firma(rol),
 		lineaDeProgreso(rol, WORKTREE)
-	];
+	].filter((linea) => linea !== '');
 	if (traspaso.length > 0) lineas.push('', 'Traspaso de los roles anteriores (sus mensajes de commit):', ...traspaso);
 	return lineas.join('\n');
 }
@@ -152,7 +153,7 @@ function estimacion(rol: string, siguen: string[]): string {
 function imprimirDeEspecificacion(rol: string, paquete: string): void {
 	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
 	console.log(estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION]));
-	console.log(`SIGUIENTE: ${rol}\n\nRol: ${rol}. Feature: ${basename(paquete, '.md')}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${firma(rol)}\n${lineaDeProgreso(rol, PRINCIPAL)}`);
+	console.log(`SIGUIENTE: ${rol}\n\nRol: ${rol}. Feature: ${basename(paquete, '.md')}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${[firma(rol), lineaDeProgreso(rol, PRINCIPAL)].filter((linea) => linea !== '').join('\n')}`);
 }
 
 /** The next specification role of the main checkout's package; once specified, its chain waits for the worktree's feature. */

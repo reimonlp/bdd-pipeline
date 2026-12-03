@@ -77,12 +77,12 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
 | `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`; optional `mutationRunner` (`process` or `in-process`, see below). |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
-| `gate.trailer` | Multiline regex the role's last commit must match. |
+| `gate.trailer` | Multiline regex the role's last commit must match. Empty (`""`): the project asks for no trailer, the gate does not check it and the launch prompt carries no `Firma:` line. |
 | `gate.failureLines` | Output lines shown for a failing step. |
 | `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features. |
 | `gate.steps` | Step definitions, by name (see below). |
 | `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`, `traceability`. |
-| `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line. |
+| `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line (printed only when `gate.trailer` is not empty). |
 | `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`, and optionally `skip` (the `SALTEAR:` line). |
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |
 | `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |

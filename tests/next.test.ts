@@ -186,6 +186,22 @@ describe('la config decide', () => {
 		expect(correrPipeline(ESPECIFICADO, '--opus')).toContain('Firma: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
 	});
 
+	it('sin trailer en la config no imprime la línea Firma, y deja el resto del prompt', () => {
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ gate: { trailer: '' } }));
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).not.toContain('Firma:');
+		expect(salida).toContain('SIGUIENTE: core');
+		expect(salida).toMatch(/^Paquete: .*una\.md\nProgreso: antes de cada paso/m);
+	});
+
+	it('sin trailer tampoco hay Firma en el prompt de un rol de especificación', () => {
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ gate: { trailer: '' } }));
+		const salida = correrPipeline(SIN_GHERKIN);
+		expect(salida).toContain('SIGUIENTE: gherkin-writer');
+		expect(salida).not.toContain('Firma:');
+		expect(salida).toMatch(/^Paquete: .*una\.md\nProgreso: antes de cada paso/m);
+	});
+
 	it('la nota de aprendizajes', () => {
 		const prompts = { ...(configEjemplo().prompts as object), learnings: '(Memoria: equipo/{{role}}.)' };
 		config = escribirConfig(join(home, 'config.json'), configEjemplo({ prompts }));
