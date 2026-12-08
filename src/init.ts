@@ -2,8 +2,8 @@
 // pipeline package templates, pending lists, and specs. Run it from the project root.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { main as installMain } from './install.ts';
+import { basename, join, relative } from 'node:path';
+import { main as installMain, PLANTILLAS } from './install.ts';
 
 export type Preset = 'ts' | 'flutter' | 'python';
 
@@ -241,9 +241,42 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 				hardener: { model: 'gemini-3.8-flash', effort: 'low' },
 				qa: { model: 'claude-sonnet-5-5', effort: 'medium' }
 			},
-			vars: agentVars
+			vars: {
+				...agentVars,
+				unitCommand: gateVars.testCommand,
+				acceptanceCommand: acceptanceConfig.runCommand.join(' '),
+				acceptanceMutateCommand: 'bdd-pipeline acceptance-mutate',
+				frameworks: 'los frameworks de UI y de persistencia',
+				hardeningDir: preset === 'flutter' ? 'test/hardening' : 'tests/hardening'
+			}
 		}
 	};
+}
+
+const NOMBRE = /\{\{\s*([\w.:-]+)\s*\}\}/g;
+
+/**
+ * What a role's template asks of its overlay: each {{x}} or {{vars.x}} that is not a
+ * config value (no dot left) nor an agents.vars entry, once, in order of appearance.
+ */
+export function slotsDelRol(plantilla: string, vars: Record<string, string>): string[] {
+	const nombres = [...plantilla.matchAll(NOMBRE)].map((m) => m[1].replace(/^vars\./, ''));
+	return [...new Set(nombres.filter((n) => !n.includes('.') && !Object.hasOwn(vars, n)))];
+}
+
+/** An overlay per role whose template has project slots, each value PENDIENTE; an existing overlay stays. */
+function escribirOverlays(cwd: string, config: ReturnType<typeof configInicial>): void {
+	const dir = join(cwd, config.agents.overlayDir);
+	for (const rol of [...config.roles.specification, ...config.roles.implementation]) {
+		const ruta = join(dir, `${rol}.md`);
+		const plantilla = join(PLANTILLAS, `${rol}.md`);
+		if (existsSync(ruta) || !existsSync(plantilla)) continue;
+		const slots = slotsDelRol(readFileSync(plantilla, 'utf8'), config.agents.vars);
+		if (slots.length === 0) continue;
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(ruta, slots.map((s) => `<!-- slot: ${s} -->\nPENDIENTE: ${s}\n`).join(''));
+		console.log(`escrito ${relative(cwd, ruta)}`);
+	}
 }
 
 export function main(args: string[]): number {
@@ -345,6 +378,8 @@ export function main(args: string[]): number {
 		);
 		console.log('escrito docs/pipeline/CHECKPOINTS.md');
 	}
+
+	escribirOverlays(cwd, config);
 
 	// Manejo de .gitignore
 	const gitignorePath = join(cwd, '.gitignore');

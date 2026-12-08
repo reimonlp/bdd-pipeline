@@ -86,7 +86,7 @@ describe('install: agents', () => {
 		const r = install();
 		expect(r.codigo).toBe(1);
 		expect(r.stderr).toContain('qa');
-		expect(r.stderr).toContain('{{suiteTime}}');
+		expect(r.stderr).toContain('{{vars.qaScripts}}');
 		expect(existsSync(join(proyecto, '.claude/agents'))).toBe(false);
 		expect(existsSync(join(proyecto, '.claude/settings.json'))).toBe(false);
 	});

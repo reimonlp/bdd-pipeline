@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { cargarConfig, casa, expandir, type Config } from './config.ts';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
-const PLANTILLAS = join(RAIZ, 'templates/agents');
+export const PLANTILLAS = join(RAIZ, 'templates/agents');
 /**
  * The command the hook runs: this checkout's launcher. Under the user's home it
  * is written as `"$HOME/..."`, so a committed settings.json does not carry the

@@ -198,11 +198,13 @@ export function expandir(plantilla: string, valores: Valores, pila: string[] = [
 		const directo = buscar(valores, nombre);
 		// A function is a lazily computed value (e.g. the implemented tests, which read the features dir).
 		if (typeof directo === 'function') return String(directo());
-		if (directo !== undefined && typeof directo !== 'object') return String(directo);
-		const variable = buscar(valores, `vars.${nombre}`);
+		// A var's value is itself a template ({{name}} or {{vars.name}}), so it may name other vars.
+		const clave = nombre.startsWith('vars.') ? nombre : `vars.${nombre}`;
+		if (directo !== undefined && typeof directo !== 'object' && clave !== nombre) return String(directo);
+		const variable = buscar(valores, clave);
 		if (typeof variable !== 'string') throw new Error(`bdd-pipeline: la plantilla usa {{${nombre}}}, que no está definido`);
-		if (pila.includes(nombre)) throw new Error(`bdd-pipeline: {{${nombre}}} se usa a sí mismo`);
-		return expandir(variable, valores, [...pila, nombre]);
+		if (pila.includes(clave)) throw new Error(`bdd-pipeline: {{${nombre}}} se usa a sí mismo`);
+		return expandir(variable, valores, [...pila, clave]);
 	});
 }
 

@@ -109,4 +109,25 @@ describe('bdd-pipeline init', () => {
 		expect(config.acceptance.runCommand).toContain('pytest');
 		expect(config.acceptance.generatedSuffix).toBe('_acceptance_test.py');
 	});
+
+	it('scaffolds an overlay per role with each project slot marked PENDIENTE, so --install renders every agent', () => {
+		const r = runInit('--install', '--preset', 'python');
+		expect(r.stderr).toBe('');
+		expect(r.codigo).toBe(0);
+		const overlay = (rol: string) => readFileSync(join(proyecto, 'bdd-pipeline/agents', `${rol}.md`), 'utf8');
+		expect(overlay('qa')).toContain('<!-- slot: suiteTime -->\nPENDIENTE: suiteTime\n');
+		expect(overlay('cleaner')).toContain('<!-- slot: crap -->\nPENDIENTE: crap\n');
+		expect(overlay('cleaner')).not.toContain('unitCommand');
+		expect(existsSync(join(proyecto, 'bdd-pipeline/agents/core.md'))).toBe(false);
+		const cleaner = readFileSync(join(proyecto, '.claude/agents/cleaner.md'), 'utf8');
+		expect(cleaner).toContain('3. PENDIENTE: crap');
+		expect(cleaner).toContain('5. **Verde**: `pytest` y `pytest tests/acceptance`.');
+	});
+
+	it('keeps an overlay the project already has', () => {
+		runInit();
+		writeFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), '<!-- slot: suiteTime -->\n3 minutos\n');
+		expect(runInit('--force').codigo).toBe(0);
+		expect(readFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), 'utf8')).toBe('<!-- slot: suiteTime -->\n3 minutos\n');
+	});
 });

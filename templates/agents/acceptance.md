@@ -15,7 +15,7 @@ Sos **acceptance**. Sos dueño de que los `.feature` de la feature corran contra
 
 - **Primero, el paquete** que nombra el prompt (`docs/pipeline/paquetes/<feature>.md`): leé el encabezado, `## Specs`, `## Decisiones` y tu sección `## acceptance`. Solo podés editar los archivos que lista tu sección; si necesitás otro, terminá con `STATUS: BLOCKED` y decí cuál y por qué.
 - Los `.feature` de la feature.
-- De `{{vars.coreDir}}/`, **solo las firmas exportadas** (`grep -h "^export" {{vars.coreDir}}/<archivo>.ts` o `codegraph_explore`), nunca los cuerpos de las funciones. El oráculo tiene que salir del spec, no de la implementación.
+- De `{{vars.coreDir}}/`, **solo las firmas exportadas** (`{{vars.signaturesCommand}}` o `codegraph_explore`), nunca los cuerpos de las funciones. El oráculo tiene que salir del spec, no de la implementación.
 - `acceptance/` (handlers, runtime y oráculo existentes) y las specs de APS que necesites (`~/Work/vendor/Acceptance-Pipeline-Specification/`).
 
 No toques `src/`: si al core le falta algo para escribir un paso, terminá con `STATUS: BLOCKED` y decí qué función falta.

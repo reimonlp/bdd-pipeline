@@ -254,7 +254,7 @@
 		"acceptanceMutate": "npm run acceptance:mutate --"
 	},
 	"prompts": {
-		"learnings": "(Agreg\u00e1 al final del prompt la secci\u00f3n \u00abAprendizajes del rol\u00bb con la memoria pipeline/aprendizajes/{{role}}: ver docs/pipeline/orchestration.md.)",
+		"learnings": "(Agregá al final del prompt la sección «Aprendizajes del rol» con la memoria pipeline/aprendizajes/{{role}}: ver docs/pipeline/orchestration.md.)",
 		"closing": "cierre y deploy si el usuario lo aprueba"
 	},
 	"follow": {
@@ -318,7 +318,12 @@
 			"coreDir": "src/lib/core",
 			"uiDir": "src/lib/ui",
 			"routesDir": "src/routes",
-			"adaptersDir": "src/lib/adapters"
+			"adaptersDir": "src/lib/adapters",
+			"unitCommand": "npm run test:unit",
+			"acceptanceCommand": "npm run acceptance",
+			"acceptanceMutateCommand": "npm run acceptance:mutate",
+			"frameworks": "Firebase o Svelte",
+			"hardeningDir": "tests/hardening"
 		}
 	}
 }

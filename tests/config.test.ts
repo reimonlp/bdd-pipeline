@@ -73,6 +73,15 @@ describe('templates', () => {
 		expect(expandir('{{tools.mutator}} {{c}}', valores)).toBe('~/m run x.ts --coverage');
 	});
 
+	it('expands a variable named as {{vars.x}} too, so an agent slot may name a project var', () => {
+		const valores = { vars: { coreDir: 'tools', crap: 'crapper sobre `{{vars.coreDir}}`' } };
+		expect(expandir('3. {{vars.crap}}', valores)).toBe('3. crapper sobre `tools`');
+	});
+
+	it('a variable that names itself through {{vars.x}} is an error', () => {
+		expect(() => expandir('{{vars.a}}', { vars: { a: 'x {{b}}', b: '{{vars.a}}' } })).toThrow(/a sí mismo/);
+	});
+
 	it('leaves single braces alone (awk and bash groups use them)', () => {
 		expect(expandir("awk '{ x = 1 }' && { a; }", {})).toBe("awk '{ x = 1 }' && { a; }");
 	});

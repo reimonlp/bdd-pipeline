@@ -169,6 +169,15 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   print goes to the job's output. A mutant past its timeout ends the thread, and
   the next mutant starts a new one.
 
+## Agent templates
+
+`install` renders `templates/agents/<rol>.md` with the config, `agents.roles.<rol>` (`model`, `effort`) and two sources of project text:
+
+- `agents.vars`: shared by every role. Directories (`coreDir`, `uiDir`, `routesDir`, `adaptersDir`), the commands the agents run (`unitCommand`, `acceptanceCommand`, `acceptanceMutateCommand`), `frameworks` (what must not leak into the core) and `hardeningDir`.
+- `<agents.overlayDir>/<rol>.md`: one role's slots, each a line `<!-- slot: name -->` followed by its value. The stack-specific steps live here: `ui` (`uiSurface`, `uiParts`, `uiApis`, `uiFiles`, `adapterTargets`), `architect` (`archCheck`, `propertyTests`, `architectGreen`), `cleaner` (`coverage`, `crap`, `dry`), `acceptance` (`signaturesCommand`), `qa` (`qaScripts`, `qaSpec`, `qaSuiteCommand`, `qaSingleRun`, `suiteTime`). An overlay may not redefine a var.
+
+A value is itself a template, so a slot may name a var (`{{vars.coreDir}}`). `init` writes `agents.vars` for its preset and an overlay per role with each slot set to `PENDIENTE: <name>`; an overlay that already exists is kept. [`examples/tareas-hogar/bdd-pipeline/agents/`](examples/tareas-hogar/bdd-pipeline/agents/) holds the tareas-hogar values.
+
 ## Example
 
 [`examples/tareas-hogar.config.json`](examples/tareas-hogar.config.json)
