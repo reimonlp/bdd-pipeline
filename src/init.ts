@@ -208,9 +208,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 				'sonnet-5-5': 'Sonnet 5.5',
 				'haiku-5-5': 'Haiku 5.5'
 			},
-			geminiNames: {
-				'gemini-3.8-flash': '3.8 Flash'
-			}
+			geminiNames: {}
 		},
 		commands: {
 			gate: 'bdd-pipeline gate',
@@ -234,15 +232,16 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 		agents: {
 			overlayDir: 'bdd-pipeline/agents',
 			roles: {
-				analyst: { model: 'claude-opus-5-5', effort: 'medium' },
+				// Claude only, sized to the role: high effort where a miss reaches the product (questions, examples), Sonnet where the work is already specified.
+				analyst: { model: 'claude-opus-5-5', effort: 'high' },
 				'spec-writer': { model: 'claude-sonnet-5-5', effort: 'medium' },
-				'gherkin-writer': { model: 'claude-opus-5-5', effort: 'medium' },
+				'gherkin-writer': { model: 'claude-opus-5-5', effort: 'high' },
 				core: { model: 'claude-opus-5-5', effort: 'medium' },
-				acceptance: { model: 'gemini-3.8-flash', effort: 'medium' },
-				ui: { model: 'claude-opus-5-5', effort: 'medium' },
-				cleaner: { model: 'gemini-3.8-flash', effort: 'low' },
-				architect: { model: 'gemini-3.8-flash', effort: 'medium' },
-				hardener: { model: 'gemini-3.8-flash', effort: 'low' },
+				acceptance: { model: 'claude-sonnet-5-5', effort: 'medium' },
+				ui: { model: 'claude-sonnet-5-5', effort: 'medium' },
+				cleaner: { model: 'claude-sonnet-5-5', effort: 'medium' },
+				architect: { model: 'claude-sonnet-5-5', effort: 'medium' },
+				hardener: { model: 'claude-sonnet-5-5', effort: 'medium' },
 				qa: { model: 'claude-sonnet-5-5', effort: 'medium' }
 			},
 			vars: {
