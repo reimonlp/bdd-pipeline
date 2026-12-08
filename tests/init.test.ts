@@ -77,6 +77,7 @@ describe('bdd-pipeline init', () => {
 		expect(plantilla).toContain('## Decisions');
 		expect(plantilla).toContain('## Artifacts');
 		expect(plantilla).toContain('## core');
+		expect(plantilla).toMatch(/## Log\n\n- L1 /); // the gate's log check asks every role's package for it
 	});
 
 	it('appends tmp/ to .gitignore if not already ignored', () => {

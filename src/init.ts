@@ -25,6 +25,10 @@ Allowed edits:
 
 ## ui
 Allowed edits:
+
+## Log
+
+- L1 (<date>): the user's original request, verbatim.
 `;
 
 const SPEC_INICIAL = `# Project Specification
