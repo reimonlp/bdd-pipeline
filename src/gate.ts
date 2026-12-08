@@ -206,9 +206,32 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 	}
 }
 
+const cubiertoRuta = () => tmp('gate-cubierto');
+
+/** The feature recorded with the last covered HEAD: the current package path, or empty without one. */
+const featureAnotada = () => (existsSync(paqueteActualRuta()) ? readFileSync(paqueteActualRuta(), 'utf8').trim() : '');
+
+/**
+ * Files no green gate of this feature has covered yet: changed since the HEAD the last green gate passed on (when it
+ * is still an ancestor), else since the feature base. With roles committing in parallel, the last commit alone could
+ * leave another role's commit without its `when` step.
+ */
+function cambiadosSinCubrir(): string[] {
+	if (existsSync(cubiertoRuta())) {
+		const [feature, sha] = readFileSync(cubiertoRuta(), 'utf8').split('\n');
+		if (sha && feature === featureAnotada() && correr(`git merge-base --is-ancestor ${sha} HEAD`).ok) return lineas(`git diff --name-only ${sha} HEAD`);
+	}
+	return cambiados();
+}
+
+/** A green gate covers every commit up to HEAD. */
+function anotarCubierto(): void {
+	if (existsSync(config.paths.tmp)) writeFileSync(cubiertoRuta(), `${featureAnotada()}\n${correr('git rev-parse HEAD').salida.trim()}\n`);
+}
+
 /** A path ending in / matches by directory prefix; any other matches the exact file. */
 function tocaAlgunaRuta(rutas: string[]): boolean {
-	return cambiadosDelCommit().some((f) => rutas.some((r) => (r.endsWith('/') ? f.startsWith(r) : f === r)));
+	return cambiadosSinCubrir().some((f) => rutas.some((r) => (r.endsWith('/') ? f.startsWith(r) : f === r)));
 }
 
 function pasos(rol: string): Paso[] {
@@ -448,6 +471,7 @@ function correrGate(rol: string): number {
 		correr(`git checkout -- ${config.gate.manifests.join(' ')}`);
 	}
 	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
+	anotarCubierto();
 	anotar(rol, 'OK');
 	console.log(`GATE ${rol}: OK`);
 	return 0;

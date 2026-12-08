@@ -626,6 +626,39 @@ describe('gate: a step with `when.paths` runs only if the commit touches one of 
 		expect(r.salida).toContain('bdd-pipeline: el paso gated: when.paths tiene que ser una lista no vacía de rutas no vacías');
 	});
 
+	it('runs the step when an earlier commit no green gate covered touched the path, though the last one did not', () => {
+		conPasos({ paths: ['e2e/'] });
+		expect(correrGate().codigo).toBe(0);
+		commitDeQa('e2e/a.spec.ts');
+		commitDeQa('src/otro.txt');
+		const antes = llamadas().length;
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas().slice(antes)).toEqual(['npm run gated --silent', 'npm run plain --silent']);
+	});
+
+	it('skips the step once a green gate covered the commit that touched the path', () => {
+		conPasos({ paths: ['e2e/'] });
+		commitDeQa('e2e/a.spec.ts');
+		expect(correrGate().codigo).toBe(0);
+		commitDeQa('src/otro.txt');
+		const antes = llamadas().length;
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas().slice(antes)).toEqual(['npm run plain --silent']);
+	});
+
+	it('a failed gate covers nothing: the next gate still runs the step for the uncovered commit', () => {
+		conPasos({ paths: ['e2e/'] });
+		expect(correrGate().codigo).toBe(0);
+		commitDeQa('e2e/a.spec.ts');
+		writeFileSync(join(raiz, 'falla'), '');
+		expect(correrGate().codigo).toBe(1);
+		rmSync(join(raiz, 'falla'));
+		commitDeQa('src/otro.txt');
+		const antes = llamadas().length;
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas().slice(antes)).toEqual(['npm run gated --silent', 'npm run plain --silent']);
+	});
+
 	it('a step without `when` runs as before', () => {
 		conPasos(undefined);
 		commitDeQa('src/otro.txt');
