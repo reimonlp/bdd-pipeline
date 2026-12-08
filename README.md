@@ -79,7 +79,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps; paths exempt from the surface check. |
 | `gate.trailer` | Multiline regex the role's last commit must match. Empty (`""`): the project asks for no trailer, the gate does not check it and the launch prompt carries no `Firma:` line. |
 | `gate.failureLines` | Output lines shown for a failing step. |
-| `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features. |
+| `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features; `{{packageTests}}` is only those of the current package's features plus any feature changed since the feature base (so the role gates skip the features of earlier packages and one gate, such as qa's, runs them all). |
 | `gate.steps` | Step definitions, by name (see below). |
 | `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`, `traceability`. |
 | `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line (printed only when `gate.trailer` is not empty). |

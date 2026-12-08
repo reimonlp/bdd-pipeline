@@ -633,3 +633,50 @@ describe('gate: a step with `when.paths` runs only if the commit touches one of 
 		expect(llamadas()).toEqual(['npm run gated --silent', 'npm run plain --silent']);
 	});
 });
+
+describe('gate: {{packageTests}} is the generated tests of the package features plus the features changed in this feature', () => {
+	/** A package listing two features, a third feature from an earlier package and a step that prints the list. */
+	function conPaquete(pendientes = ''): void {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const lista = { command: 'npm run aceptacion --silent -- {{packageTests}}' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { lista }, roles: { ...gate.roles, qa: { steps: ['lista'] } } } }));
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(repo, 'docs/pipeline/paquetes/una.md'), '# una\n\n## Artefactos\n\n- Gherkin: `features/una-a.feature` (S1), `features/una-b.feature` (S2)\n');
+		for (const f of ['una-a', 'una-b', 'vieja']) writeFileSync(join(repo, `features/${f}.feature`), `Feature: ${f}\n`);
+		writeFileSync(join(repo, 'docs/pipeline/pendientes.txt'), pendientes);
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `features\n\nBy qa.\n\n${FIRMA}`);
+		git(repo, 'branch', '-f', 'v2', 'HEAD');
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/una.md\n');
+	}
+	const generado = (stem: string) => `acceptance/generated/${stem}.acceptance.test.ts`;
+
+	it('lists only the package features, not the implemented features of earlier packages', () => {
+		conPaquete();
+		commitDeQa('src/otro.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toEqual([`npm run aceptacion --silent -- ${generado('una-a')} ${generado('una-b')}`]);
+	});
+
+	it('adds a feature of another package that changed since the feature base', () => {
+		conPaquete();
+		commitDeQa('features/vieja.feature');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toEqual([`npm run aceptacion --silent -- ${generado('una-a')} ${generado('una-b')} ${generado('vieja')}`]);
+	});
+
+	it('leaves out the pending features', () => {
+		conPaquete('una-b\n');
+		commitDeQa('src/otro.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toEqual([`npm run aceptacion --silent -- ${generado('una-a')}`]);
+	});
+
+	it('is empty without a current package and no changed feature', () => {
+		conPaquete();
+		rmSync(join(repo, 'tmp/paquete-actual'));
+		commitDeQa('src/otro.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run aceptacion --silent --']);
+	});
+});

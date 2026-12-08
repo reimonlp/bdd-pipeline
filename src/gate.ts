@@ -82,23 +82,40 @@ function pendientes(): Set<string> {
 
 const stemDeFeature = (archivo: string) => archivo.replace(/\.feature$/, '');
 
-/** The generated tests of the implemented features (without the pending ones). */
-function generadosImplementados(): string[] {
+/** The generated tests of these feature files (names inside featuresDir), without the pending ones. */
+function generadosDe(features: string[]): string[] {
 	const fuera = pendientes();
-	const { featuresDir, generatedDir, generatedSuffix } = config.acceptance;
-	return readdirSync(featuresDir)
-		.filter((f) => f.endsWith('.feature') && !fuera.has(stemDeFeature(f)))
-		.map((f) => join(generatedDir, `${stemDeFeature(f)}${generatedSuffix}`));
+	const { generatedDir, generatedSuffix } = config.acceptance;
+	return features.filter((f) => !fuera.has(stemDeFeature(f))).map((f) => join(generatedDir, `${stemDeFeature(f)}${generatedSuffix}`));
 }
 
-/** The values a step template can use: tools.*, the config vars and the implemented tests (computed only when used). */
+/** The generated tests of the implemented features (without the pending ones). */
+function generadosImplementados(): string[] {
+	return generadosDe(readdirSync(config.acceptance.featuresDir).filter((f) => f.endsWith('.feature')));
+}
+
+/**
+ * The generated tests of the current package's features plus any feature changed since the feature base (without the
+ * pending ones): what a role's gate has to run; the features of earlier packages wait for the full run.
+ */
+function generadosDelPaquete(): string[] {
+	const featuresDir = `${config.acceptance.featuresDir}/`;
+	const paquete = paqueteActual();
+	const delPaquete = paquete ? artefactos(paquete).map(({ feature }) => feature) : [];
+	const cambiadas = cambiados().filter((f) => f.startsWith(featuresDir) && f.endsWith('.feature') && existsSync(f));
+	return generadosDe([...new Set([...delPaquete, ...cambiadas])].map((f) => f.slice(featuresDir.length)));
+}
+
+/** The values a step template can use: tools.*, the config vars, the implemented tests and the package tests (computed only when used). */
 function valores(extra: Record<string, string> = {}) {
 	let implementados: string | undefined;
+	let delPaquete: string | undefined;
 	return {
 		...extra,
 		tools: config.tools,
 		vars: config.gate.vars,
-		implementedTests: () => (implementados ??= generadosImplementados().join(' '))
+		implementedTests: () => (implementados ??= generadosImplementados().join(' ')),
+		packageTests: () => (delPaquete ??= generadosDelPaquete().join(' '))
 	};
 }
 
