@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { comandoDelHook } from '../src/install.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
@@ -149,7 +149,7 @@ describe('install: SubagentStop hook', () => {
 		const casa = resolve('..');
 		expect(install(casa).codigo).toBe(0);
 		const comando = settings().hooks.SubagentStop[0].hooks[0].command;
-		expect(comando).toBe('"$HOME/bdd-pipeline/bdd-pipeline" hook');
+		expect(comando).toBe(`"$HOME/${basename(resolve('.'))}/bdd-pipeline" hook`);
 		expect(comando).not.toContain(casa);
 	});
 
