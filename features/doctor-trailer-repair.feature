@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=f8249be09b46eb0ef10c21dbee15063e654ab9706b482af582515219a3c449b9
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-09T18:15:09.733857382Z","feature_name":"doctor-trailer-repair","feature_path":"features/doctor-trailer-repair.feature","background_hash":"2a4a285b543ec090a743aea0d0a8c8edefeca1f53002699cac6d7d43df74b342","implementation_hash":"sha256:c4dad16a992f8e00ea1fe1e40793266edf416c2754171e1a67eedfa4053ce8a9","scenarios":[]}
+# acceptance-mutation-manifest-end
+
 Feature: doctor-trailer-repair
   doctor rewrites, by itself, the broken gate.trailer the buggy init wrote
   (the doubled escape) and leaves any other value alone.

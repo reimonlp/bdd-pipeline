@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=65ce5468819cc2069cbd216adcc3d1e6816a7726cab89361d414ec4a1c79ffdf
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-09T18:15:08.166744976Z","feature_name":"init-trailer","feature_path":"features/init-trailer.feature","background_hash":"af849a1b416cc1e7e32d755511d3928a2ee233c9aa730f12061c9d3371e9758c","implementation_hash":"sha256:944b88f9374e046ea7e7dc755746a5ba3ea3bb365ac57f4c42c4aa70f21958c5","scenarios":[{"index":1,"name":"init-trailer 2","scenario_hash":"c5fad70aeaa178cf79df66727599a8a04cb65675797d159628df648c64dc1f25","mutation_count":3,"result":{"Total":3,"Killed":3,"Survived":0,"Errors":0},"tested_at":"2026-12-09T18:15:08.166744976Z"},{"index":4,"name":"init-trailer 5","scenario_hash":"4e5093235e2bad91a0178a84cfafdfff49d5de8ce5e1ec4e2c846913b954c6a3","mutation_count":3,"result":{"Total":3,"Killed":3,"Survived":0,"Errors":0},"tested_at":"2026-12-09T18:15:08.166744976Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: init-trailer
   init writes a gate.trailer whose regex accepts the Firma line next prints
   for a role, so the gate of a freshly initialized project takes the role's commit.
