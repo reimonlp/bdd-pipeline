@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { cargarConfig, type Config, expandir, rutaDelProyecto } from './config.ts';
+import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
 import { REABIERTO } from './reopen.ts';
@@ -193,8 +193,8 @@ function siguienteDelPrincipal(anotado: string, enImplementacion: string | undef
 
 export function main(args: string[]): number {
 	config = cargarConfig();
-	PRINCIPAL = rutaDelProyecto(config, config.paths.mainCheckout);
-	WORKTREE = rutaDelProyecto(config, config.paths.worktree);
+	PRINCIPAL = rutaDeCheckout(config, config.paths.mainCheckout);
+	WORKTREE = rutaDeCheckout(config, config.paths.worktree);
 	escalado = args.includes('--opus');
 	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
 	const anotado = join(config.paths.tmp, 'paquete-actual');

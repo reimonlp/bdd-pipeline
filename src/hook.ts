@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, duenoVivo } from './bloqueo.ts';
-import { cargarConfig, encontrarConfig, expandir, rutaDelProyecto } from './config.ts';
+import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
@@ -55,7 +55,7 @@ function estadoReportado(worktree: string, ruta: string): string | undefined {
 export function main(): number {
 	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
 	const config = cargarConfig(archivo);
-	const proyecto = process.env.CLAUDE_PROJECT_DIR || rutaDelProyecto(config, config.paths.mainCheckout);
+	const proyecto = process.env.CLAUDE_PROJECT_DIR || rutaDeCheckout(config, config.paths.mainCheckout);
 	// $(cat): the trailing newlines go away.
 	const entrada = readFileSync(0, 'utf8').replace(/\n+$/, '');
 	const datos = leerEntrada(entrada);
@@ -63,7 +63,7 @@ export function main(): number {
 	const agente = campo(datos, 'agent_id', 'session_id') ?? 'sin-id';
 	let worktree: string;
 	if (config.roles.specification.includes(rol)) worktree = proyecto;
-	else if (config.roles.implementation.includes(rol)) worktree = rutaDelProyecto(config, config.paths.worktree);
+	else if (config.roles.implementation.includes(rol)) worktree = rutaDeCheckout(config, config.paths.worktree);
 	else return 0;
 
 	const tmp = join(worktree, config.paths.tmp);

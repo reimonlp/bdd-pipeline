@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto } from './config.ts';
 import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
@@ -58,7 +58,7 @@ export function main(): number {
 		}
 
 		// Worktree
-		const rutaWorktree = rutaDelProyecto(config, config.paths.worktree);
+		const rutaWorktree = rutaDeCheckout(config, config.paths.worktree);
 		const wtList = correrGit(cwd, 'worktree', 'list', '--porcelain');
 		const lineasWt = wtList.salida.split('\n');
 		const worktrees: { ruta: string; rama?: string }[] = [];

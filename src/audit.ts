@@ -2,7 +2,7 @@
 // Validates harness health, feature coherence, spec contracts, traceability, and gates.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { tieneLineaDeSuperficie } from './marcadores.ts';
 
 interface CheckpointResult {
@@ -26,8 +26,8 @@ export function main(args: string[]): number {
 		return 1;
 	}
 
-	const principal = rutaDelProyecto(config, config.paths.mainCheckout);
-	const worktree = rutaDelProyecto(config, config.paths.worktree);
+	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const tmpPrincipal = join(principal, config.paths.tmp);
 	const tmpWorktree = join(worktree, config.paths.tmp);
 

@@ -2,7 +2,7 @@
 // roles, gate steps, tools, models) lives in `bdd-pipeline.config.json` at the
 // project root. See README.md for the schema.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ReglaDeSalto } from './salto.ts';
@@ -181,20 +181,38 @@ function validarWhen(gate: Record<string, unknown>): void {
 
 /** `~/x` is under the current HOME; a relative path is relative to the config file. */
 export function rutaDelProyecto(config: Config, ruta: string): string {
+	return rutaDesde(dirname(config.archivo), ruta);
+}
+
+function rutaDesde(base: string, ruta: string): string {
 	if (ruta === '~' || ruta.startsWith('~/')) return join(casa(), ruta.slice(1));
-	return isAbsolute(ruta) ? ruta : join(enElCheckoutPrincipal(dirname(config.archivo)), ruta);
+	return isAbsolute(ruta) ? ruta : join(base, ruta);
 }
 
 /**
- * A directory of a linked git worktree, moved to the same place in the main checkout: the worktree carries its
- * own copy of the config, and `"."` there must still name the main checkout. Elsewhere, the directory itself.
+ * `paths.mainCheckout` or `paths.worktree`. Like `rutaDelProyecto`, except from the pipeline worktree: that worktree
+ * carries its own copy of the config, and a relative path there still names the same place as from the main
+ * checkout (so `"."` is the main checkout from both).
  */
-function enElCheckoutPrincipal(directorio: string): string {
-	const r = spawnSync('git', ['-C', directorio, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8' });
+export function rutaDeCheckout(config: Config, ruta: string): string {
+	return rutaDesde(baseDeLosCheckouts(config), ruta);
+}
+
+/**
+ * The config's directory, moved to the same place in the main checkout when the config is the copy inside the
+ * configured worktree. Any other linked worktree, a bare or separate git dir, or no git: the directory itself.
+ */
+function baseDeLosCheckouts(config: Config): string {
+	const propia = dirname(config.archivo);
+	const r = spawnSync('git', ['-C', propia, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8' });
 	const [raiz, comun] = r.status === 0 ? r.stdout.trim().split('\n') : [];
-	if (!raiz || !comun || basename(comun) !== '.git') return directorio;
-	const principal = dirname(comun);
-	return principal === raiz ? directorio : join(principal, relative(raiz, directorio));
+	if (!raiz || !comun || basename(comun) !== '.git' || dirname(comun) === raiz) return propia;
+	const enElPrincipal = join(dirname(comun), relative(raiz, propia));
+	return real(rutaDesde(enElPrincipal, config.paths.worktree)) === real(raiz) ? enElPrincipal : propia;
+}
+
+function real(ruta: string): string {
+	return existsSync(ruta) ? realpathSync(ruta) : ruta;
 }
 
 /** Only `~/` expansion, for tool paths passed as argv (no shell to expand them). */

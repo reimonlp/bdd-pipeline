@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDelProyecto } from './config.ts';
+import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
 
 function git(dir: string, ...args: string[]): { ok: boolean; salida: string } {
 	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -48,8 +48,8 @@ export function main(args: string[]): number {
 		return 1;
 	}
 
-	const principal = rutaDelProyecto(config, config.paths.mainCheckout);
-	const worktree = rutaDelProyecto(config, config.paths.worktree);
+	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const tmpPrincipal = join(principal, config.paths.tmp);
 	const tmpWorktree = join(worktree, config.paths.tmp);
 

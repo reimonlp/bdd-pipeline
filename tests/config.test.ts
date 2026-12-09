@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cargarConfig, encontrarConfig, expandir, rutaDelProyecto } from '../src/config.ts';
-import { configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo.ts';
+import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout, rutaDelProyecto } from '../src/config.ts';
+import { configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, git, repoNuevo } from './apoyo.ts';
 
 let raiz: string;
 const entorno = { ...process.env };
@@ -48,6 +48,40 @@ describe('paths', () => {
 		const config = cargarConfig(escribirConfig(join(raiz, 'bdd-pipeline.config.json'), configEjemplo({ paths: { worktree: 'otro/wt' } })));
 		expect(rutaDelProyecto(config, config.paths.mainCheckout)).toBe(join(raiz, 'casa/Work/tareas-hogar'));
 		expect(rutaDelProyecto(config, config.paths.worktree)).toBe(join(raiz, 'otro/wt'));
+	});
+
+	describe('from a linked git worktree', () => {
+		/** A main checkout at raiz/app with the config committed, and linked worktrees of it. */
+		function proyecto(worktree: string): string {
+			const app = join(raiz, 'app');
+			repoNuevo(app);
+			escribirConfig(join(app, 'bdd-pipeline.config.json'), configEjemplo({ paths: { ...(configEjemplo().paths as object), mainCheckout: '.', worktree } }));
+			git(app, 'add', '-A');
+			git(app, 'commit', '-q', '-m', 'config');
+			return realpathSync(app);
+		}
+
+		it('the pipeline worktree names the main checkout and itself as from the main checkout', () => {
+			const app = proyecto('../app-wt');
+			git(app, 'worktree', 'add', '-q', '-b', 'wt/pipeline', join(raiz, 'app-wt'));
+			const config = cargarConfig(join(raiz, 'app-wt/bdd-pipeline.config.json'));
+			expect(rutaDeCheckout(config, config.paths.mainCheckout)).toBe(app);
+			expect(rutaDeCheckout(config, config.paths.worktree)).toBe(join(app, '../app-wt'));
+		});
+
+		it('every other relative path, such as a tool, stays relative to the worktree copy of the config', () => {
+			proyecto('../app-wt');
+			git(join(raiz, 'app'), 'worktree', 'add', '-q', '-b', 'wt/pipeline', join(raiz, 'app-wt'));
+			const config = cargarConfig(join(raiz, 'app-wt/bdd-pipeline.config.json'));
+			expect(rutaDelProyecto(config, 'tools/mutator')).toBe(join(raiz, 'app-wt/tools/mutator'));
+		});
+
+		it('a linked worktree that is not the pipeline worktree keeps its own "."', () => {
+			proyecto('../app-wt');
+			git(join(raiz, 'app'), 'worktree', 'add', '-q', '-b', 'otra', join(raiz, 'otro'));
+			const config = cargarConfig(join(raiz, 'otro/bdd-pipeline.config.json'));
+			expect(rutaDeCheckout(config, config.paths.mainCheckout)).toBe(join(raiz, 'otro'));
+		});
 	});
 
 	it('a missing section is an error that names it', () => {

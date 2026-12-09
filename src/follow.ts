@@ -16,7 +16,7 @@
 // role past its estimate says «sin actividad» at most every 15 minutes.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, rutaDelProyecto } from './config.ts';
+import { cargarConfig, rutaDeCheckout } from './config.ts';
 
 const CADA_LECTURA_MS = 15_000;
 const CADA_RESUMEN_MS = 5 * 60_000;
@@ -48,7 +48,7 @@ export function main(args: string[]): number | void {
 		console.error(`uso: ${config.commands.follow} <rol> [minutos estimados] [--continuar]`);
 		return 1;
 	}
-	const directorio = rutaDelProyecto(config, config.roles.specification.includes(rol) ? config.paths.mainCheckout : config.paths.worktree);
+	const directorio = rutaDeCheckout(config, config.roles.specification.includes(rol) ? config.paths.mainCheckout : config.paths.worktree);
 	const carpeta = join(directorio, config.paths.tmp);
 	const log = join(carpeta, 'progreso.log');
 	const anotado = join(carpeta, `seguimiento-${rol}.json`);

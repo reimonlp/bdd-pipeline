@@ -168,6 +168,8 @@ describe.each(['es', 'en'] as const)('bdd-pipeline con un paquete en %s', (idiom
 			const r = gate(paquete(idioma));
 			expect(r.codigo).toBe(1);
 			expect(r.salida).toContain('features/una.feature: la columna «first file» de Examples no se reemplaza en los pasos: el runtime solo reemplaza <[A-Za-z0-9_]+> (usá «first_file»)');
+			writeFileSync(join(repo, 'features/una.feature'), outline('first file').replace('Examples:\n', 'Examples:\n      Two screenshots, one after the other.\n'));
+			expect(gate(paquete(idioma)).salida).toContain('la columna «first file» de Examples');
 			writeFileSync(join(repo, 'features/una.feature'), outline('first_file'));
 			expect(gate(paquete(idioma)).codigo).toBe(0);
 		});

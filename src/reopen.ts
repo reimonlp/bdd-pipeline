@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, rutaDelProyecto } from './config.ts';
+import { cargarConfig, rutaDeCheckout } from './config.ts';
 
 /** Where reopen leaves the package, the role and the commit it reopened from. */
 export const REABIERTO = 'reabierto';
@@ -17,7 +17,7 @@ export function main(args: string[]): number {
 		console.error(`uso: bdd-pipeline reopen <${implementation.join('|')}>`);
 		return 1;
 	}
-	const worktree = rutaDelProyecto(config, config.paths.worktree);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const anotado = join(worktree, config.paths.tmp, 'paquete-actual');
 	const paquete = existsSync(anotado) ? readFileSync(anotado, 'utf8').trim() : '';
 	if (!paquete) {

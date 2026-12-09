@@ -292,7 +292,8 @@ function columnaSinPlaceholder(feature: string): string | undefined {
 	const nombre = new RegExp(`^${NOMBRE_DE_PLACEHOLDER}$`);
 	for (const [i, linea] of lineas.entries()) {
 		if (!/^(Examples|Scenarios|Ejemplos|Escenarios):/.test(linea)) continue;
-		const cabecera = lineas.slice(i + 1).find((l) => l !== '' && !l.startsWith('#'));
+		// The table's first row, after any description lines, unless another block starts first.
+		const cabecera = lineas.slice(i + 1).find((l) => l.startsWith('|') || /^(@|[\p{L} ]+:)/u.test(l));
 		if (!cabecera?.startsWith('|')) continue;
 		const mala = cabecera.split('|').slice(1, -1).map((c) => c.trim()).find((c) => !nombre.test(c));
 		if (mala !== undefined) {
