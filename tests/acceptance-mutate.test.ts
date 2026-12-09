@@ -169,6 +169,18 @@ describe('acceptance-mutate', () => {
 		expect(bb.join(' ')).toContain('--status-interval 30s --timeout 30m --workers 2');
 	});
 
+	it('acceptance.mutationWorkers de la config reemplaza los 4 workers por defecto, y --workers le gana', () => {
+		const acceptance = { ...(configEjemplo().acceptance as object), mutationWorkers: 2 };
+		config = escribirConfig(config, configEjemplo({ acceptance }));
+		expect(correr(['features/una.feature']).codigo).toBe(0);
+		expect(registro('bb').join(' ')).toContain('--workers 2 --status-interval 30s');
+		const antes = registro('bb').length;
+		expect(correr(['features/una.feature', '--workers', '3']).codigo).toBe(0);
+		const segunda = registro('bb').slice(antes).join(' ');
+		expect(segunda).toContain('--workers 3');
+		expect(segunda).not.toContain('--workers 2');
+	});
+
 	it.skipIf(!existsSync(APS))('el filtro carga su extensión de fechas desde bdd-pipeline, no desde el directorio actual', () => {
 		const r = spawnSync('bb', ['--config', APS, '-f', FILTRO], { cwd: raiz, encoding: 'utf8', env: { ...process.env, PATH: process.env.PATH!.split(':').filter((p) => !p.startsWith(raiz)).join(':') } });
 		expect(r.stderr).toContain('--runner-worker is required');

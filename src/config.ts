@@ -91,6 +91,8 @@ export interface Config {
 		 * steps module once (synchronous handlers only, as the runtime runs them).
 		 */
 		mutationRunner?: 'process' | 'in-process';
+		/** Optional. The mutator's parallel workers when `acceptance-mutate` gets no `--workers` (default 4); fewer use less memory. */
+		mutationWorkers?: number;
 	};
 	gate: {
 		manifests: string[];
@@ -151,6 +153,10 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	const runner = (datos.acceptance as Record<string, unknown>).mutationRunner;
 	if (runner !== undefined && runner !== 'process' && runner !== 'in-process') {
 		throw new Error(`bdd-pipeline: acceptance.mutationRunner ${JSON.stringify(runner)} no es process ni in-process`);
+	}
+	const workers = (datos.acceptance as Record<string, unknown>).mutationWorkers;
+	if (workers !== undefined && !(Number.isInteger(workers) && (workers as number) > 0)) {
+		throw new Error(`bdd-pipeline: acceptance.mutationWorkers ${JSON.stringify(workers)} no es un entero mayor que 0`);
 	}
 	const espera = (datos.hook as Record<string, unknown>).waitMinutes;
 	if (espera !== undefined && (typeof espera !== 'number' || !(espera > 0))) {

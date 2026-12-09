@@ -56,6 +56,13 @@ describe('paths', () => {
 		expect(() => cargarConfig(escribirConfig(join(raiz, 'c.json'), sinRamas))).toThrow(/branches/);
 	});
 
+	it('acceptance.mutationWorkers that is not a positive integer is an error', () => {
+		for (const workers of [0, 1.5, '2']) {
+			const config = configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationWorkers: workers } });
+			expect(() => cargarConfig(escribirConfig(join(raiz, 'c.json'), config))).toThrow(`bdd-pipeline: acceptance.mutationWorkers ${JSON.stringify(workers)} no es un entero mayor que 0`);
+		}
+	});
+
 	it('an unknown acceptance.mutationRunner is an error that names the valid ones', () => {
 		const config = configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'inprocess' } });
 		expect(() => cargarConfig(escribirConfig(join(raiz, 'c.json'), config))).toThrow('bdd-pipeline: acceptance.mutationRunner "inprocess" no es process ni in-process');

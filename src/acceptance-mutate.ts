@@ -64,7 +64,7 @@ export function main(args: string[]): number {
 			'--work-dir', join(acceptance.mutationWorkDir, stem),
 			'--generated-dir', acceptance.generatedDir,
 			'--runner-worker', `node ${WORKER}`,
-			...withDefault('--workers', '4'),
+			...withDefault('--workers', String(acceptance.mutationWorkers ?? 4)),
 			...withDefault('--status-interval', '30s'),
 			...withDefault('--timeout', '30m'),
 			...rest
