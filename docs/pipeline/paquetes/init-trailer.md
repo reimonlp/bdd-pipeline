@@ -42,6 +42,21 @@
 
 ### Traceability (@s ↔ test)
 
+- S1: `features/init-trailer.feature` init-trailer 1, 2, 3, 6, 7; `tests/init.test.ts`
+- S2: `features/init-trailer.feature` init-trailer 1; `tests/init.test.ts`
+- S3: `features/init-trailer.feature` init-trailer 5; `tests/init.test.ts`
+- S4: `features/init-trailer.feature` init-trailer 8, 9; `tests/init.test.ts`
+- S5: `features/init-trailer.feature` init-trailer 2, 3, 4; `tests/init.test.ts`, `tests/hardening/init.test.ts`
+- S6: `features/doctor-trailer-repair.feature` doctor-trailer-repair 1; `tests/doctor.test.ts`
+- S7: `features/doctor-trailer-repair.feature` doctor-trailer-repair 9, 10, 11, 12; `tests/doctor.test.ts`
+- S8: `features/doctor-trailer-repair.feature` doctor-trailer-repair 1, 2; `tests/doctor.test.ts`
+- S9: `features/doctor-trailer-repair.feature` doctor-trailer-repair 3, 4, 5, 6; `tests/doctor.test.ts`
+- S10: `features/doctor-trailer-repair.feature` doctor-trailer-repair 13, 14; `tests/doctor.test.ts`, `tests/hardening/doctor.test.ts`
+- S11: `features/doctor-trailer-repair.feature` doctor-trailer-repair 8; `tests/doctor.test.ts`
+- S12: `features/doctor-trailer-repair.feature` doctor-trailer-repair 1, 9, 10, 11, 12; `tests/doctor.test.ts`
+- S13: `features/doctor-trailer-repair.feature` doctor-trailer-repair 7; `tests/doctor.test.ts`
+- S14: no scenario; `README.md` doctor section, written by core in the same commit (see Artifacts)
+
 ## core
 **Allowed edits**: `src/init.ts`, `src/doctor.ts`, `tests/init.test.ts`, `tests/doctor.test.ts`, `README.md`
 
