@@ -14,7 +14,7 @@ interface ItemDiagnostico {
 
 function correrGit(cwd: string, ...args: string[]): { ok: boolean; salida: string } {
 	const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
-	return { ok: r.status === 0, salida: (r.stdout || r.stderr || '').trim() };
+	return { ok: r.status === 0, salida: (r.stdout ?? '').trim() };
 }
 
 function hayComando(cmd: string): boolean {
