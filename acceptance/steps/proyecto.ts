@@ -1,10 +1,9 @@
 // Given steps: the scenario's project directory, its files, its git history and its pipeline worktree.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configInicial } from '../../src/init.ts';
-import { runCli, type StepDefinition, type World } from './world.ts';
+import { runCli, scenarioDir, type StepDefinition, type World } from './world.ts';
 
 const IDENTIDAD = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
@@ -61,7 +60,7 @@ export const pasosDeProyecto: StepDefinition[] = [
 	{
 		pattern: /^a pipeline project that doctor finds healthy$/,
 		run(world) {
-			const worktree = realpathSync(mkdtempSync(join(tmpdir(), 'bdd-pipeline-acceptance-wt-')));
+			const worktree = scenarioDir('bdd-pipeline-acceptance-wt-');
 			world.worktree = worktree;
 			git(world.dir, 'init', '-q', '-b', 'main');
 			escribir(join(world.dir, '.gitignore'), 'tmp/\n');

@@ -1,6 +1,6 @@
 // Scenario state for the acceptance suite: a throwaway project directory and the last CLI run.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,8 +44,21 @@ export interface StepDefinition {
 	run: (world: World, ...values: string[]) => void;
 }
 
+const temporales: string[] = [];
+
+/** A fresh directory for a scenario, removed by removeScenarioDirs when the test file ends (see acceptance/limpieza.ts). */
+export function scenarioDir(prefijo = 'bdd-pipeline-acceptance-'): string {
+	const directorio = realpathSync(mkdtempSync(join(tmpdir(), prefijo)));
+	temporales.push(directorio);
+	return directorio;
+}
+
+export function removeScenarioDirs(): void {
+	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
+}
+
 export function createWorld(): World {
-	return { dir: realpathSync(mkdtempSync(join(tmpdir(), 'bdd-pipeline-acceptance-'))) };
+	return { dir: scenarioDir() };
 }
 
 /** Runs the CLI under test in the scenario's project, isolated from the pipeline that runs the suite. */

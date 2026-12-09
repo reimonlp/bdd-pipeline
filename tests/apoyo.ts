@@ -1,5 +1,5 @@
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -7,8 +7,18 @@ export const FIRMA = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>'
 export const CLI = resolve('src/cli.ts');
 export const EJEMPLO = resolve('examples/tareas-hogar.config.json');
 
+const temporales: string[] = [];
+
+/** A fresh directory under the system temp dir, removed when the test file ends (see tests/limpieza.ts). */
 export function directorioTemporal(): string {
-	return mkdtempSync(join(tmpdir(), 'bdd-pipeline-tests-'));
+	const directorio = mkdtempSync(join(tmpdir(), 'bdd-pipeline-tests-'));
+	temporales.push(directorio);
+	return directorio;
+}
+
+/** Removes every directory directorioTemporal created: a full run made hundreds, and a full /tmp fails every test. */
+export function borrarTemporales(): void {
+	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
 }
 
 /** The tareas-hogar example config with `cambios` applied on top (shallow per top-level section). */
