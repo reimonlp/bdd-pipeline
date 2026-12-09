@@ -12,6 +12,7 @@ import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDelProyecto } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
+import { REABIERTO } from './reopen.ts';
 
 const PAUSA_S = 4 * 3600;
 const MUESTRAS = 20;
@@ -82,6 +83,18 @@ function commitsPorRol(base: string): Map<string, string[]> {
 		if (rol) porRol.set(rol, [...(porRol.get(rol) ?? []), mensaje.replace(/^(By [\w-]+\.|Co-Authored-By:.*)$/gm, '').replace(/\n{3,}/g, '\n\n').trim()]);
 	}
 	return porRol;
+}
+
+/**
+ * After `bdd-pipeline reopen <rol>` for this package: whether a role still counts as done. The roles before
+ * <rol> keep their commits; <rol> and the ones after it need a commit after the reopen. Undefined without a reopen.
+ */
+function reabiertos(paquete: string, implementacion: string[]): ((rol: string) => boolean) | undefined {
+	const [anotado, rol, sha] = (leer(join(WORKTREE, config.paths.tmp, REABIERTO)) ?? '').split('\n');
+	if (anotado !== paquete || !rol || !sha || !implementacion.includes(rol)) return undefined;
+	const despues = commitsPorRol(sha);
+	const desde = implementacion.indexOf(rol);
+	return (r) => implementacion.indexOf(r) < desde || despues.has(r);
 }
 
 /** With an absolute path: in a subagent cd does not persist between calls and a relative path would write in the main checkout. */
@@ -201,7 +214,8 @@ export function main(args: string[]): number {
 	}
 	const base = baseDeLaFeature(paquete);
 	const hechos = commitsPorRol(base);
-	const siguiente = IMPLEMENTACION.find((r) => !hechos.has(r));
+	const rehechos = reabiertos(paquete, IMPLEMENTACION);
+	const siguiente = IMPLEMENTACION.find((r) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r)));
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
 		console.log(`SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.`);

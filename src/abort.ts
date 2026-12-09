@@ -23,6 +23,7 @@ function limpiarTemporales(dir: string, hard: boolean): string[] {
 		nombre.startsWith('bloqueos-') ||
 		nombre.startsWith('seguimiento-') ||
 		nombre === 'base-de-feature' ||
+		nombre === 'reabierto' ||
 		nombre === 'ultimo-subagent-stop.json' ||
 		(hard && nombre === 'paquete-actual');
 

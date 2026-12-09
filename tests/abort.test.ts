@@ -57,6 +57,7 @@ describe('bdd-pipeline abort / reset', () => {
 		gitConFecha(worktree, 1_700_000_100, 'commit', '-q', '--allow-empty', '-m', `core listo\n\nBy core.\n\n${FIRMA}`);
 		writeFileSync(join(worktree, 'tmp/gate-verde-core'), 'huella\n');
 		writeFileSync(join(worktree, 'tmp/gate-bloqueos-agente1'), '2\n');
+		writeFileSync(join(worktree, 'tmp/reabierto'), 'docs/pipeline/paquetes/una.md\nqa\nabc\n');
 		writeFileSync(join(worktree, 'archivo-sucio.txt'), 'sucio\n');
 
 		expect(spawnSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()).not.toBe(baseSha);
@@ -72,6 +73,7 @@ describe('bdd-pipeline abort / reset', () => {
 		// Los sellos temporales fueron eliminados
 		expect(existsSync(join(worktree, 'tmp/gate-verde-core'))).toBe(false);
 		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-agente1'))).toBe(false);
+		expect(existsSync(join(worktree, 'tmp/reabierto'))).toBe(false);
 		// Sin flag --hard, paquete-actual se preserva para reintentar
 		expect(existsSync(join(principal, 'tmp/paquete-actual'))).toBe(true);
 	});

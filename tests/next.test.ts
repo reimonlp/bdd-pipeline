@@ -315,3 +315,45 @@ describe('next --especificacion: the next feature is specified while the current
 		);
 	});
 });
+
+describe('reopen: rework after a later role', () => {
+	function reabrir(...args: string[]) {
+		const r = spawnSync(process.execPath, [CLI, 'reopen', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+	}
+
+	/** The base recorded first, then the whole chain committed: next says sync. */
+	function cadenaTerminada(): void {
+		correrPipeline(ESPECIFICADO);
+		historia(CADENA);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
+	}
+
+	it('without reopen, a finished chain stays finished', () => {
+		cadenaTerminada();
+		historia([['qa', 5]]);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
+	});
+
+	it('reopen <rol> makes next launch that role and then the ones after it, keeping the earlier handoff', () => {
+		cadenaTerminada();
+		const r = reabrir('acceptance');
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toMatch(/^REABIERTO: acceptance desde [0-9a-f]{7}/m);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('SIGUIENTE: acceptance');
+		expect(salida).toContain('--- core ---\nalgo');
+		historia([['acceptance', 5]]);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: ui');
+		historia([['ui', 5], ['cleaner', 5], ['architect', 5], ['hardener', 5], ['qa', 5]]);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
+	});
+
+	it('a role outside the implementation chain is a usage error that lists the roles', () => {
+		cadenaTerminada();
+		const r = reabrir('gherkin-writer');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('uso: bdd-pipeline reopen <core|acceptance|ui|cleaner|architect|hardener|qa>');
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
+	});
+});
