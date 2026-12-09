@@ -161,6 +161,17 @@ describe.each(['es', 'en'] as const)('bdd-pipeline con un paquete en %s', (idiom
 			expect(r.codigo).toBe(0);
 		});
 
+		it('rechaza una columna de Examples que el runtime no reemplaza como <placeholder>, y acepta las que sí', () => {
+			const outline = (columna: string) =>
+				`Feature: una\n\n  Scenario Outline: dos archivos\n    Given the file <${columna}>\n\n    Examples:\n      | ${columna} | second_file |\n      | a.webp | b.webp |\n`;
+			writeFileSync(join(repo, 'features/una.feature'), outline('first file'));
+			const r = gate(paquete(idioma));
+			expect(r.codigo).toBe(1);
+			expect(r.salida).toContain('features/una.feature: la columna «first file» de Examples no se reemplaza en los pasos: el runtime solo reemplaza <[A-Za-z0-9_]+> (usá «first_file»)');
+			writeFileSync(join(repo, 'features/una.feature'), outline('first_file'));
+			expect(gate(paquete(idioma)).codigo).toBe(0);
+		});
+
 		it('pide el feature en Artefactos/Artifacts y las superficies de cada rol', () => {
 			expect(gate(paquete(idioma, { gherkin: false })).salida).toContain('no lista features con sus S#');
 			expect(gate(paquete(idioma, { superficies: false })).salida).toContain('faltan las secciones con **Puede editar** de: core, acceptance, ui');

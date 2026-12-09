@@ -84,7 +84,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `gate.failureLines` | Output lines shown for a failing step. |
 | `gate.vars` | Named templates for steps; `{{implementedTests}}` is the generated tests of the non-pending features; `{{packageTests}}` is only those of the current package's features plus any feature changed since the feature base (so the role gates skip the features of earlier packages and one gate, such as qa's, runs them all). |
 | `gate.steps` | Step definitions, by name (see below). |
-| `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete`, `traceability`. |
+| `gate.roles.<rol>` | `steps` (names, in order) and optional `checks`: `log`, `specsQuoted`, `gherkinComplete` (each S# has a feature that exists, is pending and whose Examples columns are names the runtime replaces as `<name>`: letters, digits and `_`), `traceability`. |
 | `models` | `default` model id, `escalated` (for `--opus`), `claudeNames` and `geminiNames` display names for the `Firma:` line (printed only when `gate.trailer` is not empty). |
 | `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`, and optionally `skip` (the `SALTEAR:` line). |
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |

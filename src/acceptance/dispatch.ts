@@ -7,7 +7,10 @@ export interface StepDefinition<World> {
 	run: (world: World, ...values: string[]) => void;
 }
 
-const PLACEHOLDER = /^<([A-Za-z0-9_]+)>$/;
+/** The Examples column names the runtime replaces in a step as `<name>`. */
+export const NOMBRE_DE_PLACEHOLDER = '[A-Za-z0-9_]+';
+
+const PLACEHOLDER = new RegExp(`^<(${NOMBRE_DE_PLACEHOLDER})>$`);
 
 export function ejecutarPaso<World>(steps: readonly StepDefinition<World>[], world: World, step: Step, example: Example): void {
 	const { definition, captures } = matchStep(steps, step.text);

@@ -20,6 +20,7 @@ import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
+import { NOMBRE_DE_PLACEHOLDER } from './acceptance/dispatch.ts';
 
 interface Paso {
 	nombre: string;
@@ -285,7 +286,24 @@ const specsTextuales: Verificacion = (paquete) => {
 
 const conLog: Verificacion = (paquete) => (/^- L1 /m.test(seccionDe(secciones(paquete), MARCADORES.log) ?? '') ? undefined : '## Log no tiene L1 con el pedido del usuario');
 
-/** Each S# is covered by some feature, each feature exists and is pending, and each implementation role with a surface has it. */
+/** The first Examples column of the feature that the runtime cannot replace as `<column>` in a step. */
+function columnaSinPlaceholder(feature: string): string | undefined {
+	const lineas = readFileSync(feature, 'utf8').split('\n').map((l) => l.trim());
+	const nombre = new RegExp(`^${NOMBRE_DE_PLACEHOLDER}$`);
+	for (const [i, linea] of lineas.entries()) {
+		if (!/^(Examples|Scenarios|Ejemplos|Escenarios):/.test(linea)) continue;
+		const cabecera = lineas.slice(i + 1).find((l) => l !== '' && !l.startsWith('#'));
+		if (!cabecera?.startsWith('|')) continue;
+		const mala = cabecera.split('|').slice(1, -1).map((c) => c.trim()).find((c) => !nombre.test(c));
+		if (mala !== undefined) {
+			const sugerida = mala.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+			return `${feature}: la columna «${mala}» de Examples no se reemplaza en los pasos: el runtime solo reemplaza <${NOMBRE_DE_PLACEHOLDER}> (usá «${sugerida}»)`;
+		}
+	}
+	return undefined;
+}
+
+/** Each S# is covered by some feature, each feature exists, has replaceable Examples columns and is pending, and each implementation role with a surface has it. */
 const gherkinCompleto: Verificacion = (paquete) => {
 	const specs = [...(seccionDe(secciones(paquete), MARCADORES.specs) ?? '').matchAll(/\*\*(S\d+)\*\*/g)].map((m) => m[1]);
 	const lista = artefactos(paquete);
@@ -295,6 +313,8 @@ const gherkinCompleto: Verificacion = (paquete) => {
 	if (sinCubrir.length > 0) return `estos S# no los cubre ningún feature en ## Artefactos: ${sinCubrir.join(', ')}`;
 	const faltan = lista.filter((a) => !existsSync(a.feature)).map((a) => a.feature);
 	if (faltan.length > 0) return `estos features no existen: ${faltan.join(', ')}`;
+	const columna = lista.map((a) => columnaSinPlaceholder(a.feature)).find((e) => e !== undefined);
+	if (columna) return columna;
 	const fuera = pendientes();
 	const sinPendiente = lista.map((a) => stemDeFeature(a.feature.slice(`${config.acceptance.featuresDir}/`.length))).filter((f) => !fuera.has(f));
 	if (sinPendiente.length > 0) return `agregá a ${config.paths.pending}: ${sinPendiente.join(', ')}`;
