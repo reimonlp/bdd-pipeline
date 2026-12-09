@@ -3,8 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto } from './config.ts';
-import { TRAILER_INICIAL } from './init.ts';
+import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
 import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
@@ -29,7 +28,7 @@ export const TRAILER_ROTO = '^Co-Authored-By: (Claude .+ <noreply@anthropic\\\\.
 const VALOR_TRAILER = /("trailer"\s*:\s*)("(?:[^"\\]|\\.)*")/g;
 
 /** The config text with the broken gate.trailer value replaced by the one init writes; every other byte stays as it was. */
-export function corregirTrailer(texto: string): string {
+function corregirTrailer(texto: string): string {
 	return texto.replace(VALOR_TRAILER, (completo, clave: string, valor: string) =>
 		JSON.parse(valor) === TRAILER_ROTO ? `${clave}${JSON.stringify(TRAILER_INICIAL)}` : completo
 	);

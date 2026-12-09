@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TRAILER_ROTO } from '../src/doctor.ts';
-import { TRAILER_INICIAL } from '../src/init.ts';
+import { TRAILER_INICIAL } from '../src/config.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, repoNuevo } from './apoyo.ts';
 
 let proyecto: string;

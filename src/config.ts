@@ -9,6 +9,9 @@ import type { ReglaDeSalto } from './salto.ts';
 
 export const NOMBRE = 'bdd-pipeline.config.json';
 
+/** The gate.trailer init writes: accepts exactly the Claude and Gemini `Firma:` lines `next` prints (the dot before `com` escaped once). */
+export const TRAILER_INICIAL = '^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$';
+
 export interface PasoDeComando {
 	kind?: 'command';
 	command: string;

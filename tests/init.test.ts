@@ -2,8 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { cargarConfig } from '../src/config.ts';
-import { TRAILER_INICIAL } from '../src/init.ts';
+import { cargarConfig, TRAILER_INICIAL } from '../src/config.ts';
 import { CLI, directorioTemporal, git } from './apoyo.ts';
 
 let proyecto: string;
