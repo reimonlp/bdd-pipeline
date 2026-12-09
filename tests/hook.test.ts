@@ -271,3 +271,100 @@ describe('the hook gives the gate hook.gateMinutes: past them the role stops and
 	});
 });
 
+describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
+	const PAQUETE = 'docs/pipeline/paquetes/una.md';
+	const MINUTO = 60_000;
+	const transcript = () => join(home, 'agente.jsonl');
+	const registro = () =>
+		existsSync(join(worktree, 'tmp/tiempos.jsonl'))
+			? readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+			: [];
+	const anotado = (evento: Record<string, unknown>) => writeFileSync(join(worktree, 'tmp/tiempos.jsonl'), `${JSON.stringify(evento)}\n`, { flag: 'a' });
+
+	/** The subagent's transcript, one entry per moment given in minutes before now. */
+	function conversacion(ahora: number, ...minutosAtras: number[]): number[] {
+		const momentos = minutosAtras.map((m) => ahora - m * MINUTO);
+		writeFileSync(transcript(), momentos.map((m) => `${JSON.stringify({ type: 'user', timestamp: new Date(m).toISOString() })}\n`).join(''));
+		return momentos;
+	}
+
+	beforeEach(() => {
+		mkdirSync(join(worktree, 'tmp'), { recursive: true });
+		writeFileSync(join(worktree, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+	});
+
+	it('con el gate verde anota DONE: inicio del transcript, fin, commit, minutos de trabajo y el estimado de next', () => {
+		const ahora = Date.now();
+		anotado({ tipo: 'estimado', rol: 'core', paquete: PAQUETE, momento: ahora - 11 * MINUTO, minutos: 8, hasta: 12 });
+		const [inicio] = conversacion(ahora, 10, 5);
+		const r = hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript(), last_assistant_message: 'STATUS: DONE\nlisto' });
+		const despues = Date.now();
+		expect(r.codigo).toBe(0);
+		const parada = registro().at(-1)!;
+		expect(parada).toMatchObject({ tipo: 'parada', rol: 'core', paquete: PAQUETE, agente: 'a1', estado: 'DONE', inicio, commit: git(worktree, 'rev-parse', '--short', 'HEAD'), estimado: 8 });
+		expect(parada.fin as number).toBeGreaterThanOrEqual(ahora);
+		expect(parada.fin as number).toBeLessThanOrEqual(despues);
+		expect(parada.minutos as number).toBeCloseTo(10, 0);
+		expect(parada.esperas).toBe(0);
+	});
+
+	it('un STATUS: QUESTION abre una espera por vos que no cuenta como trabajo cuando el rol vuelve y termina', () => {
+		writeFileSync(join(worktree, 'tmp/reporte-core.txt'), 'STATUS: QUESTION\n');
+		const reciente = new Date(Date.now() + 60_000);
+		utimesSync(join(worktree, 'tmp/reporte-core.txt'), reciente, reciente);
+		const ahora = Date.now();
+		conversacion(ahora, 30, 25);
+		expect(hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() }).codigo).toBe(0);
+		const pregunta = registro().at(-1)!;
+		expect(pregunta).toMatchObject({ tipo: 'parada', rol: 'core', estado: 'QUESTION', inicio: ahora - 30 * MINUTO });
+		expect(pregunta).not.toHaveProperty('commit');
+		expect(pregunta).not.toHaveProperty('minutos');
+
+		// The same question, as if it had been recorded 20 minutes ago; the user answered and the role resumed 5 minutes ago.
+		rmSync(join(worktree, 'tmp/reporte-core.txt'));
+		writeFileSync(join(worktree, 'tmp/tiempos.jsonl'), `${JSON.stringify({ ...pregunta, fin: ahora - 20 * MINUTO })}\n`);
+		const [, , vuelta] = conversacion(ahora, 30, 25, 5);
+		hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() });
+		const fin = registro().at(-1)!;
+		expect(fin).toMatchObject({ estado: 'DONE', inicio: vuelta });
+		expect(fin.minutos as number).toBeCloseTo(15, 0);
+		expect(fin.esperas as number).toBeCloseTo(15, 0);
+	});
+
+	it('una pregunta en el último mensaje del rol también es una espera, aunque el gate pase', () => {
+		conversacion(Date.now(), 3);
+		const r = hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript(), last_assistant_message: 'Resumen\nSTATUS: QUESTION\n¿A o B?' });
+		expect(r.codigo).toBe(0);
+		expect(registro().at(-1)).toMatchObject({ estado: 'QUESTION' });
+	});
+
+	it('un gate en rojo no es una parada: el rol sigue trabajando y no se anota nada', () => {
+		writeFileSync(join(home, 'falla'), '');
+		conversacion(Date.now(), 3);
+		expect(hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() }).codigo).toBe(2);
+		expect(registro()).toEqual([]);
+	});
+
+	it('al llegar al límite de bloqueos anota LIMITE (para revisión), sin commit', () => {
+		writeFileSync(join(home, 'falla'), '');
+		writeFileSync(join(worktree, 'tmp/gate-bloqueos-a1'), '3\n');
+		expect(hook({ agent_type: 'core', agent_id: 'a1' }).codigo).toBe(0);
+		expect(registro().at(-1)).toMatchObject({ tipo: 'parada', estado: 'LIMITE', inicio: null });
+		expect(registro().at(-1)).not.toHaveProperty('commit');
+	});
+
+	it('sin transcript (u otro formato) anota la parada sin inicio y deja terminar igual', () => {
+		writeFileSync(transcript(), 'no es json\n');
+		const r = hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() });
+		expect(r.codigo).toBe(0);
+		expect(registro().at(-1)).toMatchObject({ tipo: 'parada', estado: 'DONE', inicio: null, minutos: null });
+	});
+
+	it('un rol de especificación anota en el tmp del checkout principal', () => {
+		conversacion(Date.now(), 2);
+		expect(hook({ agent_type: 'spec-writer', agent_id: 's1', agent_transcript_path: transcript() }).codigo).toBe(0);
+		const lineas = readFileSync(join(principal, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n');
+		expect(JSON.parse(lineas.at(-1)!)).toMatchObject({ tipo: 'parada', rol: 'spec-writer', estado: 'DONE' });
+		expect(registro()).toEqual([]);
+	});
+});

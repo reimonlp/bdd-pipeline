@@ -3,12 +3,15 @@
 // the others). If it fails, exit 2 and the error goes back to the subagent,
 // which keeps working. After hook.maxBlocks blocks of the same subagent it lets
 // it stop, to avoid a loop; the orchestrator sees the failure when verifying.
+// Each stop that ends the subagent's turn (gate OK, a reported QUESTION or
+// BLOCKED, the block limit) is appended to <tmp>/tiempos.jsonl (see eta.ts).
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
+import { anotarEvento, corridas, type Estado, inicioDelTranscript, leerRegistro, minutos, type Parada } from './eta.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
@@ -52,6 +55,35 @@ function estadoReportado(worktree: string, ruta: string): string | undefined {
 	}
 }
 
+const redondo = (n: number) => Math.round(n * 10) / 10;
+
+/** The status the role's last message ends its turn with, for the timing record only (the gate decision does not use it). */
+function estadoDelMensaje(mensaje: string | undefined): Estado | undefined {
+	const estado = /^STATUS: (QUESTION|BLOCKED)\s*$/m.exec(mensaje ?? '')?.[1];
+	return estado as Estado | undefined;
+}
+
+/** Appends the stop to the timing record; a DONE stop also carries its run's active minutes, waits and estimate. Never fails the hook. */
+function registrarParada(tmp: string, worktree: string, datos: Record<string, unknown>, rol: string, agente: string, estado: Estado): void {
+	try {
+		const eventos = leerRegistro(tmp);
+		const previa = eventos.filter((e): e is Parada => e.tipo === 'parada' && e.agente === agente && e.rol === rol).at(-1);
+		const paquete = existsSync(join(tmp, 'paquete-actual')) ? readFileSync(join(tmp, 'paquete-actual'), 'utf8').trim() : '';
+		const inicio = inicioDelTranscript(campo(datos, 'agent_transcript_path'), previa?.fin ?? 0);
+		const parada: Parada = { tipo: 'parada', rol, paquete, agente, inicio, fin: Date.now(), estado };
+		if (estado === 'DONE') {
+			parada.commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).stdout.trim();
+			const corrida = corridas([...eventos, parada]).filter((c) => c.rol === rol && c.paquete === paquete).at(-1)!;
+			parada.minutos = corrida.completa ? redondo(minutos(corrida.activoMs)) : null;
+			parada.esperas = redondo(minutos(corrida.esperas.reduce((suma, e) => suma + (e.hasta === undefined ? 0 : e.hasta - e.desde), 0)));
+			parada.estimado = corrida.estimado ?? null;
+		}
+		anotarEvento(tmp, parada);
+	} catch {
+		// The record is for the estimates: a role is never kept from stopping by it.
+	}
+}
+
 export function main(): number {
 	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
 	const config = cargarConfig(archivo);
@@ -79,9 +111,11 @@ export function main(): number {
 		}
 	};
 
+	const parada = (estado: Estado) => registrarParada(tmp, worktree, datos, rol, agente, estado);
 	const reportado = estadoReportado(worktree, join(tmp, `reporte-${rol}.txt`));
 	if (reportado) {
 		anotar(`el rol reportó STATUS: ${reportado}; no corro el gate`);
+		parada(reportado as Estado);
 		return 0;
 	}
 	anotar('verificando gate...');
@@ -125,6 +159,7 @@ export function main(): number {
 	if (gate.status === 0) {
 		rmSync(contador, { force: true });
 		anotar('gate OK, permitiendo cierre del rol');
+		parada(estadoDelMensaje(campo(datos, 'last_assistant_message')) ?? 'DONE');
 		return 0;
 	}
 	const previo = existsSync(contador) ? Number.parseInt(readFileSync(contador, 'utf8'), 10) : 0;
@@ -133,6 +168,7 @@ export function main(): number {
 	const limite = config.hook.maxBlocks;
 	if (n > limite) {
 		anotar(`límite de ${limite} bloqueos alcanzado, permitiendo parada para revisión`);
+		parada('LIMITE');
 		return 0;
 	}
 	anotar(`gate falló (intento ${n} de ${limite}), devolviendo errores al subagente`);

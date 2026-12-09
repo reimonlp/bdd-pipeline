@@ -4,18 +4,17 @@
 // package (<tmp>/paquete-actual) and the commits signed "By <rol>." in the
 // shared worktree since the feature started, and prints the next role and its
 // launch prompt, which includes the commit messages of the previous roles (the
-// handoff), and how long it usually takes, from the commit dates of each role.
+// handoff), and how long it usually takes: the active time the SubagentStop hook
+// recorded for each run (<tmp>/tiempos.jsonl), else the commit dates of each role.
 // For the specification roles it looks at the package sections.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
-import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
+import { comandoDeSalto, evaluarSalto } from './salto.ts';
+import { anotarEvento, leerRegistro, muestrasPorRol, percentil } from './eta.ts';
 import { REABIERTO } from './reopen.ts';
-
-const PAUSA_S = 4 * 3600;
-const MUESTRAS = 20;
 
 let config: Config;
 let PRINCIPAL: string;
@@ -115,30 +114,6 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 	return lineas.join('\n');
 }
 
-/** The minutes each commit of each role took, since the previous commit; long gaps are pauses, not work. */
-function minutosPorRol(): Map<string, number[]> {
-	const historia = git(WORKTREE, 'log --reverse -n 500 --format=%ct%x09%B%x00 HEAD').split('\0');
-	const porRol = new Map<string, number[]>();
-	let anterior: number | undefined;
-	for (const commit of historia) {
-		const tab = commit.indexOf('\t');
-		if (tab < 0) continue;
-		const momento = Number(commit.slice(0, tab));
-		const mensaje = commit.slice(tab + 1);
-		// A skipped role took no time: counting it would pull the role's usual duration towards zero.
-		const rol = mensaje.split('\n').includes(MARCA_DE_SALTO) ? undefined : /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
-		if (rol && anterior !== undefined && momento - anterior < PAUSA_S) porRol.set(rol, [...(porRol.get(rol) ?? []), (momento - anterior) / 60]);
-		anterior = momento;
-	}
-	return porRol;
-}
-
-function percentil(valores: number[], p: number): number | undefined {
-	if (valores.length === 0) return undefined;
-	const orden = [...valores].slice(-MUESTRAS).sort((x, y) => x - y);
-	return Math.ceil(orden[Math.min(orden.length - 1, Math.floor(orden.length * p))]);
-}
-
 /** What is left of the chain; if a role has no history, the total is a floor and does not give an end time. */
 function loQueFalta(medianas: (number | undefined)[]): string {
 	const conocidas = medianas.filter((m) => m !== undefined);
@@ -149,12 +124,17 @@ function loQueFalta(medianas: (number | undefined)[]): string {
 	return ` Lo que falta de la cadena: unos ${total} min, cerca de las ${fin}.`;
 }
 
-/** To announce and follow the role: how long it usually takes and when what is left would end. */
-function estimacion(rol: string, siguen: string[]): string {
-	const minutos = minutosPorRol();
+/** The tmp of the checkout where the role works, where its timing record is. */
+const tmpDelRol = (rol: string) => join(config.roles.specification.includes(rol) ? PRINCIPAL : WORKTREE, config.paths.tmp);
+
+/** To announce and follow the role: how long it usually takes and when what is left would end. The estimate is recorded to compare it with the actual time. */
+function estimacion(rol: string, siguen: string[], paquete: string): string {
+	const minutos = muestrasPorRol(WORKTREE, leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp)));
 	const mediana = (r: string) => percentil(minutos.get(r) ?? [], 0.5);
 	const tipico = mediana(rol);
-	const delRol = tipico === undefined ? 'sin historial.' : `unos ${tipico} min (hasta ${percentil(minutos.get(rol) ?? [], 0.9)}).`;
+	const hasta = percentil(minutos.get(rol) ?? [], 0.9);
+	anotarEvento(tmpDelRol(rol), { tipo: 'estimado', rol, paquete, momento: Date.now(), minutos: tipico ?? null, hasta: hasta ?? null });
+	const delRol = tipico === undefined ? 'sin historial.' : `unos ${tipico} min (hasta ${hasta}).`;
 	return [
 		`ESTIMADO: ${rol} ${delRol}${loQueFalta([rol, ...siguen].map(mediana))}`,
 		`SEGUIR: ${config.commands.follow} ${rol}${tipico === undefined ? '' : ` ${tipico}`}`,
@@ -165,7 +145,7 @@ function estimacion(rol: string, siguen: string[]): string {
 
 function imprimirDeEspecificacion(rol: string, paquete: string): void {
 	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
-	console.log(estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION]));
+	console.log(estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION], paquete));
 	console.log(`SIGUIENTE: ${rol}\n\nRol: ${rol}. Feature: ${basename(paquete, '.md')}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${[firma(rol), lineaDeProgreso(rol, PRINCIPAL)].filter((linea) => linea !== '').join('\n')}`);
 }
 
@@ -226,7 +206,7 @@ export function main(args: string[]): number {
 	const traspaso = rolesInteres
 		.filter((r) => hechos.has(r))
 		.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
-	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1)));
+	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
 	const salto = evaluarSalto(config, siguiente, leer(join(PRINCIPAL, paquete)), git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean));
 	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
 	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspaso)}`);

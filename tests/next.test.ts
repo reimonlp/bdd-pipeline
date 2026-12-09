@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from './apoyo.ts';
@@ -130,6 +130,56 @@ describe('la estimación de cada rol', () => {
 		gitConFecha(worktree, INICIO + 90_000, 'commit', '-q', '--allow-empty', '-F', mensaje);
 		gitConFecha(worktree, INICIO + 90_060, 'commit', '-q', '--allow-empty', '-F', mensaje);
 		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 10 min');
+	});
+});
+
+const MINUTO_MS = 60_000;
+const registro = (directorio: string) =>
+	existsSync(join(directorio, 'tmp/tiempos.jsonl'))
+		? readFileSync(join(directorio, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+		: [];
+/** A run the hook recorded: `minutos` of work ending at `fin` (ms). */
+function corridaMedida(directorio: string, rol: string, fin: number, minutos: number, paquete = PAQUETE): void {
+	const parada = { tipo: 'parada', rol, paquete, agente: `${rol}-${fin}`, inicio: fin - minutos * MINUTO_MS, fin, estado: 'DONE', commit: 'abc1234', minutos, esperas: 0, estimado: null };
+	writeFileSync(join(directorio, 'tmp/tiempos.jsonl'), `${JSON.stringify(parada)}\n`, { flag: 'a' });
+}
+
+describe('la estimación sale del registro de tiempos del hook', () => {
+	it('un rol medido usa su tiempo de trabajo, no el hueco entre commits', () => {
+		historia(CADENA);
+		// core committed 10 min after the start, but the hook measured 4.5 min of work around that commit.
+		corridaMedida(worktree, 'core', (INICIO + 10 * 60 + 30) * 1000, 4.5);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('ESTIMADO: core unos 5 min (hasta 5). Lo que falta de la cadena: unos 155 min');
+		expect(salida).toMatch(/^SEGUIR: node scripts\/progreso\.ts core 5$/m);
+	});
+
+	it('la historia de antes del registro sigue contando, por el hueco entre commits', () => {
+		historia([['core', 10], ['qa', 50], ['core', 12], ...CADENA.slice(1)]);
+		corridaMedida(worktree, 'core', (INICIO + 100_000) * 1000, 4.5);
+		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 10 min (hasta 12).');
+	});
+
+	it('los roles de especificación se miden con el registro del checkout principal', () => {
+		historia([['spec-writer', 3], ['gherkin-writer', 7], ...CADENA]);
+		mkdirSync(join(principal, 'tmp'), { recursive: true });
+		corridaMedida(principal, 'spec-writer', (INICIO + 180 + 20) * 1000, 2);
+		expect(correrPipeline(SIN_ESPECIFICAR)).toContain('ESTIMADO: spec-writer unos 2 min (hasta 2).');
+	});
+
+	it('dos commits seguidos del mismo rol son una sola corrida', () => {
+		historia([['core', 10], ['core', 5], ...CADENA.slice(1)]);
+		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 15 min (hasta 15).');
+	});
+
+	it('anota el estimado que anuncia, para compararlo con el real', () => {
+		historia(CADENA);
+		const antes = Date.now();
+		correrPipeline(ESPECIFICADO);
+		expect(registro(worktree).at(-1)).toMatchObject({ tipo: 'estimado', rol: 'core', paquete: PAQUETE, minutos: 10, hasta: 10 });
+		expect(registro(worktree).at(-1)!.momento as number).toBeGreaterThanOrEqual(antes);
+		correrPipeline(SIN_ESPECIFICAR);
+		expect(registro(principal).at(-1)).toMatchObject({ tipo: 'estimado', rol: 'spec-writer', paquete: PAQUETE, minutos: null, hasta: null });
 	});
 });
 
