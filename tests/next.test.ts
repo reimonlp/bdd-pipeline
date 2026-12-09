@@ -194,6 +194,15 @@ describe('la config decide', () => {
 		expect(salida).toMatch(/^Paquete: .*una\.md\nProgreso: antes de cada paso/m);
 	});
 
+	it('con un trailer que no pide Co-Authored-By (By <rol>.) no imprime la línea Firma', () => {
+		config = escribirConfig(join(home, 'config.json'), configEjemplo({ gate: { trailer: '^By [\\w-]+\\.$' } }));
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('SIGUIENTE: core');
+		expect(salida).not.toContain('Firma:');
+		expect(salida).not.toContain('Co-Authored-By');
+		expect(salida).toMatch(/^Paquete: .*una\.md\nProgreso: antes de cada paso/m);
+	});
+
 	it('sin trailer tampoco hay Firma en el prompt de un rol de especificación', () => {
 		config = escribirConfig(join(home, 'config.json'), configEjemplo({ gate: { trailer: '' } }));
 		const salida = correrPipeline(SIN_GHERKIN);

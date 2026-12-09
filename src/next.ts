@@ -21,10 +21,10 @@ let PRINCIPAL: string;
 let WORKTREE: string;
 let escalado = false;
 
-/** The tracking trailer with the role's model (frontmatter of <agents>/<rol>.md, or the escalated model on an escalated retry); empty when the project asks for no trailer (`gate.trailer` empty). */
+/** The tracking trailer with the role's model (frontmatter of <agents>/<rol>.md, or the escalated model on an escalated retry); empty when the project's trailer asks for no Co-Authored-By line (`gate.trailer` empty, or e.g. `^By [\w-]+\.$`). */
 function firma(rol: string): string {
 	const { models } = config;
-	if (!config.gate.trailer) return '';
+	if (!/Co-Authored-By/i.test(config.gate.trailer)) return '';
 	const claude = (modelo: string) => `Firma: Co-Authored-By: Claude ${models.claudeNames[modelo] ?? modelo} <noreply@anthropic.com>`;
 	if (escalado) return claude(models.escalated);
 	const definicion = leer(join(PRINCIPAL, config.paths.agents, `${rol}.md`)) ?? '';
