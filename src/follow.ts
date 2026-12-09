@@ -14,9 +14,16 @@
 // to its own logs). The 5-minute summary is printed only when something changed
 // since the previous one (a test counter, or those logs); when nothing did, a
 // role past its estimate says «sin actividad» at most every 15 minutes.
+//
+// The summary ends with the ETA (see eta.ts): what is left of the role, by its
+// active time (the work before its last wait, from the timing record, plus the
+// time since the follow started), and of the chain after it. A role that stopped
+// with a QUESTION or BLOCKED after the follow started, with no news since, is
+// waiting for the user: that line replaces «sin actividad», also every 15 minutes.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, rutaDeCheckout } from './config.ts';
+import { avanceDelRol, corridas, type Espera, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, percentil, plazo, restante } from './eta.ts';
 
 const CADA_LECTURA_MS = 15_000;
 const CADA_RESUMEN_MS = 5 * 60_000;
@@ -145,6 +152,33 @@ export function main(args: string[]): number | void {
 		return Math.max(...momentos) || estado.lastUpdate;
 	}
 
+	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
+	const paquete = existsSync(join(carpeta, 'paquete-actual')) ? readFileSync(join(carpeta, 'paquete-actual'), 'utf8').trim() : '';
+	const cadena = [...config.roles.specification, ...config.roles.implementation];
+	const siguen = cadena.slice(cadena.indexOf(rol) + 1);
+	const registro = () => leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp));
+
+	/** «; le faltan unos N min; lo que falta de la cadena: ...», by the role's active time; empty without its history. */
+	function eta(ahora: number): string {
+		const eventos = registro();
+		const porRol = muestrasPorRol(worktree, eventos);
+		const muestras = (r: string) => porRol.get(r) ?? [];
+		const activo = minutos(avanceDelRol(corridas(eventos), [], rol, paquete, 0, ahora, estado.start).activoMs);
+		const falta = restante(muestras(rol), activo);
+		if (falta === undefined) return '';
+		const delRol = falta > 0 ? `le faltan unos ${falta} min` : `pasó su p90 (${percentil(muestras(rol), 0.9)} min)`;
+		return `; ${delRol}; lo que falta de la cadena: ${plazo([falta, ...siguen.map((r) => percentil(muestras(r), 0.5))], ahora)}`;
+	}
+
+	/** The role stopped for the user after the follow started, and nothing happened since. */
+	function esperando(): Espera | undefined {
+		const abierta = corridas(registro()).find((c) => c.rol === rol && c.paquete === paquete && !c.cerrada);
+		const espera = abierta?.esperas.at(-1);
+		if (!espera || espera.hasta !== undefined || espera.desde < estado.start || ultimaNovedad() > espera.desde + MINUTO_MS) return undefined;
+		return espera;
+	}
+
 	/** What the previous summary saw: the test counter and the other logs' time. */
 	let resumen = { tests: testsPasados(), logs: otrosLogs() };
 	let ultimaInactividad: number | undefined;
@@ -156,7 +190,14 @@ export function main(args: string[]): number | void {
 		const lleva = Math.round((ahora - estado.start) / MINUTO_MS);
 		const quieto = Math.max(0, Math.round((ahora - ultimaNovedad()) / MINUTO_MS));
 		if (siempre || resumen.tests !== antes.tests || resumen.logs > antes.logs) {
-			console.log(`${rol}: lleva ${lleva} min${estimado ? ` (estimado ${estimado})` : ''}; última novedad hace ${quieto} min${resumen.tests}`);
+			console.log(`${rol}: lleva ${lleva} min${estimado ? ` (estimado ${estimado})` : ''}; última novedad hace ${quieto} min${resumen.tests}${eta(ahora)}`);
+			return;
+		}
+		const espera = esperando();
+		if (espera) {
+			if (ultimaInactividad !== undefined && ahora - ultimaInactividad < CADA_INACTIVIDAD_MS) return;
+			ultimaInactividad = ahora;
+			console.log(`${rol}: esperando tu respuesta (${MOTIVOS[espera.estado]}) desde las ${hora(espera.desde)}, hace ${Math.round(minutos(ahora - espera.desde))} min; no cuenta en la ETA`);
 			return;
 		}
 		if (!estimado || lleva <= Number(estimado) || (ultimaInactividad !== undefined && ahora - ultimaInactividad < CADA_INACTIVIDAD_MS)) return;

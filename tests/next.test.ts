@@ -167,11 +167,6 @@ describe('la estimación sale del registro de tiempos del hook', () => {
 		expect(correrPipeline(SIN_ESPECIFICAR)).toContain('ESTIMADO: spec-writer unos 2 min (hasta 2).');
 	});
 
-	it('dos commits seguidos del mismo rol son una sola corrida', () => {
-		historia([['core', 10], ['core', 5], ...CADENA.slice(1)]);
-		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 15 min (hasta 15).');
-	});
-
 	it('anota el estimado que anuncia, para compararlo con el real', () => {
 		historia(CADENA);
 		const antes = Date.now();
@@ -180,6 +175,44 @@ describe('la estimación sale del registro de tiempos del hook', () => {
 		expect(registro(worktree).at(-1)!.momento as number).toBeGreaterThanOrEqual(antes);
 		correrPipeline(SIN_ESPECIFICAR);
 		expect(registro(principal).at(-1)).toMatchObject({ tipo: 'estimado', rol: 'spec-writer', paquete: PAQUETE, minutos: null, hasta: null });
+	});
+});
+
+/** A stop of the role the hook recorded: the interval [inicio, fin] in minutes before now. */
+function paradaHace(directorio: string, rol: string, estado: string, desdeMin: number, hastaMin: number): number {
+	const ahora = Date.now();
+	const fin = ahora - hastaMin * MINUTO_MS;
+	const parada = { tipo: 'parada', rol, paquete: PAQUETE, agente: 'a1', inicio: ahora - desdeMin * MINUTO_MS, fin, estado };
+	writeFileSync(join(directorio, 'tmp/tiempos.jsonl'), `${JSON.stringify(parada)}\n`, { flag: 'a' });
+	return fin;
+}
+const horaDe = (momento: number) => new Date(momento).toTimeString().slice(0, 5);
+
+describe('la ETA se recalcula con lo que lleva el rol y aparta las esperas por vos', () => {
+	it('un rol que preguntó vuelve con lo que ya trabajó descontado, y la pregunta aparte', () => {
+		historia(CADENA);
+		const fin = paradaHace(worktree, 'core', 'QUESTION', 15, 10);
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toMatch(/^ESTIMADO: core unos 10 min \(hasta 10\)\. Lleva 5 min de trabajo: le faltan unos 5 min\. Lo que falta de la cadena: unos 155 min, cerca de las \d\d:\d\d\.$/m);
+		expect(salida).toMatch(new RegExp(`^ESPERAS: aparte de la ETA, esperas por vos: core, pregunta, abierta desde las ${horaDe(fin)} \\(10 min\\)\\.$`, 'm'));
+		expect(salida).toContain('SIGUIENTE: core');
+	});
+
+	it('pasado su p90 el rol no suma más a la cadena', () => {
+		historia(CADENA);
+		paradaHace(worktree, 'core', 'QUESTION', 45, 40);
+		paradaHace(worktree, 'core', 'QUESTION', 30, 5);
+		expect(correrPipeline(ESPECIFICADO)).toMatch(/^ESTIMADO: core unos 10 min \(hasta 10\)\. Lleva 30 min de trabajo: pasó su p90 \(10 min\), puede terminar en cualquier momento\. Lo que falta de la cadena: unos 150 min/m);
+	});
+
+	it('un rol de especificación avisa que la aprobación de la especificación es una espera aparte', () => {
+		historia([['spec-writer', 3], ['gherkin-writer', 7], ...CADENA]);
+		expect(correrPipeline(SIN_ESPECIFICAR)).toMatch(/^ESPERAS: aparte de la ETA, la aprobación de la especificación antes de core \(no se mide\)\.$/m);
+	});
+
+	it('sin esperas ni especificación por aprobar no imprime la línea ESPERAS', () => {
+		historia(CADENA);
+		expect(correrPipeline(ESPECIFICADO)).not.toContain('ESPERAS:');
 	});
 });
 

@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, evaluarSalto } from './salto.ts';
-import { anotarEvento, leerRegistro, muestrasPorRol, percentil } from './eta.ts';
+import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazo, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 import { REABIERTO } from './reopen.ts';
 
 let config: Config;
@@ -114,29 +114,34 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 	return lineas.join('\n');
 }
 
-/** What is left of the chain; if a role has no history, the total is a floor and does not give an end time. */
-function loQueFalta(medianas: (number | undefined)[]): string {
-	const conocidas = medianas.filter((m) => m !== undefined);
-	const total = conocidas.reduce((suma, m) => suma + m, 0);
-	if (conocidas.length === 0) return '';
-	if (conocidas.length < medianas.length) return ` Lo que falta de la cadena: al menos ${total} min.`;
-	const fin = new Date(Date.now() + total * 60_000).toTimeString().slice(0, 5);
-	return ` Lo que falta de la cadena: unos ${total} min, cerca de las ${fin}.`;
-}
+/** The checkout where the role works; its tmp holds its timing record and progress log. */
+const checkoutDelRol = (rol: string) => (config.roles.specification.includes(rol) ? PRINCIPAL : WORKTREE);
 
-/** The tmp of the checkout where the role works, where its timing record is. */
-const tmpDelRol = (rol: string) => join(config.roles.specification.includes(rol) ? PRINCIPAL : WORKTREE, config.paths.tmp);
-
-/** To announce and follow the role: how long it usually takes and when what is left would end. The estimate is recorded to compare it with the actual time. */
+/** To announce and follow the role: how long it usually takes, what it already worked if it is resuming, and when what is left would end. The estimate is recorded to compare it with the actual time. */
 function estimacion(rol: string, siguen: string[], paquete: string): string {
-	const minutos = muestrasPorRol(WORKTREE, leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp)));
-	const mediana = (r: string) => percentil(minutos.get(r) ?? [], 0.5);
+	const tmp = join(checkoutDelRol(rol), config.paths.tmp);
+	const eventos = leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp));
+	const minutos = muestrasPorRol(WORKTREE, eventos);
+	const muestras = (r: string) => minutos.get(r) ?? [];
+	const mediana = (r: string) => percentil(muestras(r), 0.5);
 	const tipico = mediana(rol);
-	const hasta = percentil(minutos.get(rol) ?? [], 0.9);
-	anotarEvento(tmpDelRol(rol), { tipo: 'estimado', rol, paquete, momento: Date.now(), minutos: tipico ?? null, hasta: hasta ?? null });
+	const hasta = percentil(muestras(rol), 0.9);
+	const ahora = Date.now();
+	const todas = corridas(eventos);
+	const avance = avanceDelRol(todas, pasosDelLog(join(tmp, 'progreso.log')), rol, paquete, ultimoCommit(checkoutDelRol(rol)), ahora);
+	const activo = minutosDe(avance.activoMs);
+	anotarEvento(tmp, { tipo: 'estimado', rol, paquete, momento: ahora, minutos: tipico ?? null, hasta: hasta ?? null });
 	const delRol = tipico === undefined ? 'sin historial.' : `unos ${tipico} min (hasta ${hasta}).`;
+	const lleva = textoDelAvance(muestras(rol), activo);
+	const cadena = plazo([restante(muestras(rol), activo), ...siguen.map(mediana)], ahora);
+	const medidas = textoDeEsperas(todas, paquete, ahora, new Map(avance.reanudado === undefined ? [] : [[rol, avance.reanudado]]));
+	const esperas = [
+		...(medidas.length > 0 ? [`esperas por vos: ${medidas.join('; ')}`] : []),
+		...(siguen.includes(config.roles.implementation[0]) ? [`la aprobación de la especificación antes de ${config.roles.implementation[0]} (no se mide)`] : [])
+	];
 	return [
-		`ESTIMADO: ${rol} ${delRol}${loQueFalta([rol, ...siguen].map(mediana))}`,
+		`ESTIMADO: ${rol} ${delRol}${lleva ? ` Lleva ${lleva}.` : ''}${cadena ? ` Lo que falta de la cadena: ${cadena}.` : ''}`,
+		...(esperas.length > 0 ? [`ESPERAS: aparte de la ETA, ${esperas.join('; ')}.`] : []),
 		`SEGUIR: ${config.commands.follow} ${rol}${tipico === undefined ? '' : ` ${tipico}`}`,
 		expandir(config.prompts.learnings, { role: rol }),
 		''

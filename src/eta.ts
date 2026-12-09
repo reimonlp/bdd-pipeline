@@ -13,7 +13,7 @@
 // waits for the user, kept apart. History older than the record still counts
 // through the gaps between commits.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { MARCA_DE_SALTO } from './salto.ts';
 
@@ -100,7 +100,8 @@ const momentoDe = (evento: Evento) => (evento.tipo === 'parada' ? evento.fin : e
 
 function tramosYEsperas(corrida: Corrida, parada: Parada): void {
 	const anterior = corrida.paradas.at(-1);
-	if (anterior && anterior.estado !== 'DONE') corrida.esperas.push({ rol: corrida.rol, estado: anterior.estado, desde: anterior.fin, hasta: parada.inicio ?? undefined });
+	// Without the next interval's start the wait has no known end: it is left out rather than guessed.
+	if (anterior && anterior.estado !== 'DONE' && parada.inicio !== null) corrida.esperas.push({ rol: corrida.rol, estado: anterior.estado, desde: anterior.fin, hasta: parada.inicio });
 	corrida.paradas.push(parada);
 	if (parada.inicio === null) corrida.completa = false;
 	else corrida.activoMs += Math.max(0, parada.fin - parada.inicio);
@@ -152,12 +153,11 @@ function git(dir: string, args: string): string {
 	return spawnSync('bash', ['-c', `git -C ${dir} ${args}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout?.trim() ?? '';
 }
 
-/** History before the record: each run of consecutive commits of one role, since the previous commit; long gaps are pauses, not work. */
-function muestrasDeCommits(worktree: string): (Muestra & { commits: number[] })[] {
+/** History before the record: the minutes each commit of each role took, since the previous commit; long gaps are pauses, not work. */
+function muestrasDeCommits(worktree: string): Muestra[] {
 	const historia = git(worktree, 'log --reverse -n 500 --format=%ct%x09%B%x00 HEAD').split('\0');
-	const muestras: (Muestra & { commits: number[] })[] = [];
+	const muestras: Muestra[] = [];
 	let anterior: number | undefined;
-	let rolAnterior: string | undefined;
 	for (const commit of historia) {
 		const tab = commit.indexOf('\t');
 		if (tab < 0) continue;
@@ -165,15 +165,8 @@ function muestrasDeCommits(worktree: string): (Muestra & { commits: number[] })[
 		const mensaje = commit.slice(tab + 1);
 		// A skipped role took no time: counting it would pull the role's usual duration towards zero.
 		const rol = mensaje.split('\n').includes(MARCA_DE_SALTO) ? undefined : /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
-		const hueco = anterior !== undefined && momento - anterior < PAUSA_S ? (momento - anterior) / 60 : undefined;
-		const ultima = muestras.at(-1);
-		if (rol && rol === rolAnterior && ultima?.rol === rol) {
-			ultima.minutos += hueco ?? 0;
-			ultima.momento = momento * 1000;
-			ultima.commits.push(momento * 1000);
-		} else if (rol && hueco !== undefined) muestras.push({ rol, momento: momento * 1000, minutos: hueco, commits: [momento * 1000] });
+		if (rol && anterior !== undefined && momento - anterior < PAUSA_S) muestras.push({ rol, momento: momento * 1000, minutos: (momento - anterior) / 60 });
 		anterior = momento;
-		rolAnterior = rol;
 	}
 	return muestras;
 }
@@ -184,7 +177,7 @@ export function muestrasPorRol(worktree: string, eventos: Evento[]): Map<string,
 	const cubierto = (rol: string, momento: number) =>
 		medidas.some((c) => c.rol === rol && Math.min(...c.paradas.flatMap((p) => (p.inicio === null ? [] : [p.inicio]))) - HOLGURA_MS <= momento && momento <= c.paradas.at(-1)!.fin + HOLGURA_MS);
 	const muestras: Muestra[] = [
-		...muestrasDeCommits(worktree).filter((m) => !m.commits.some((momento) => cubierto(m.rol, momento))),
+		...muestrasDeCommits(worktree).filter((m) => !cubierto(m.rol, m.momento)),
 		...medidas.filter((c) => c.cerrada && c.completa).map((c) => ({ rol: c.rol, momento: c.paradas.at(-1)!.fin, minutos: minutos(c.activoMs) }))
 	].sort((a, b) => a.momento - b.momento);
 	const porRol = new Map<string, number[]>();
@@ -210,4 +203,112 @@ export function inicioDelTranscript(ruta: string | undefined, despues: number): 
 		// No transcript: the interval has no known start.
 	}
 	return null;
+}
+
+/** A line a role wrote in progreso.log (not its gate's nor the hook's), with its date rebuilt. */
+export interface Paso {
+	rol: string;
+	momento: number;
+}
+
+/**
+ * The roles' own lines of a progreso.log. The lines carry only HH:MM: going back from the file's
+ * modification time, a line later in the day than the one after it belongs to the day before.
+ */
+export function pasosDelLog(ruta: string): Paso[] {
+	if (!existsSync(ruta)) return [];
+	const fin = new Date(statSync(ruta).mtimeMs);
+	const dia = new Date(fin.getFullYear(), fin.getMonth(), fin.getDate());
+	let siguiente = fin.getHours() * 60 + fin.getMinutes();
+	const pasos: Paso[] = [];
+	for (const linea of readFileSync(ruta, 'utf8').split('\n').reverse()) {
+		const partes = /^(\d\d):(\d\d) ([\w-]+): (.*)$/.exec(linea);
+		if (!partes) continue;
+		const minutoDelDia = Number(partes[1]) * 60 + Number(partes[2]);
+		if (minutoDelDia > siguiente) dia.setDate(dia.getDate() - 1);
+		siguiente = minutoDelDia;
+		if (/^(gate: |hook SubagentStop: )/.test(partes[4])) continue;
+		pasos.push({ rol: partes[3], momento: new Date(dia.getFullYear(), dia.getMonth(), dia.getDate(), Number(partes[1]), Number(partes[2])).getTime() });
+	}
+	return pasos.reverse();
+}
+
+/** Where a role stands in its run for a package. */
+export interface Avance {
+	/** Active milliseconds so far: its closed working intervals plus the one in progress. */
+	activoMs: number;
+	trabajando: boolean;
+	/** The wait for the user still open (the role has not resumed). */
+	espera?: Espera;
+	/** When the role resumed after its last wait, which closes that wait. */
+	reanudado?: number;
+}
+
+const minutoDe = (momento: number) => Math.floor(momento / MINUTO_MS);
+
+/**
+ * The role's progress: its open run's closed intervals and, when it wrote a progress line after its last
+ * stop (or, for a run not started yet, since `desde`, the last commit of its checkout), the interval in
+ * progress from that line; `desdeSeguimiento` (a follower's start) replaces that line when given.
+ */
+export function avanceDelRol(todas: Corrida[], pasos: Paso[], rol: string, paquete: string, desde: number, ahora: number, desdeSeguimiento?: number): Avance {
+	const abierta = todas.find((c) => c.rol === rol && c.paquete === paquete && !c.cerrada);
+	const cerradoMs = abierta?.activoMs ?? 0;
+	const ultima = abierta?.paradas.at(-1)?.fin;
+	const propio = pasos.find((p) => p.rol === rol && (ultima === undefined ? minutoDe(p.momento) >= minutoDe(desde) : minutoDe(p.momento) > minutoDe(ultima)));
+	const empezo = desdeSeguimiento === undefined ? propio?.momento : Math.max(desdeSeguimiento, ultima ?? 0);
+	if (empezo === undefined) return { activoMs: cerradoMs, trabajando: false, espera: abierta?.esperas.at(-1) };
+	return { activoMs: cerradoMs + Math.max(0, ahora - empezo), trabajando: true, reanudado: abierta ? empezo : undefined };
+}
+
+/**
+ * Minutes left for a role that has worked `activo` minutes: up to its median, else up to its p90, else
+ * none (it is past its p90 and may end any time). Undefined without history.
+ */
+export function restante(muestras: number[], activo: number): number | undefined {
+	const mediana = percentil(muestras, 0.5);
+	const p90 = percentil(muestras, 0.9);
+	if (mediana === undefined || p90 === undefined) return undefined;
+	if (activo < mediana) return Math.ceil(mediana - activo);
+	return Math.max(0, Math.ceil(p90 - activo));
+}
+
+export const hora = (momento: number) => new Date(momento).toTimeString().slice(0, 5);
+
+/** «unos N min, cerca de las HH:MM», or «al menos N min» when a role has no history; undefined when none has. */
+export function plazo(minutosPorRol: (number | undefined)[], ahora: number): string | undefined {
+	const conocidos = minutosPorRol.filter((m) => m !== undefined);
+	if (conocidos.length === 0) return undefined;
+	const total = conocidos.reduce((suma, m) => suma + m, 0);
+	if (conocidos.length < minutosPorRol.length) return `al menos ${total} min`;
+	return `unos ${total} min, cerca de las ${hora(ahora + total * MINUTO_MS)}`;
+}
+
+/** What the role in progress has worked and what is left of it, after «Lleva»; undefined while it has worked under a minute. */
+export function textoDelAvance(muestras: number[], activo: number): string | undefined {
+	if (activo < 1) return undefined;
+	const lleva = `${Math.round(activo)} min de trabajo`;
+	const falta = restante(muestras, activo);
+	if (falta === undefined) return lleva;
+	return falta > 0 ? `${lleva}: le faltan unos ${falta} min` : `${lleva}: pasó su p90 (${percentil(muestras, 0.9)} min), puede terminar en cualquier momento`;
+}
+
+export const MOTIVOS: Record<Estado, string> = { QUESTION: 'pregunta', BLOCKED: 'bloqueo', LIMITE: 'revisión tras el límite de bloqueos', DONE: '' };
+
+/** The package's waits for the user, apart from the work: each one closed, and the open one with its start. */
+export function textoDeEsperas(todas: Corrida[], paquete: string, ahora: number, reanudados: Map<string, number> = new Map()): string[] {
+	return todas
+		.filter((c) => c.paquete === paquete)
+		.flatMap((c) => c.esperas.map((e) => ({ ...e, hasta: e.hasta ?? (c.cerrada ? undefined : reanudados.get(c.rol)) })))
+		.sort((a, b) => a.desde - b.desde)
+		.map((e) =>
+			e.hasta === undefined
+				? `${e.rol}, ${MOTIVOS[e.estado]}, abierta desde las ${hora(e.desde)} (${Math.round(minutos(ahora - e.desde))} min)`
+				: `${e.rol}, ${MOTIVOS[e.estado]}, ${Math.round(minutos(e.hasta - e.desde))} min`
+		);
+}
+
+/** The time of the last commit of a checkout, in ms (0 without one). */
+export function ultimoCommit(directorio: string): number {
+	return Number(git(directorio, 'log -1 --format=%ct')) * 1000 || 0;
 }

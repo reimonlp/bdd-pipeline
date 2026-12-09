@@ -1,9 +1,12 @@
 // bdd-pipeline status — live dashboard of the active feature and roles.
-// Inspects current package, specification progress, worktree commits, and gates.
+// Inspects current package, specification progress, worktree commits, and gates,
+// with the ETA of each role and of the whole chain (see eta.ts) and the waits for
+// the user apart.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
+import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
+import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazo, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 
 function git(dir: string, ...args: string[]): string {
 	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -12,6 +15,47 @@ function git(dir: string, ...args: string[]): string {
 
 function leer(ruta: string): string | undefined {
 	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
+}
+
+
+/** The ETA of each role (after « · » on its line) and the chain's and waits' lines, from the timing record and the history. */
+function etas(config: Config, principal: string, worktree: string, paquete: string, pendientes: string[]): { porRol: Map<string, string>; lineas: string[] } {
+	const ahora = Date.now();
+	const eventos = leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp));
+	const todas = corridas(eventos);
+	const porMuestras = muestrasPorRol(worktree, eventos);
+	const muestras = (rol: string) => porMuestras.get(rol) ?? [];
+	const estimado = (rol: string) => {
+		const tipico = percentil(muestras(rol), 0.5);
+		return tipico === undefined ? 'sin historial' : `unos ${tipico} min (hasta ${percentil(muestras(rol), 0.9)})`;
+	};
+	const porRol = new Map<string, string>();
+	for (const rol of [...config.roles.specification, ...config.roles.implementation]) {
+		const hecha = todas.filter((c) => c.rol === rol && c.paquete === paquete && c.cerrada).at(-1)?.paradas.at(-1);
+		if (!pendientes.includes(rol) && typeof hecha?.minutos === 'number') porRol.set(rol, `tomó ${Math.round(hecha.minutos)} min${typeof hecha.estimado === 'number' ? ` (estimado ${hecha.estimado})` : ''}`);
+		else if (pendientes.includes(rol)) porRol.set(rol, estimado(rol));
+	}
+	const [actual, ...siguen] = pendientes;
+	if (actual === undefined) return { porRol, lineas: [] };
+	const checkout = config.roles.specification.includes(actual) ? principal : worktree;
+	const avance = avanceDelRol(todas, pasosDelLog(join(checkout, config.paths.tmp, 'progreso.log')), actual, paquete, ultimoCommit(checkout), ahora);
+	const activo = minutos(avance.activoMs);
+	if (avance.espera) porRol.set(actual, `esperando tu respuesta (${MOTIVOS[avance.espera.estado]}) desde las ${hora(avance.espera.desde)}; lleva ${Math.round(activo)} min de trabajo`);
+	else if (avance.trabajando && activo >= 1) porRol.set(actual, `lleva ${textoDelAvance(muestras(actual), activo)}`);
+	const cadena = plazo([restante(muestras(actual), activo), ...siguen.map((r) => percentil(muestras(r), 0.5))], ahora);
+	const primero = config.roles.implementation[0];
+	const aprobacion = pendientes.includes(primero) && !todas.some((c) => c.rol === primero && c.paquete === paquete) && !(actual === primero && avance.trabajando);
+	const esperas = [
+		...textoDeEsperas(todas, paquete, ahora, new Map(avance.reanudado === undefined ? [] : [[actual, avance.reanudado]])),
+		...(aprobacion ? [`la aprobación de la especificación antes de ${primero} (no se mide)`] : [])
+	];
+	return {
+		porRol,
+		lineas: [
+			`ETA de la cadena: ${cadena ? `${cadena} (sin contar las esperas por vos)` : 'sin historial para estimarla'}.`,
+			...(esperas.length > 0 ? [`Esperas por vos (aparte de la ETA): ${esperas.join('; ')}.`] : [])
+		]
+	};
 }
 
 export function main(): number {
@@ -71,18 +115,8 @@ export function main(): number {
 	const featuresDirEscaped = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const tieneGherkin = new RegExp(`\`${featuresDirEscaped}\\/[^\`]+\\.feature\``).test(textoPaquete);
 
-	const iconAnalyst = tieneL1 ? '[✓]' : '[→]';
-	const iconSpec = tieneSpecs ? '[✓]' : tieneL1 ? '[→]' : '[ ]';
-	const iconGherkin = tieneGherkin ? '[✓]' : tieneSpecs ? '[→]' : '[ ]';
-
-	console.log(`  ${iconAnalyst} analyst        - ${tieneL1 ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial'}`);
-	console.log(`  ${iconSpec} spec-writer    - ${tieneSpecs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación'}`);
-	console.log(`  ${iconGherkin} gherkin-writer - ${tieneGherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin'}\n`);
-
-	// 2. Fase de implementación
-	console.log('Fase de Implementación (worktree compartido):');
-	let commitsPorRol = new Map<string, { sha: string; mensaje: string }>();
-
+	// Implementation commits are needed for the ETA of the spec lines: gather them first.
+	const commitsPorRol = new Map<string, { sha: string; mensaje: string }>();
 	if (existsSync(worktree)) {
 		const baseSha = baseInfo?.split('\n')[1]?.trim();
 		const desde = baseSha || config.branches.integration;
@@ -95,7 +129,24 @@ export function main(): number {
 			}
 		}
 	}
+	const especificado: Record<string, boolean> = { analyst: tieneL1, 'spec-writer': tieneSpecs, 'gherkin-writer': tieneGherkin };
+	const pendientes = [
+		...config.roles.specification.filter((r) => !(especificado[r] ?? tieneGherkin)),
+		...config.roles.implementation.filter((r) => !commitsPorRol.has(r))
+	];
+	const eta = etas(config, principal, worktree, paqueteRel, pendientes);
+	const conEta = (rol: string) => (eta.porRol.has(rol) ? ` · ${eta.porRol.get(rol)}` : '');
 
+	const iconAnalyst = tieneL1 ? '[✓]' : '[→]';
+	const iconSpec = tieneSpecs ? '[✓]' : tieneL1 ? '[→]' : '[ ]';
+	const iconGherkin = tieneGherkin ? '[✓]' : tieneSpecs ? '[→]' : '[ ]';
+
+	console.log(`  ${iconAnalyst} analyst        - ${tieneL1 ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial'}${conEta('analyst')}`);
+	console.log(`  ${iconSpec} spec-writer    - ${tieneSpecs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación'}${conEta('spec-writer')}`);
+	console.log(`  ${iconGherkin} gherkin-writer - ${tieneGherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin'}${conEta('gherkin-writer')}\n`);
+
+	// 2. Fase de implementación
+	console.log('Fase de Implementación (worktree compartido):');
 	let primerPendiente = true;
 	for (const rol of config.roles.implementation) {
 		const commit = commitsPorRol.get(rol);
@@ -104,14 +155,15 @@ export function main(): number {
 
 		if (commit) {
 			const detalleGate = gateOk ? '(gate OK)' : '(sin gate verde)';
-			console.log(`  [✓] ${rol.padEnd(14)} - commit ${commit.sha} ${detalleGate}`);
+			console.log(`  [✓] ${rol.padEnd(14)} - commit ${commit.sha} ${detalleGate}${conEta(rol)}`);
 		} else if (tieneGherkin && primerPendiente) {
 			primerPendiente = false;
-			console.log(`  [→] ${rol.padEnd(14)} - en progreso / siguiente rol`);
+			console.log(`  [→] ${rol.padEnd(14)} - en progreso / siguiente rol${conEta(rol)}`);
 		} else {
-			console.log(`  [ ] ${rol.padEnd(14)} - pendiente`);
+			console.log(`  [ ] ${rol.padEnd(14)} - pendiente${conEta(rol)}`);
 		}
 	}
+	if (eta.lineas.length > 0) console.log(`\n${eta.lineas.join('\n')}`);
 
 	// 3. Pendientes
 	const pendingRuta = join(principal, config.paths.pending);

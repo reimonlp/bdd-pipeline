@@ -165,3 +165,58 @@ describe('follow --continuar: the elapsed clock', () => {
 		expect(Date.now() - registro.visto).toBeLessThan(MINUTO_MS);
 	});
 });
+
+describe('follow: the ETA of the role and of the chain, and the waits for the user apart', () => {
+	const PAQUETE = 'docs/pipeline/paquetes/una.md';
+	const horaDe = (momento: number) => new Date(momento).toTimeString().slice(0, 5);
+	const anotar = (evento: Record<string, unknown>) => appendFileSync(join(tmp, 'tiempos.jsonl'), `${JSON.stringify(evento)}\n`);
+	/** A finished run of `rol` in another package: `minutos` of work. */
+	const corrida = (rol: string, minutos: number, dias: number) => {
+		const fin = Date.now() - dias * 24 * 60 * MINUTO_MS;
+		anotar({ tipo: 'parada', rol, paquete: 'docs/pipeline/paquetes/vieja.md', agente: `${rol}${dias}`, inicio: fin - minutos * MINUTO_MS, fin, estado: 'DONE' });
+	};
+
+	const seguimientoDeHardener = (registro: Record<string, unknown>) => writeFileSync(join(tmp, 'seguimiento-hardener.json'), JSON.stringify(registro));
+
+	beforeEach(() => {
+		writeFileSync(join(tmp, 'paquete-actual'), `${PAQUETE}\n`);
+		corrida('hardener', 20, 3);
+		corrida('hardener', 30, 2);
+		corrida('qa', 40, 2);
+	});
+
+	it('the summary says what is left of the role, by what it worked, and when the chain would end', () => {
+		seguimientoDeHardener({ start: Date.now() - 10 * MINUTO_MS, lastUpdate: Date.now(), leido: 16 });
+		main(['hardener', '30', '--continuar']);
+		const fin = horaDe(Date.now() + 60 * MINUTO_MS);
+		expect(lineas).toEqual([`hardener: lleva 10 min (estimado 30); última novedad hace 0 min; le faltan unos 20 min; lo que falta de la cadena: unos 60 min, cerca de las ${fin}`]);
+	});
+
+	it('a role that resumed after a question adds the work it did before it', () => {
+		anotar({ tipo: 'parada', rol: 'hardener', paquete: PAQUETE, agente: 'a1', inicio: Date.now() - 40 * MINUTO_MS, fin: Date.now() - 35 * MINUTO_MS, estado: 'QUESTION' });
+		seguimientoDeHardener({ start: Date.now() - 10 * MINUTO_MS, lastUpdate: Date.now(), leido: 16 });
+		main(['hardener', '30', '--continuar']);
+		expect(lineas[0]).toMatch(/^hardener: lleva 10 min \(estimado 30\); última novedad hace 0 min; le faltan unos 15 min; lo que falta de la cadena: unos 55 min/);
+	});
+
+	it('past its p90 the role adds nothing more', () => {
+		seguimientoDeHardener({ start: Date.now() - 45 * MINUTO_MS, lastUpdate: Date.now(), leido: 16 });
+		main(['hardener', '30', '--continuar']);
+		expect(lineas[0]).toMatch(/; pasó su p90 \(30 min\); lo que falta de la cadena: unos 40 min, cerca de las \d\d:\d\d$/);
+	});
+
+	it('when the role stopped with a question it says it waits for the user instead of «sin actividad», at most every 15 minutes', () => {
+		main(['qa', '27']);
+		avanzar(2);
+		const pregunta = Date.now();
+		anotar({ tipo: 'parada', rol: 'qa', paquete: PAQUETE, agente: 'a1', inicio: pregunta - 2 * MINUTO_MS, fin: pregunta, estado: 'QUESTION' });
+		hace(log, 0);
+		avanzar(3);
+		expect(resumenes()).toEqual([`qa: esperando tu respuesta (pregunta) desde las ${horaDe(pregunta)}, hace 3 min; no cuenta en la ETA`]);
+		avanzar(10);
+		expect(resumenes()).toHaveLength(1);
+		avanzar(5);
+		expect(resumenes()[1]).toBe(`qa: esperando tu respuesta (pregunta) desde las ${horaDe(pregunta)}, hace 18 min; no cuenta en la ETA`);
+		expect(resumenes().join('\n')).not.toContain('sin actividad');
+	});
+});
