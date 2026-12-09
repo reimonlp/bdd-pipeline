@@ -1,6 +1,6 @@
 // Scenario state for the acceptance suite: a throwaway project directory and the last CLI run.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,21 @@ export interface World {
 	dir: string;
 	/** The last `bdd-pipeline` run, for the Then steps. */
 	last?: Run;
+	/** The pipeline worktree of a project that has one (see the project steps). */
+	worktree?: string;
+	/** Every file of the project and its worktree just before the last When, by absolute path. */
+	antes?: Map<string, string>;
+	/** The HEAD commit just before the last When ('' when there is none). */
+	headAntes?: string;
+	/** Index in the last output's lines of the line the last Then matched. */
+	cursor?: number;
+}
+
+export interface Opciones {
+	/** Working directory of the run; defaults to the project directory. */
+	cwd?: string;
+	/** Extra environment variables for the run. */
+	env?: Record<string, string>;
 }
 
 export interface StepDefinition {
@@ -30,16 +45,16 @@ export interface StepDefinition {
 }
 
 export function createWorld(): World {
-	return { dir: mkdtempSync(join(tmpdir(), 'bdd-pipeline-acceptance-')) };
+	return { dir: realpathSync(mkdtempSync(join(tmpdir(), 'bdd-pipeline-acceptance-'))) };
 }
 
 /** Runs the CLI under test in the scenario's project, isolated from the pipeline that runs the suite. */
-export function runCli(world: World, args: string[]): Run {
+export function runCli(world: World, args: string[], opciones: Opciones = {}): Run {
 	const env = { ...process.env };
 	// The gate and the hook export these for the real project: the CLI under test must find the scenario's config.
 	delete env.BDD_PIPELINE_CONFIG;
 	delete env.CLAUDE_PROJECT_DIR;
-	const r = spawnSync(CLI, args, { cwd: world.dir, encoding: 'utf8', env });
+	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...opciones.env } });
 	world.last = { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 	return world.last;
 }
