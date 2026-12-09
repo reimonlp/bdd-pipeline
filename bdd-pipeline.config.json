@@ -83,7 +83,7 @@
 		"trailer": "^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$",
 		"failureLines": 60,
 		"vars": {
-			"unitTestCommand": "npx vitest run --project unit",
+			"unitTestCommand": "npx vitest run --project unit --bail 1",
 			"testCommand": "npm run --silent acceptance:generate && npx vitest run --project unit && { [ -z \"{{implementedTests}}\" ] || npx vitest run --project acceptance --passWithNoTests {{implementedTests}}; }"
 		},
 		"steps": {
