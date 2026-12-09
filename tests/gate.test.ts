@@ -713,3 +713,36 @@ describe('gate: {{packageTests}} is the generated tests of the package features 
 		expect(llamadas()).toEqual(['npm run aceptacion --silent --']);
 	});
 });
+
+describe('gate: the commit stays inside the role section of the package', () => {
+	/** A package whose ui section allows only src/ui/, and a ui gate with no steps. */
+	function conSuperficie(): void {
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, roles: { ...gate.roles, ui: { steps: [] } } } }));
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(repo, 'docs/pipeline/paquetes/una.md'), '# una\n\n## ui\n\n**Puede editar**: `src/ui/`\n');
+		writeFileSync(join(repo, 'docs/pipeline/pendientes.txt'), 'una\n');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `paquete\n\nBy qa.\n\n${FIRMA}`);
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/una.md\n');
+	}
+
+	it('a file outside the section fails the gate and is named', () => {
+		conSuperficie();
+		commitDe('ui', 'src/otro.txt');
+		const r = correrGate('ui');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE ui: FALLA — el commit toca archivos fuera de tu sección del paquete: src/otro.txt');
+	});
+
+	it('the pending file is inside every section: the role that makes a feature pass takes it out', () => {
+		conSuperficie();
+		commitDe('ui', 'src/ui/vista.ts');
+		writeFileSync(join(repo, 'docs/pipeline/pendientes.txt'), '');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', `una pasa\n\nBy ui.\n\n${FIRMA}`);
+		const r = correrGate('ui');
+		expect(r.salida).toContain('GATE ui: OK');
+		expect(r.codigo).toBe(0);
+	});
+});

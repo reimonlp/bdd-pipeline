@@ -12,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
 import { CODIGO_OCUPADO, tomarBloqueo } from './bloqueo.ts';
@@ -350,11 +350,15 @@ function permitido(archivo: string, rutas: string[]): boolean {
 	return rutas.some((r) => (r.endsWith('/') ? archivo.startsWith(r) : new RegExp(`^${r.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')}$`).test(archivo)));
 }
 
-/** The role's commit touches only what its package section allows (plus the manifests the tools write). */
+/**
+ * The role's commit touches only what its package section allows, plus the manifests the tools write and
+ * the pending file: whichever role makes a feature pass takes it out (the gate only measures, it never commits).
+ */
 function fueraDeSuperficie(rol: string): string | undefined {
 	if (!config.roles.withSurface.includes(rol) && !config.roles.fixedSurfaces[rol]) return undefined;
-	const rutas = superficie(rol);
-	if (!rutas) return undefined;
+	const propias = superficie(rol);
+	if (!propias) return undefined;
+	const rutas = [...propias, relative(process.cwd(), resolve(config.paths.pending))];
 	const fuera = cambiadosDelCommit().filter((f) => !config.gate.toolOwned.some((t) => f.startsWith(t)) && !permitido(f, rutas));
 	return fuera.length > 0 ? `el commit toca archivos fuera de tu sección del paquete: ${fuera.join(', ')}` : undefined;
 }

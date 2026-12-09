@@ -71,7 +71,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `paths.spec`, `paths.pending`, `paths.agents` | The spec the packages quote, the pending-features list, the agent definitions (model frontmatter). |
 | `branches.integration`, `branches.worktree` | Integration branch (merge-base, feature base, core merge) and the shared worktree branch. |
 | `roles.specification`, `roles.implementation` | The ordered chain. |
-| `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. |
+| `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. `paths.pending` is inside every surface: the role that makes a feature pass takes it out. |
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
 | `roles.skippable` | Optional. Per role, the rule that lets `skip` skip it: `emptySurface` (its package section's «Puede editar» line lists no files) and/or `untouched` (the feature changed nothing under these path prefixes). Without it no role is skipped. A skip commit carries `Skipped-By: bdd-pipeline` instead of the author trailer, and the gate checks that it is empty and that the rule holds. |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
