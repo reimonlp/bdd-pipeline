@@ -471,8 +471,11 @@ function correrGate(rol: string): number {
 			console.log(`✓ ${paso.nombre}`);
 		}
 	} finally {
-		// The tools rewrite their manifests when they run; the gate only measures.
+		// The tools rewrite their manifests when they run, and generate rewrites the acceptance files of a .feature
+		// that changed without them; the gate only measures, so whoever owns them regenerates and commits them.
 		correr(`git checkout -- ${config.gate.manifests.join(' ')}`);
+		correr(`git checkout -- ${config.acceptance.generatedDir}`);
+		correr(`git clean -fdq -- ${config.acceptance.generatedDir}`);
 	}
 	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
 	anotarCubierto();

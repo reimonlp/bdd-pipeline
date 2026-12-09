@@ -746,3 +746,34 @@ describe('gate: the commit stays inside the role section of the package', () => 
 		expect(r.codigo).toBe(0);
 	});
 });
+
+describe('gate: the generated acceptance files are restored after the steps', () => {
+	/** A step that regenerates like `generate` after a .feature changed: rewrites a tracked file and adds a new one. */
+	function conGenerar(): void {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = { command: 'echo nuevo > acceptance/generated/una.json && echo nuevo > acceptance/generated/otra.json' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { generar: paso }, roles: { ...gate.roles, qa: { steps: ['generar'] } } } }));
+		commitDeQa('acceptance/generated/una.json');
+	}
+
+	const arbol = () => git(repo, 'status', '--porcelain');
+
+	it('a role that does not own them passes and leaves the tree clean, tracked and new files alike', () => {
+		conGenerar();
+		const antes = readFileSync(join(repo, 'acceptance/generated/una.json'), 'utf8');
+		const r = correrGate();
+		expect(r.salida).toContain('GATE qa: OK');
+		expect(r.codigo).toBe(0);
+		expect(arbol()).toBe('');
+		expect(readFileSync(join(repo, 'acceptance/generated/una.json'), 'utf8')).toBe(antes);
+	});
+
+	it('a failing step restores them too', () => {
+		conGenerar();
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { generar: { command: 'echo nuevo > acceptance/generated/otra.json && false' } }, roles: { ...gate.roles, qa: { steps: ['generar'] } } } }));
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(arbol()).toBe('');
+	});
+});
