@@ -23,3 +23,9 @@ Objective: close the pending items left by the cv viewer-stale-image run. Branch
   - S3: `PLACEHOLDER` lives in src/acceptance/dispatch.ts:10.
   - Risk: item 3 for S1, because it changes how a documented config path resolves; README updated with it.
 - L3 (2026-12-09): T1-T5 done. bdd-pipeline npm test 285 + bb, tsc clean. cv test:ci 84 + 40 hardening. Pending: one independent verifier for T1 (Risk: item 3, a shared config helper changes how a relative path resolves from a linked worktree). Nothing is merged or pushed.
+- L4 (2026-12-09): An independent verifier checked S1-S5 against main (b6be7c0). It found 1 blocker and 5 advisories:
+  - B1: from a worktree, doctor checked relative tools paths in the main checkout.
+  - A1: a linked worktree used as the project lost its own "." (an output change, so treated as a blocker).
+  - A4: an Examples header that follows a description line was not checked.
+  - A2, A3, A5 and A6 are recorded and need no change.
+  The correction b124cc3 adds `rutaDeCheckout`, which resolves only mainCheckout and worktree, and only from the configured worktree. It is covered by 3 config tests and the description-line case. The recheck found B1, A1 and A4 fixed and S1 still fixed. npm test 288 + bb passes and tsc is clean on b124cc3. Not merged or pushed.
