@@ -9,9 +9,13 @@
   },
   "scripts": {
     "check": "tsc",
-    "test": "bb tests/date-mutation.test.clj && vitest run",
+    "test": "bb tests/date-mutation.test.clj && vitest run --project unit",
     "test:clj": "bb tests/date-mutation.test.clj",
-    "test:ts": "vitest run"
+    "test:ts": "vitest run --project unit",
+    "test:unit": "vitest run --project unit",
+    "acceptance:generate": "bdd-pipeline generate",
+    "acceptance": "npm run --silent acceptance:generate && vitest run --project acceptance --passWithNoTests",
+    "acceptance:mutate": "bdd-pipeline acceptance-mutate"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

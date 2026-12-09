@@ -11,5 +11,6 @@
 		"skipLibCheck": true,
 		"types": ["node"]
 	},
-	"include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+	"include": ["src/**/*.ts", "tests/**/*.ts", "acceptance/**/*.ts", "vitest.config.ts"],
+	"exclude": ["acceptance/generated"]
 }
