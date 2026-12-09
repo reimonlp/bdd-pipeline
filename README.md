@@ -60,7 +60,9 @@ the config text: changing either re-runs the steps.
 ## Config schema
 
 Paths starting with `~/` are under `$HOME`; other relative `paths.mainCheckout`
-and `paths.worktree` are relative to the config file. All other paths are
+and `paths.worktree` are relative to the config file, and when that file is the
+copy inside a linked git worktree, relative to the same place in the main
+checkout (so `"."` names the main checkout from both). All other paths are
 relative to the directory where the command runs (the role's worktree).
 
 Templates use `{{name}}`; single braces are left alone. Unknown names are an error.

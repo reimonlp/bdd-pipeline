@@ -1,9 +1,10 @@
 // The project config: every fact of the consumer project (paths, branches,
 // roles, gate steps, tools, models) lives in `bdd-pipeline.config.json` at the
 // project root. See README.md for the schema.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ReglaDeSalto } from './salto.ts';
 
 export const NOMBRE = 'bdd-pipeline.config.json';
@@ -181,7 +182,19 @@ function validarWhen(gate: Record<string, unknown>): void {
 /** `~/x` is under the current HOME; a relative path is relative to the config file. */
 export function rutaDelProyecto(config: Config, ruta: string): string {
 	if (ruta === '~' || ruta.startsWith('~/')) return join(casa(), ruta.slice(1));
-	return isAbsolute(ruta) ? ruta : join(dirname(config.archivo), ruta);
+	return isAbsolute(ruta) ? ruta : join(enElCheckoutPrincipal(dirname(config.archivo)), ruta);
+}
+
+/**
+ * A directory of a linked git worktree, moved to the same place in the main checkout: the worktree carries its
+ * own copy of the config, and `"."` there must still name the main checkout. Elsewhere, the directory itself.
+ */
+function enElCheckoutPrincipal(directorio: string): string {
+	const r = spawnSync('git', ['-C', directorio, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8' });
+	const [raiz, comun] = r.status === 0 ? r.stdout.trim().split('\n') : [];
+	if (!raiz || !comun || basename(comun) !== '.git') return directorio;
+	const principal = dirname(comun);
+	return principal === raiz ? directorio : join(principal, relative(raiz, directorio));
 }
 
 /** Only `~/` expansion, for tool paths passed as argv (no shell to expand them). */

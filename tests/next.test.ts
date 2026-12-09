@@ -357,3 +357,23 @@ describe('reopen: rework after a later role', () => {
 		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
 	});
 });
+
+describe('a config found in a linked worktree', () => {
+	it('resolves a relative mainCheckout to the main checkout, where the package is, not to the worktree copy', () => {
+		const app = join(home, 'app');
+		repoNuevo(app, INICIO);
+		escribirConfig(join(app, 'bdd-pipeline.config.json'), configEjemplo({ paths: { ...(configEjemplo().paths as object), mainCheckout: '.', worktree: '../app-wt' } }));
+		git(app, 'add', '-A');
+		git(app, 'commit', '-q', '-m', 'config');
+		git(app, 'worktree', 'add', '-q', '-b', 'wt/pipeline', join(home, 'app-wt'));
+		mkdirSync(join(app, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(app, PAQUETE), SIN_ESPECIFICAR);
+		mkdirSync(join(home, 'app-wt/tmp'), { recursive: true });
+		writeFileSync(join(home, 'app-wt/tmp/paquete-actual'), `${PAQUETE}\n`);
+		const { BDD_PIPELINE_CONFIG: _c, CLAUDE_PROJECT_DIR: _p, ...entorno } = process.env;
+		const r = spawnSync(process.execPath, [CLI, 'next'], { cwd: join(home, 'app-wt'), encoding: 'utf8', env: { ...entorno, HOME: home } });
+		expect(r.stderr).toBe('');
+		expect(r.status).toBe(0);
+		expect(r.stdout).toContain('SIGUIENTE: spec-writer');
+	});
+});
