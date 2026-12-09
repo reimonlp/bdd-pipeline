@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig } from '../src/config.ts';
+import { TRAILER_INICIAL } from '../src/init.ts';
 import { CLI, directorioTemporal, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -61,6 +62,38 @@ describe('bdd-pipeline init', () => {
 			qa: 'claude-sonnet-5-5 medium'
 		});
 		expect(config.models.geminiNames).toEqual({});
+	});
+
+	it('writes a gate.trailer whose dot before com is escaped once, so the file text carries two backslashes', () => {
+		expect(runInit().codigo).toBe(0);
+		const ruta = join(proyecto, 'bdd-pipeline.config.json');
+		expect(cargarConfig(ruta).gate.trailer).toBe('^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$');
+		const texto = readFileSync(ruta, 'utf8');
+		expect(texto).toContain('<noreply@anthropic\\\\.com>|Google Gemini .+ <noreply@google\\\\.com>');
+		expect(texto).not.toContain('\\\\\\\\.');
+	});
+
+	it('writes the same gate.trailer with every preset and with --force', () => {
+		for (const opciones of [['--preset', 'ts'], ['--preset', 'flutter'], ['--preset', 'python', '--force']]) {
+			expect(runInit('--force', ...opciones).codigo).toBe(0);
+			expect(cargarConfig(join(proyecto, 'bdd-pipeline.config.json')).gate.trailer).toBe(TRAILER_INICIAL);
+		}
+	});
+
+	it('writes a gate.trailer that accepts the Firma line of every configured model and only a literal dot', () => {
+		expect(runInit().codigo).toBe(0);
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		const trailer = new RegExp(config.gate.trailer, 'm');
+		const modelos = [config.models.default, config.models.escalated, ...Object.values(config.agents?.roles ?? {}).map((r) => r.model)];
+		for (const modelo of modelos) {
+			const corto = modelo.replace(/^claude-/, '');
+			const linea = `Co-Authored-By: Claude ${config.models.claudeNames[corto] ?? corto} <noreply@anthropic.com>`;
+			expect(trailer.test(`By core.\n\n${linea}`), linea).toBe(true);
+		}
+		expect(trailer.test('By core.\n\nCo-Authored-By: Google Gemini 2.5 Pro <noreply@google.com>')).toBe(true);
+		expect(trailer.test('By core.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic-com>')).toBe(false);
+		expect(trailer.test('By core.\n\nCo-Authored-By: Google Gemini 2.5 Pro <noreply@google-com>')).toBe(false);
+		expect(trailer.test('By core.')).toBe(false);
 	});
 
 	it('detects git integration branch when in a git repo', () => {

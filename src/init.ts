@@ -7,6 +7,9 @@ import { main as installMain, PLANTILLAS } from './install.ts';
 
 export type Preset = 'ts' | 'flutter' | 'python';
 
+/** The gate.trailer init writes: accepts exactly the Claude and Gemini `Firma:` lines `next` prints (the dot before `com` escaped once). */
+export const TRAILER_INICIAL = '^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$';
+
 const PLANTILLA_PAQUETE = `# <feature>
 
 ## Specs
@@ -180,7 +183,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 		gate: {
 			manifests: ['features'],
 			toolOwned: [],
-			trailer: '^Co-Authored-By: (Claude .+ <noreply@anthropic\\\\.com>|Google Gemini .+ <noreply@google\\\\.com>)$',
+			trailer: TRAILER_INICIAL,
 			failureLines: 60,
 			vars: gateVars,
 			steps: gateSteps,

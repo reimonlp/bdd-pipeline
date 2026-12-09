@@ -1,16 +1,22 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { TRAILER_ROTO } from '../src/doctor.ts';
+import { TRAILER_INICIAL } from '../src/init.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, repoNuevo } from './apoyo.ts';
 
 let proyecto: string;
 let worktree: string;
 
 function runDoctor(...args: string[]) {
+	return runDoctorCon({}, ...args);
+}
+
+function runDoctorCon(extra: NodeJS.ProcessEnv, ...args: string[]) {
 	const env: NodeJS.ProcessEnv = { ...process.env };
 	delete env.BDD_PIPELINE_CONFIG;
-	const r = spawnSync(process.execPath, [CLI, 'doctor', ...args], { cwd: proyecto, encoding: 'utf8', env });
+	const r = spawnSync(process.execPath, [CLI, 'doctor', ...args], { cwd: proyecto, encoding: 'utf8', env: { ...env, ...extra } });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -149,5 +155,90 @@ describe('bdd-pipeline doctor', () => {
 		// Alertas en herramientas inexistentes
 		expect(r.stdout).toContain('mutatorInexistente');
 		expect(r.stdout).toContain('no existe');
+	});
+
+	describe('repair of the broken gate.trailer', () => {
+		/** A healthy project whose config text is `JSON.stringify(config, null, indentacion)` with the given trailer. */
+		function proyectoSano(trailer: string, indentacion: string | number = '\t'): { ruta: string; texto: string } {
+			git(proyecto, 'worktree', 'add', worktree, '-b', 'wt/pipeline');
+			const config = configEjemplo({
+				paths: { mainCheckout: proyecto, worktree, spec: 'docs/spec.md', pending: 'docs/pipeline/pendientes.txt', tmp: 'tmp', agents: '.claude/agents' },
+				branches: { integration: 'v2', worktree: 'wt/pipeline' },
+				tools: {}
+			});
+			config.gate.trailer = trailer;
+			const ruta = join(proyecto, 'bdd-pipeline.config.json');
+			const texto = `${JSON.stringify(config, null, indentacion)}\n`;
+			writeFileSync(ruta, texto);
+			return { ruta, texto };
+		}
+
+		it('the broken value is the one with the doubled escape', () => {
+			expect(TRAILER_ROTO).toBe('^Co-Authored-By: (Claude .+ <noreply@anthropic\\\\.com>|Google Gemini .+ <noreply@google\\\\.com>)$');
+		});
+
+		it('rewrites only the broken trailer value with the one init writes and warns to commit the file', () => {
+			const { ruta, texto } = proyectoSano(TRAILER_ROTO, 2);
+			const r = runDoctor();
+			expect(r.stderr).toBe('');
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain(`! gate.trailer roto en ${ruta}: lo corregí\n    Commiteá el archivo para que el cambio quede en el repo.\n`);
+			expect(readFileSync(ruta, 'utf8')).toBe(texto.replace(JSON.stringify(TRAILER_ROTO), JSON.stringify(TRAILER_INICIAL)));
+		});
+
+		it('repairs the config named by BDD_PIPELINE_CONFIG and does not touch the one in the current directory', () => {
+			const { ruta, texto } = proyectoSano(TRAILER_ROTO);
+			const otro = join(proyecto, 'otro.config.json');
+			writeFileSync(otro, texto);
+			const r = runDoctorCon({ BDD_PIPELINE_CONFIG: otro });
+			expect(r.stdout).toContain(`! gate.trailer roto en ${otro}: lo corregí`);
+			expect(JSON.parse(readFileSync(otro, 'utf8')).gate.trailer).toBe(TRAILER_INICIAL);
+			expect(readFileSync(ruta, 'utf8')).toBe(texto);
+		});
+
+		it('finds nothing broken on a second run', () => {
+			const { ruta } = proyectoSano(TRAILER_ROTO);
+			runDoctor();
+			const reparado = readFileSync(ruta, 'utf8');
+			const r = runDoctor();
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain('gate.trailer');
+			expect(readFileSync(ruta, 'utf8')).toBe(reparado);
+		});
+
+		it.each([
+			['the fixed value', TRAILER_INICIAL],
+			['an empty trailer', ''],
+			['a custom regex', '^By [\\w-]+\\.$'],
+			['an edited copy of the broken value', TRAILER_ROTO.replace('anthropic\\\\.com', 'anthropic\\.com')]
+		])('leaves %s untouched and prints nothing about it', (_caso, trailer) => {
+			const { ruta, texto } = proyectoSano(trailer);
+			const r = runDoctor();
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain('gate.trailer');
+			expect(readFileSync(ruta, 'utf8')).toBe(texto);
+		});
+
+		it('fails with an error and leaves the file as it was when it cannot write it', () => {
+			const { ruta, texto } = proyectoSano(TRAILER_ROTO);
+			chmodSync(ruta, 0o444);
+			const r = runDoctor();
+			expect(r.codigo).toBe(1);
+			expect(r.stdout).toContain(`✗ gate.trailer roto en ${ruta}: no pude corregirlo`);
+			expect(r.stdout).not.toContain('lo corregí');
+			expect(readFileSync(ruta, 'utf8')).toBe(texto);
+		});
+
+		it('does not repair a config that does not load', () => {
+			const { ruta } = proyectoSano(TRAILER_ROTO);
+			const config = JSON.parse(readFileSync(ruta, 'utf8'));
+			delete config.models;
+			const texto = JSON.stringify(config, null, '\t');
+			writeFileSync(ruta, texto);
+			const r = runDoctor();
+			expect(r.codigo).toBe(1);
+			expect(`${r.stdout}${r.stderr}`).not.toContain('gate.trailer');
+			expect(readFileSync(ruta, 'utf8')).toBe(texto);
+		});
 	});
 });

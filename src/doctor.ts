@@ -1,9 +1,10 @@
 // bdd-pipeline doctor — healthcheck and environment diagnostics.
 // Validates config, git branches, worktree link, paths, external tools, and hooks.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto } from './config.ts';
+import { TRAILER_INICIAL } from './init.ts';
 import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
@@ -20,6 +21,29 @@ function correrGit(cwd: string, ...args: string[]): { ok: boolean; salida: strin
 function hayComando(cmd: string): boolean {
 	const r = spawnSync('which', [cmd], { encoding: 'utf8' });
 	return r.status === 0;
+}
+
+/** The gate.trailer the buggy init wrote (the dot before `com` escaped twice): the only value doctor repairs. */
+export const TRAILER_ROTO = '^Co-Authored-By: (Claude .+ <noreply@anthropic\\\\.com>|Google Gemini .+ <noreply@google\\\\.com>)$';
+
+const VALOR_TRAILER = /("trailer"\s*:\s*)("(?:[^"\\]|\\.)*")/g;
+
+/** The config text with the broken gate.trailer value replaced by the one init writes; every other byte stays as it was. */
+export function corregirTrailer(texto: string): string {
+	return texto.replace(VALOR_TRAILER, (completo, clave: string, valor: string) =>
+		JSON.parse(valor) === TRAILER_ROTO ? `${clave}${JSON.stringify(TRAILER_INICIAL)}` : completo
+	);
+}
+
+/** Rewrites the loaded config's broken gate.trailer in place (no commit): a warning when fixed, an error when the file cannot be written, nothing otherwise. */
+function repararTrailer(archivoConfig: string, trailer: string): ItemDiagnostico | undefined {
+	if (trailer !== TRAILER_ROTO) return undefined;
+	try {
+		writeFileSync(archivoConfig, corregirTrailer(readFileSync(archivoConfig, 'utf8')));
+		return { tipo: 'aviso', mensaje: `gate.trailer roto en ${archivoConfig}: lo corregí`, detalle: 'Commiteá el archivo para que el cambio quede en el repo.' };
+	} catch {
+		return { tipo: 'error', mensaje: `gate.trailer roto en ${archivoConfig}: no pude corregirlo` };
+	}
 }
 
 export function main(): number {
@@ -42,6 +66,9 @@ export function main(): number {
 		console.error(`✗ Configuración inválida en ${archivoConfig}: ${(error as Error).message}`);
 		return 1;
 	}
+
+	const trailer = repararTrailer(archivoConfig, config.gate.trailer);
+	if (trailer) items.push(trailer);
 
 	// 1. Git y ramas
 	const gitCheck = correrGit(cwd, 'rev-parse', '--is-inside-work-tree');

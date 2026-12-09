@@ -41,7 +41,7 @@ Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 | `acceptance-mutate <feature> [--level hard\|soft\|full] [--workers n]` | Runs APS gherkin-mutator on one feature, with `--workers`, else `acceptance.mutationWorkers`, else 4 parallel workers. |
 | `init [--force] [--preset ts\|flutter\|python] [--integration <branch>] [--worktree <path>] [--install]` | Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. |
 | `install` | Renders role agents from templates into `paths.agents` and wires the `SubagentStop` hook in `.claude/settings.json`. |
-| `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. |
+| `doctor` | Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. It also repairs, in the loaded config file, the broken `gate.trailer` an earlier `init` wrote (the dot before `com` escaped twice), and warns to commit the file. |
 | `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |
 | `abort [--hard]` / `reset` | Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). |
 | `audit [paquete]` | Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. |
