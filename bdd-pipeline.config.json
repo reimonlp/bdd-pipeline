@@ -94,7 +94,7 @@
 				"command": "npm run --silent test:unit"
 			},
 			"acceptance": {
-				"command": "npm run --silent acceptance:generate && { [ -z \"{{implementedTests}}\" ] || npx vitest run --project acceptance --passWithNoTests {{implementedTests}}; }"
+				"command": "npm run --silent acceptance:generate && npx vitest run --project acceptance --passWithNoTests {{implementedTests}}"
 			},
 			"check": {
 				"command": "npm run --silent check"

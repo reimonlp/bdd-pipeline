@@ -33,6 +33,8 @@ interface Paso {
 	servidores?: Servidor[];
 	/** A crapper step: on failure, the worst functions come from a second run on the existing coverage. */
 	crap?: boolean;
+	/** Why the step does not run: a test list it uses came out empty, and an empty list would make the runner run everything. */
+	omitido?: string;
 }
 
 let config: Config;
@@ -120,6 +122,19 @@ function valores(extra: Record<string, string> = {}) {
 	};
 }
 
+const LISTAS_DE_TESTS = ['implementedTests', 'packageTests'] as const;
+
+/**
+ * The step's command, or why it is skipped: a test list written in the step's own command is its only filter, and a
+ * runner given an empty list runs every test, pending ones included. A var that uses a list keeps its other filters.
+ */
+function comandoDelPaso(plantilla: string, extra: Record<string, string> = {}): { comando: string; omitido?: string } {
+	const valoresDelPaso = valores(extra);
+	const vacias = LISTAS_DE_TESTS.filter((lista) => new RegExp(`\\{\\{\\s*${lista}\\s*\\}\\}`).test(plantilla) && valoresDelPaso[lista]() === '');
+	const omitido = vacias.length > 0 ? `${vacias.map((v) => `{{${v}}}`).join(', ')} no tiene tests` : undefined;
+	return { comando: expandir(plantilla, valoresDelPaso), omitido };
+}
+
 /** Without coverage the mutator marks everything as uncovered and exits 0: a file with sites and no mutant run was not measured. */
 function sinMutantesMedidos(salida: string): string | undefined {
 	// A file with no mutation sites (types and constants only) has nothing to measure; the command prints the scan line instead of a table.
@@ -174,10 +189,11 @@ function servidoresDelPaso(comando: string): Servidor[] {
 
 /** One run of a per-file step: with `reuse`, fingerprinted so an unchanged file that already passed is not repeated. */
 function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, file: string): Paso {
-	const comando = expandir(definicion.command, valores({ file }));
+	const { comando, omitido } = comandoDelPaso(definicion.command, { file });
 	return {
 		nombre: expandir(definicion.name, valores({ file })),
 		comando,
+		omitido,
 		verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
 		reuso: definicion.reuse && existsSync(file) ? huellaDeArchivo(comando, file) : undefined
 	};
@@ -187,7 +203,10 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 	switch (definicion.kind) {
 		case undefined:
 		case 'command':
-			return [{ nombre, comando: expandir(definicion.command, valores()), servidores: definicion.startsServer ? servidoresDelPaso(expandir(definicion.command, valores())) : undefined, crap: definicion.diagnose === 'crap' }];
+		{
+			const { comando, omitido } = comandoDelPaso(definicion.command);
+			return [{ nombre, comando, omitido, servidores: definicion.startsServer ? servidoresDelPaso(comando) : undefined, crap: definicion.diagnose === 'crap' }];
+		}
 		case 'perChangedFile': {
 			const patron = new RegExp(definicion.match);
 			const excluido = definicion.exclude ? new RegExp(definicion.exclude) : undefined;
@@ -464,6 +483,11 @@ function correrGate(rol: string): number {
 	}
 	try {
 		for (const paso of pasos(rol)) {
+			if (paso.omitido) {
+				anotar(rol, `paso ${paso.nombre.slice(0, 80)} omitido: ${paso.omitido}`);
+				console.log(`- ${paso.nombre}: omitido, ${paso.omitido}`);
+				continue;
+			}
 			if (paso.reuso && pasados(rol)[paso.nombre] === paso.reuso) {
 				anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} con este archivo`);
 				console.log(`✓ ${paso.nombre} (already passed with this file)`);

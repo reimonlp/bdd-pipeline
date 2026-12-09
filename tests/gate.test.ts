@@ -705,12 +705,38 @@ describe('gate: {{packageTests}} is the generated tests of the package features 
 		expect(llamadas()).toEqual([`npm run aceptacion --silent -- ${generado('una-a')}`]);
 	});
 
-	it('is empty without a current package and no changed feature', () => {
+	it('without a current package and no changed feature the list is empty, and the step is skipped instead of running unfiltered', () => {
 		conPaquete();
 		rmSync(join(repo, 'tmp/paquete-actual'));
 		commitDeQa('src/otro.txt');
+		const { codigo, salida } = correrGate();
+		expect(codigo).toBe(0);
+		expect(llamadas()).toEqual([]);
+		expect(salida).toContain('- lista: omitido, {{packageTests}} no tiene tests');
+		expect(readFileSync(join(repo, 'tmp/progreso.log'), 'utf8')).toMatch(/qa: gate: paso lista omitido: \{\{packageTests\}\} no tiene tests\n/);
+	});
+
+	it('with every feature pending, {{implementedTests}} is empty and the step is skipped', () => {
+		conPaquete('una-a\nuna-b\nvieja\n');
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		const implementados = { command: 'npm run aceptacion --silent -- {{implementedTests}}' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { implementados }, roles: { ...gate.roles, qa: { steps: ['implementados'] } } } }));
+		commitDeQa('src/otro.txt');
+		const { codigo, salida } = correrGate();
+		expect(codigo).toBe(0);
+		expect(llamadas()).toEqual([]);
+		expect(salida).toContain('- implementados: omitido, {{implementedTests}} no tiene tests');
+	});
+
+	it('a step that uses the list through a var still runs: the var may carry other filters', () => {
+		conPaquete();
+		rmSync(join(repo, 'tmp/paquete-actual'));
+		const gate = configEjemplo().gate as { roles: Record<string, unknown>; vars: Record<string, string> };
+		const lista = { command: '{{correrLista}}' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, vars: { ...gate.vars, correrLista: 'npm run aceptacion --silent -- src/ {{packageTests}}' }, steps: { lista }, roles: { ...gate.roles, qa: { steps: ['lista'] } } } }));
+		commitDeQa('src/otro.txt');
 		expect(correrGate().codigo).toBe(0);
-		expect(llamadas()).toEqual(['npm run aceptacion --silent --']);
+		expect(llamadas()).toEqual(['npm run aceptacion --silent -- src/']);
 	});
 });
 
