@@ -208,8 +208,9 @@ export function rutaDeCheckout(config: Config, ruta: string): string {
 function baseDeLosCheckouts(config: Config): string {
 	const propia = dirname(config.archivo);
 	const r = spawnSync('git', ['-C', propia, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8' });
-	const [raiz, comun] = r.status === 0 ? r.stdout.trim().split('\n') : [];
-	if (!raiz || !comun || basename(comun) !== '.git' || dirname(comun) === raiz) return propia;
+	if (r.status !== 0) return propia;
+	const [raiz, comun] = r.stdout.trim().split('\n');
+	if (basename(comun) !== '.git') return propia;
 	const enElPrincipal = join(dirname(comun), relative(raiz, propia));
 	return real(rutaDesde(enElPrincipal, config.paths.worktree)) === real(raiz) ? enElPrincipal : propia;
 }
