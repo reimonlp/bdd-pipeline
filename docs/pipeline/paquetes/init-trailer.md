@@ -33,16 +33,59 @@
 
 ## Artifacts
 
+- Gherkin: `features/init-trailer.feature` (S1, S2, S3, S4, S5), `features/doctor-trailer-repair.feature` (S6, S7, S8, S9, S10, S11, S12, S13, S14)
+- Scenarios by S#:
+  - init-trailer 1: S1, S2. init-trailer 2, 3: S1, S5 (presets, `--force`). init-trailer 4: S5 (`init` without `--force` still refuses). init-trailer 5: S3 (Examples: the Firma lines for the Opus, Sonnet and Gemini models). init-trailer 6, 7: S1 (the dot only matches a literal `.`). init-trailer 8: S4. init-trailer 9: S4, D11 (the gate does not detect the broken trailer).
+  - doctor-trailer-repair 1: S6, S8, S12. 2: S8 (hand formatting stays byte-identical). 3, 4: S9 (lookup: parent directory, `BDD_PIPELINE_CONFIG`). 5: S9 (the worktree's copy is not touched). 6: S9 (no commit). 7: S13. 8: S11. 9, 10, 11, 12: S7, S12 (fixed, empty, custom, edited copy). 13: S10 (invalid config). 14: S10 (missing config).
+- No scenario for README text: S14 and the README part of S5 are checked by reading `README.md`, which core updates in the same commit (CLAUDE.md).
+- Mutation: only init-trailer 2 and 5 have Examples. The other scenarios carry their regex literals in the step text (a regex with `|` cannot be an Examples cell) or are negative cases whose dithered values would survive.
+
 ### Traceability (@s ↔ test)
 
 ## core
-Allowed edits:
+**Allowed edits**: `src/init.ts`, `src/doctor.ts`, `tests/init.test.ts`, `tests/doctor.test.ts`, `README.md`
+
+**Visible behavior**:
+- `init` writes `gate.trailer` with the parsed value of S1 (file text `\\.`, two backslashes, S2), in every preset and with `--force`.
+- `doctor`, once the config loads (after `Configuración: OK`), checks the loaded file's `gate.trailer`: when its parsed value is exactly the broken one (S6), it rewrites only that value in the file text and adds an `aviso` item `gate.trailer roto en <file>: lo corregí` with the detail `Commiteá el archivo para que el cambio quede en el repo.`; when the write fails, an `error` item `gate.trailer roto en <file>: no pude corregirlo` and the file stays as it was. `<file>` is `archivoConfig`, the same path `Configuración: OK (…)` prints.
+- Any other trailer value: no item, no write.
+
+**Rules**:
+- Byte-identical outside the value (S8): edit the file text, do not re-serialize the parsed config (doctor-trailer-repair 2 uses two-space indentation and one-line arrays).
+- One source for the fixed value: `doctor` writes the same value `init` writes.
+- Do not touch `src/gate.ts` (S4, D11) nor `src/next.ts`.
+- README (CLAUDE.md): the `doctor` row says it also repairs the broken `gate.trailer` (S14); the `gate.trailer` row stays as it is (S5).
 
 ## acceptance
-Allowed edits:
+**Allowed edits**: `acceptance/steps/`, `acceptance/equivalence.ts`
 
-## ui
-Allowed edits:
+**Features to connect**: `features/init-trailer.feature`, `features/doctor-trailer-repair.feature`
+
+**New steps** (every step form is new: these are the repo's first features; quoted values are captures, `<x>` comes from Examples):
+- Conventions: `{dir}` in an expected output line is the absolute path of the scenario's project directory (`world.dir`, as the CLI sees its cwd). "The output" is stdout and stderr of the last run.
+- `Given an empty git repository with an empty .gitignore`: `git init` in `world.dir` plus an empty `.gitignore` (so `init` adds `tmp/` and the gate's lock does not dirty the tree).
+- `Given a project freshly initialized with bdd-pipeline init`: runs `init` with no options in the scenario's repository; it must exit 0.
+- `Given a pipeline project that doctor finds healthy`: a git repo on its integration branch with the pipeline worktree linked on its worktree branch, `docs/spec.md`, the pending file, no tools, and `bdd-pipeline.config.json` at the root written as `init` writes it (tab indentation); `doctor` exits 0 on it.
+- `Given the file "<path>" contains "<text>"`: writes the text verbatim.
+- `Given the gate.trailer of "<path>" is set to parse to "<regex>"`: replaces only the `gate.trailer` value in the file text with the JSON encoding of the regex (each `\` in the step text is written to the file as `\\`), keeping the rest of the text.
+- `Given everything is committed with the message "<msg>"`: `git add -A` and a commit whose message is exactly that.
+- `Given everything is committed with the message "<msg>" and the trailer line "<line>"`: same, the message ends with a blank line and the trailer line.
+- `Given "<path>" is written by hand with two-space indentation and every array on a single line`: rewrites the config (same content) in that formatting, which `JSON.stringify` would not reproduce.
+- `Given "<to>" is a copy of "<from>"`, `Given the pipeline worktree has its own copy of "<path>"`: copies the file (creating directories).
+- `Given "<path>" has no "<section>" section`: removes that top-level key from the file text, leaving the rest.
+- `Given "<path>" is deleted`. `Given "<path>" cannot be written`: read-only file (and directory, if needed for the write to fail).
+- `Given "bdd-pipeline doctor" has already run once`: runs it before the When.
+- `When I run "<command>"`, `When I run "<command>" with the options "<options>"` (options split on spaces), `When I run "<command>" from the subdirectory "<dir>"` (created if missing), `When I run "<command>" with BDD_PIPELINE_CONFIG set to "<path>"` (relative to `world.dir`): `<command>` starts with `bdd-pipeline `, run through `runCli`. Before each When, snapshot the files the Then steps compare and the HEAD commit.
+- `Then the command exits with code <n>`.
+- `Then the output has the line "<line>"`, `Then the next output line is "<line>"` (the line right after the previous match, indentation included), `Then the output does not contain "<text>"`.
+- `Then the gate.trailer of "<path>" parses to "<regex>"`: `JSON.parse` of the file, `gate.trailer` equals the step's text.
+- `Then the text of "<path>" contains "<text>"`.
+- `Then the gate does not reject the commit for its trailer`: the output has no `GATE core: FALLA — ` line (the commit checks passed); a failing step afterwards (`GATE core: FALLA en …`) is expected in a project with no tests.
+- `Then the command left "<path>" unchanged`, `Then the command left the pipeline worktree's "<path>" unchanged`: byte-identical to the snapshot before the When.
+- `Then the command changed only the gate.trailer value in "<path>"`: the text before the When, with only the `gate.trailer` value replaced by the new one, equals the text after.
+- `Then the command made no commit`: HEAD is the same as before the When. `Then git shows "<path>" as modified`: `git status --porcelain` lists it as modified.
+
+**Reuses**: `runCli` and `createWorld` of `acceptance/steps/world.ts` (`runCli` needs a cwd and an extra env for the subdirectory and `BDD_PIPELINE_CONFIG` steps).
 
 ## Log
 
