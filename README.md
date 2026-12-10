@@ -16,6 +16,8 @@ Each role writes, a gate judges, and the next role starts only on green.
 ![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20deps-0-10b981)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-0f172a)](LICENSE)
 
+**English** · [Español](README.es.md)
+
 [Install](#install) ·
 [Quick start](#quick-start) ·
 [How it works](#how-it-works) ·
@@ -136,21 +138,12 @@ implementation roles then take turns in a shared worktree, each one starting
 from the previous role's commit, so the next feature can be specified while the
 current one is implemented.
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 24}}}%%
-flowchart LR
-  subgraph spec ["Specify · main checkout"]
-    direction TB
-    analyst --> sw[spec-writer] --> gw[gherkin-writer]
-  end
-  spec --> ok{{"you approve<br/>the scenarios"}}
-  ok --> impl
-  subgraph impl ["Implement · worktree"]
-    direction TB
-    core --> acceptance --> ui --> cleaner --> architect --> hardener --> qa
-  end
-  impl --> merge[("integration<br/>branch")]
-```
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-chain-dark.svg">
+  <img src="docs/assets/how-chain-light.svg" alt="The chain of roles. Specify, in the main checkout: analyst, spec-writer and gherkin-writer, with a gate after each, then you approve the scenarios. Implement, in a shared worktree: core, acceptance, ui, cleaner, architect, hardener and qa, with a gate after each, then the integration branch." width="820">
+</picture>
+</p>
 
 Every role runs the same loop. When the role stops, the hook runs its gate: the
 steps your config lists for that role, such as tests, acceptance, mutation,
@@ -158,13 +151,12 @@ CRAP, the files the role may touch and its commit trailer. A red gate sends the
 role back with the first failing step; on green, `next` prints the next role's launch prompt.
 No model decides whether a role is done.
 
-```mermaid
-flowchart LR
-  next["bdd-pipeline next"] -->|launch prompt| role["role agent<br/>commits its work"]
-  role -->|stops| gate{"gate"}
-  gate -->|red| role
-  gate -->|green| next
-```
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-loop-dark.svg">
+  <img src="docs/assets/how-loop-light.svg" alt="The loop of a role. bdd-pipeline next prints the launch prompt for the role agent, which commits its work and stops. Its gate runs: red sends the role back with the first failing step, green goes back to next for the next role." width="820">
+</picture>
+</p>
 
 The role list is the project's own (`roles.specification`, `roles.implementation`);
 a project without a UI, like this one, leaves `ui` and `qa` out.
