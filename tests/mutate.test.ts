@@ -112,4 +112,31 @@ if (esMayor(10, 5) !== true) process.exit(1);
 		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
 		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('');
 	});
+	it('mutates only code: never inside strings, templates, regex literals or comments', () => {
+		const codigo = [
+			"const a = 'x + y' + \"<= z\";",
+			'const t = `a - b ${a * 2} c > d`;',
+			'const r = /a+b/.test(a) && true;',
+			'// a + b',
+			'/* a - b',
+			'   c > d */',
+			"const s = 'it\\'s - fine';",
+			'module.exports = { a, t, r, s };',
+			''
+		].join('\n');
+		const archivo = join(proyecto, 'src/lexico.js');
+		writeFileSync(archivo, codigo);
+
+		const r = runMutate('src/lexico.js', '--test-command', 'true');
+
+		expect(r.codigo).toBe(1);
+		expect(r.stdout).toContain('Sitios identificados: 4');
+		expect(r.stdout.split('\n').filter((l) => l.includes('✗'))).toEqual([
+			"  ✗ src/lexico.js:1  aritmética ('+' -> '-')",
+			"  ✗ src/lexico.js:2  aritmética ('*' -> '/')",
+			"  ✗ src/lexico.js:3  booleano ('true' -> 'false')",
+			"  ✗ src/lexico.js:3  lógico ('&&' -> '||')"
+		]);
+		expect(readFileSync(archivo, 'utf8')).toBe(codigo);
+	});
 });

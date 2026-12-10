@@ -45,7 +45,7 @@ Invoke it by path, like `~/Work/vendor/mutator/mutator`:
 | `status` | Shows the active feature, specification and implementation role progress, commits, and gates. |
 | `abort [--hard]` / `reset` | Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). |
 | `audit [paquete]` | Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. |
-| `mutate <archivo> [--max n] [--test-command cmd]` | Zero-dependency token/AST mutation testing engine: verifies test suite assertion strength and kills surviving mutants. It always restores the file: on SIGTERM, SIGINT or SIGHUP it exits 128 + the signal number (143 for SIGTERM) with `interrumpido por <señal>; restauré <archivo>`; when `BDD_PIPELINE_DEADLINE` (epoch ms) has passed before a mutant it exits 124 with `sin tiempo (BDD_PIPELINE_DEADLINE) tras i de n mutantes`. |
+| `mutate <archivo> [--max n] [--test-command cmd]` | Zero-dependency token/AST mutation testing engine: verifies test suite assertion strength and kills surviving mutants. It mutates only code: never inside string, template or regex literals or comments (the `${…}` holes of a template are code). It always restores the file: on SIGTERM, SIGINT or SIGHUP it exits 128 + the signal number (143 for SIGTERM) with `interrumpido por <señal>; restauré <archivo>`; when `BDD_PIPELINE_DEADLINE` (epoch ms) has passed before a mutant it exits 124 with `sin tiempo (BDD_PIPELINE_DEADLINE) tras i de n mutantes`. |
 
 ### Finding the config
 

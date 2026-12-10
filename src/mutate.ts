@@ -38,31 +38,108 @@ const OP_REEMPLAZOS: [RegExp, string, string][] = [
 	[/\|\|/g, '&&', 'lógico']
 ];
 
+/** Characters after which a `/` opens a regex literal instead of dividing. */
+const ANTES_DE_REGEX = new Set('(,=:[!&|?{};+-*%<>~^'.split(''));
+const PALABRAS_ANTES_DE_REGEX = /\b(return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/;
+
+/**
+ * Which characters of the source are code: string, template and regex literals and comments are not, so their
+ * contents are never mutated. The `${…}` holes of a template are code again.
+ */
+export function mascaraDeCodigo(codigo: string): boolean[] {
+	const esCodigo = new Array<boolean>(codigo.length).fill(true);
+	// Each open template remembers the brace depth of its current `${` hole.
+	const plantillas: number[] = [];
+	let llaves = 0;
+	let anterior = '';
+	const literal = (desde: number, hasta: number) => esCodigo.fill(false, desde, Math.min(hasta, codigo.length));
+	let i = 0;
+	const cerrarCadena = (cierre: string) => {
+		let j = i + 1;
+		while (j < codigo.length && codigo[j] !== cierre && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
+		return j + 1;
+	};
+	// The text of a template from `desde` to its end or to its next `${` hole.
+	const recorrerPlantilla = (desde: number) => {
+		let j = desde;
+		while (j < codigo.length && codigo[j] !== '`' && !(codigo[j] === '$' && codigo[j + 1] === '{')) j += codigo[j] === '\\' ? 2 : 1;
+		if (codigo[j] === '`') {
+			literal(desde, j + 1);
+			return j + 1;
+		}
+		literal(desde, j + 2);
+		plantillas.push(llaves);
+		return j + 2;
+	};
+	while (i < codigo.length) {
+		const c = codigo[i];
+		if (c === '/' && codigo[i + 1] === '/') {
+			const fin = codigo.indexOf('\n', i);
+			literal(i, fin === -1 ? codigo.length : fin);
+			i = fin === -1 ? codigo.length : fin;
+		} else if (c === '/' && codigo[i + 1] === '*') {
+			const fin = codigo.indexOf('*/', i + 2);
+			const hasta = fin === -1 ? codigo.length : fin + 2;
+			literal(i, hasta);
+			i = hasta;
+		} else if (c === "'" || c === '"') {
+			const hasta = cerrarCadena(c);
+			literal(i, hasta);
+			i = hasta;
+			anterior = c;
+		} else if (c === '`') {
+			literal(i, i + 1);
+			i = recorrerPlantilla(i + 1);
+			anterior = '`';
+		} else if (c === '/' && (anterior === '' || ANTES_DE_REGEX.has(anterior) || PALABRAS_ANTES_DE_REGEX.test(codigo.slice(0, i).trimEnd()))) {
+			let j = i + 1;
+			let clase = false;
+			while (j < codigo.length && codigo[j] !== '\n' && (clase || codigo[j] !== '/')) {
+				if (codigo[j] === '\\') j++;
+				else if (codigo[j] === '[') clase = true;
+				else if (codigo[j] === ']') clase = false;
+				j++;
+			}
+			j++;
+			while (j < codigo.length && /[a-z]/i.test(codigo[j])) j++;
+			literal(i, j);
+			i = j;
+			anterior = '/re';
+		} else if (c === '}' && plantillas.length > 0 && plantillas[plantillas.length - 1] === llaves) {
+			plantillas.pop();
+			literal(i, i + 1);
+			i = recorrerPlantilla(i + 1);
+			anterior = '`';
+		} else {
+			if (c === '{') llaves++;
+			else if (c === '}') llaves--;
+			if (!/\s/.test(c)) anterior = c;
+			i++;
+		}
+	}
+	return esCodigo;
+}
+
 export function generarMutantes(codigo: string): Mutante[] {
 	const mutantes: Mutante[] = [];
 	const lineas = codigo.split('\n');
+	const esCodigo = mascaraDeCodigo(codigo);
+	let inicio = 0;
 
-	for (let i = 0; i < lineas.length; i++) {
+	for (let i = 0; i < lineas.length; i++, inicio += lineas[i - 1].length + 1) {
 		const numLinea = i + 1;
 		const linea = lineas[i];
-		const trimmed = linea.trim();
 
-		// Ignorar comentarios
-		if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
-			continue;
-		}
+		// Shell and Python comments: the lexer reads JavaScript only.
+		if (linea.trim().startsWith('#')) continue;
 
-		// 1. Operadores y booleanos
+		// 1. Operadores y booleanos, only where the lexer sees code
 		for (const [regex, reemplazo, etiqueta] of OP_REEMPLAZOS) {
 			regex.lastIndex = 0;
 			let match: RegExpExecArray | null;
 			while ((match = regex.exec(linea)) !== null) {
-				// Evitar mutar dentro de strings simples si están entre comillas
 				const pos = match.index;
-				const antes = linea.slice(0, pos);
-				const comillasSimples = (antes.match(/'/g) || []).length % 2 === 1;
-				const comillasDobles = (antes.match(/"/g) || []).length % 2 === 1;
-				if (comillasSimples || comillasDobles) continue;
+				if (!esCodigo[inicio + pos]) continue;
 
 				mutantes.push({
 					linea: numLinea,
@@ -75,8 +152,8 @@ export function generarMutantes(codigo: string): Mutante[] {
 		}
 
 		// 2. Mutación de return: `return <expr>` -> `return undefined` (si no es ya void)
-		if (/^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea)) {
-			const col = linea.indexOf('return ');
+		const col = linea.indexOf('return ');
+		if (col !== -1 && esCodigo[inicio + col] && /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea)) {
 			mutantes.push({
 				linea: numLinea,
 				col,

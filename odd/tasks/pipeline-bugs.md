@@ -12,8 +12,8 @@ Objective: fix the six bdd-pipeline bugs found by the first self-hosted run (ini
 ## Tasks
 - T1 S1 inline — done: RED 3/3 (packageTests empty ran `npm run aceptacion --silent --`; implementedTests with all pending ran unfiltered); design narrowed to lists written in the step's own command after the tareas-hogar mutator step (testCommand var with `src/ tests/hardening/` filters) would have been skipped; GREEN gate+hook+skip 105/105, npm test 349 + bb, tsc; 4097bf6
 - T2 S2 inline — done: RED measured, one unit run with a fresh TMPDIR left 387 `bdd-pipeline-tests-*`; GREEN unit 349 + acceptance 27 left 0 (only node-compile-cache); no committed test (test infrastructure, measured instead); acceptance-mutate's worker threads do not load the setup file and may still leave scenario dirs; cbc42fc
-- T3 S3 inline — done: RED mutate 2/2 failed, gate 1 failed, hook hung (timeout 124); GREEN mutate 5, gate 68, hook 27, config 17; npm test 356 + bb, tsc; setup files drop an inherited BDD_PIPELINE_DEADLINE so tests never run under the hook's deadline; commit below
-- T4 S4 inline — pending
+- T3 S3 inline — done: RED mutate 2/2 failed, gate 1 failed, hook hung (timeout 124); GREEN mutate 5, gate 68, hook 27, config 17; npm test 356 + bb, tsc; setup files drop an inherited BDD_PIPELINE_DEADLINE so tests never run under the hook's deadline; 786935e
+- T4 S4 inline — done: RED 13 sites where 4 are code; lexer mask (`mascaraDeCodigo`) over strings, templates with `${}` holes, regex literals and comments; GREEN mutate 6/6, tsc; on this repo sites drop gate.ts 256→142, init.ts 107→59, mutate.ts 219→132, a sample of the dropped ones were all literals; commit below
 - T5 S5 inline — pending
 - T6 S6 inline — pending
 - T7 promote stable — pending (user's call)
