@@ -12,8 +12,8 @@ Objective: the environment fixes from the retro of the pipeline-bugs session. Br
 ## Tasks
 - T1 S1 inline — done: RED exit 0 (`MUTACIÓN OK`) with a suite failing on the original; GREEN mutate 10/10, tsc; the baseline shares the deadline and signal handling (the signal test is now interrupted in the baseline run); dec9379
 - T2 S2 inline — done: RED no progreso.log; GREEN mutate 12/12 (lines per mutant; none without tmp dir), tsc; 6c795af
-- T3 S3 inline — done: RED 3 (doctor did not repair; the next mutate took the killed run's mutant as its original; a live run was not refused); real SIGKILL in the mutate test; record helpers in src/bloqueo.ts; a live record exits 3 (added: overwriting it would lose the copy); GREEN mutate+doctor+bloqueo 52/52, tsc; commit below
-- T4 S5 S6 inline — pending
+- T3 S3 inline — done: RED 3 (doctor did not repair; the next mutate took the killed run's mutant as its original; a live run was not refused); real SIGKILL in the mutate test; record helpers in src/bloqueo.ts; a live record exits 3 (added: overwriting it would lose the copy); GREEN mutate+doctor+bloqueo 52/52, tsc; 0e3c3e1
+- T4 S5 S6 inline — done: two CLAUDE.md lines (Rules, Tests); agent memory `pkill-self-match`; docs only, no test; commit below
 - T5 S4 inline — pending (push needs the user's OK)
 
 ## Log

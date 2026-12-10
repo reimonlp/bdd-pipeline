@@ -5,6 +5,7 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 ## Rules
 
 - **Never edit the stable copy** (`~/Work/bdd-pipeline-worktrees/stable`): it is the tool that judges your work. The code under change is the checkout you work in.
+- The stable copy reads this repo's `bdd-pipeline.config.json`: config that uses a new option or template value lands after promoting stable (`git -C ~/Work/bdd-pipeline-worktrees/stable checkout --detach main`, the user's call).
 - Node 24+ runs the TypeScript directly: no build step, only erasable syntax (`erasableSyntaxOnly`), imports with the `.ts` extension.
 - No new dependencies.
 - Identifiers and the CLI's user-facing messages are in Spanish (`bdd-pipeline: no encontré …`), matching the existing code. Code comments, docs and commit messages are in English.
@@ -16,4 +17,5 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 - `npm test`: babashka tests, then the Vitest `unit` project (`tests/**/*.test.ts`). The tests spawn the CLI, git and fake tools in temporary directories (helpers in `tests/apoyo.ts`).
 - `npm run acceptance`: generates and runs the `acceptance` project from `features/`. Step handlers live in `acceptance/steps/` and drive the CLI through `runCli` (`acceptance/steps/world.ts`).
 - `npm run check`: `tsc`.
+- `tests/fixtures/tareas-hogar-agents/` is the rendered copy of `templates/agents/`: a template change updates its fixture in the same commit.
 - Test through the public interface (the CLI or the exported function), and assert every observable effect: output, exit code and written files.
