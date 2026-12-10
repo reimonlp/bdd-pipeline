@@ -131,35 +131,39 @@ cannot guess what depends on your paths and tools.
 ## How it works
 
 A feature goes through two chains of roles. The specification roles work in
-the main checkout, so the next feature can be specified while the current one is
-implemented in a shared worktree, each role starting from the previous role's
-commit.
+the main checkout and end with Gherkin scenarios for you to approve. The
+implementation roles then take turns in a shared worktree, each one starting
+from the previous role's commit, so the next feature can be specified while the
+current one is implemented.
 
 ```mermaid
+%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 24}}}%%
 flowchart LR
-  subgraph spec ["Specification · main checkout"]
-    direction LR
+  subgraph spec ["Specify · main checkout"]
+    direction TB
     analyst --> sw[spec-writer] --> gw[gherkin-writer]
   end
-  gw --> ok{{"you approve<br/>the .feature files"}}
-  ok --> core
-  subgraph impl ["Implementation · shared worktree"]
-    direction LR
+  spec --> ok{{"you approve<br/>the scenarios"}}
+  ok --> impl
+  subgraph impl ["Implement · worktree"]
+    direction TB
     core --> acceptance --> ui --> cleaner --> architect --> hardener --> qa
   end
-  qa --> merge[("integration<br/>branch")]
+  impl --> merge[("integration<br/>branch")]
 ```
 
-Every role runs the same loop. The gate is plain code: tests, acceptance,
-mutation, CRAP, surface and trailer checks, as the config lists them for that
-role. No model decides whether a role is done.
+Every role runs the same loop. When the role stops, the hook runs its gate: the
+steps your config lists for that role, such as tests, acceptance, mutation,
+CRAP, the files the role may touch and its commit trailer. A red gate sends the
+role back with the first failing step; on green, `next` prints the next role's launch prompt.
+No model decides whether a role is done.
 
 ```mermaid
 flowchart LR
-  next["bdd-pipeline next"] -- launch prompt --> role["role agent<br/>commits its work"]
-  role -- SubagentStop --> hook["hook runs<br/>gate #lt;rol#gt;"]
-  hook -- "first failing step<br/>(exit 2)" --> role
-  hook -- "GATE #lt;rol#gt;: OK" --> next
+  next["bdd-pipeline next"] -->|launch prompt| role["role agent<br/>commits its work"]
+  role -->|stops| gate{"gate"}
+  gate -->|red| role
+  gate -->|green| next
 ```
 
 The role list is the project's own (`roles.specification`, `roles.implementation`);
