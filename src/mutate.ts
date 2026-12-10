@@ -4,8 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { CODIGO_SIN_TIEMPO, plazo, sinTiempo } from './bloqueo.ts';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
 
 /** The signals of a killed process group: the run stops and restores the file instead of leaving a mutant in the source. */
@@ -237,6 +237,18 @@ export function main(args: string[]): number {
 		if (progreso && existsSync(dirname(progreso))) appendFileSync(progreso, `${new Date().toTimeString().slice(0, 5)} mutate ${archivoRel}: ${mensaje}\n`);
 	};
 
+	// The pipeline's tmp dir records the run, so a killed run's mutant does not become the next run's original.
+	const tmp = progreso && existsSync(dirname(progreso)) ? dirname(progreso) : undefined;
+	if (tmp) {
+		const previa = leerMutacion(tmp);
+		if (previa && estaVivo(previa.pid)) {
+			console.error(`bdd-pipeline mutate: otra corrida (pid ${previa.pid}) está mutando ${previa.archivo}; esperá a que termine`);
+			return CODIGO_OCUPADO;
+		}
+		const restaurada = restaurarMutacionHuerfana(tmp);
+		if (restaurada) console.log(`bdd-pipeline mutate: restauré ${relative(cwd, restaurada.archivo)}, que quedó mutado por una corrida anterior (pid ${restaurada.pid})`);
+	}
+
 	const original = readFileSync(rutaAbs, 'utf8');
 	let candidatos = generarMutantes(original);
 	if (desde !== undefined) {
@@ -277,6 +289,7 @@ export function main(args: string[]): number {
 		return { r, senal: INTERRUPCIONES.find((s) => s === r.signal) };
 	};
 
+	const liberarRegistro = tmp ? registrarMutacion(tmp, rutaAbs, original) : () => {};
 	try {
 		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
 		const base = sinTiempo(limite) ? undefined : correrSuite();
@@ -316,6 +329,7 @@ export function main(args: string[]): number {
 	} finally {
 		// Restauración GARANTIZADA del archivo original
 		writeFileSync(rutaAbs, original);
+		liberarRegistro();
 		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
 	}
 	if (corte) {

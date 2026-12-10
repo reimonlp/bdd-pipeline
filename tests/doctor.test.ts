@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TRAILER_ROTO } from '../src/doctor.ts';
@@ -239,6 +239,33 @@ describe('bdd-pipeline doctor', () => {
 			expect(r.codigo).toBe(1);
 			expect(`${r.stdout}${r.stderr}`).not.toContain('gate.trailer');
 			expect(readFileSync(ruta, 'utf8')).toBe(texto);
+		});
+	});
+	describe('repair of a mutant left behind by a killed mutate', () => {
+		it('restores the file from the copy, removes the record and warns', () => {
+			git(proyecto, 'worktree', 'add', worktree, '-b', 'wt/pipeline');
+			escribirConfig(
+				join(proyecto, 'bdd-pipeline.config.json'),
+				configEjemplo({
+					paths: { mainCheckout: proyecto, worktree, spec: 'docs/spec.md', pending: 'docs/pipeline/pendientes.txt', tmp: 'tmp', agents: '.claude/agents' },
+					branches: { integration: 'v2', worktree: 'wt/pipeline' },
+					tools: {}
+				})
+			);
+			const archivo = join(worktree, 'src/math.js');
+			mkdirSync(join(worktree, 'src'), { recursive: true });
+			mkdirSync(join(worktree, 'tmp'), { recursive: true });
+			writeFileSync(archivo, 'return a - b;\n');
+			writeFileSync(join(worktree, 'tmp/mutando.original'), 'return a + b;\n');
+			const muerto = spawnSync('true').pid;
+			writeFileSync(join(worktree, 'tmp/mutando.json'), JSON.stringify({ pid: muerto, archivo, copia: join(worktree, 'tmp/mutando.original') }));
+
+			const r = runDoctor();
+
+			expect(r.stdout).toContain(`! restauré ${archivo}, que quedó mutado por una corrida de mutate que murió (pid ${muerto})\n`);
+			expect(readFileSync(archivo, 'utf8')).toBe('return a + b;\n');
+			expect(existsSync(join(worktree, 'tmp/mutando.json'))).toBe(false);
+			expect(existsSync(join(worktree, 'tmp/mutando.original'))).toBe(false);
 		});
 	});
 });

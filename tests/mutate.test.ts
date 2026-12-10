@@ -231,4 +231,54 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(existsSync(join(proyecto, 'tmp'))).toBe(false);
 		});
 	});
+	describe('a mutant left behind by a killed run', () => {
+		const original = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		const codeFile = () => join(proyecto, 'src/math.js');
+
+		/** A run killed with SIGKILL (no handler, no finally) while the first mutant is in the file. */
+		function corridaMatada(): void {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			writeFileSync(join(proyecto, 'test.js'), `const { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+			const r = runMutate('src/math.js', '--test-command', "grep -q 'a - b' src/math.js && kill -KILL $PPID; node test.js");
+			expect(r.codigo).toBeNull();
+			expect(readFileSync(codeFile(), 'utf8')).toContain('a - b');
+		}
+
+		it('the next run restores the file first, then measures', () => {
+			corridaMatada();
+
+			const r = runMutate('src/math.js', '--test-command', 'node test.js');
+
+			expect(r.stdout).toMatch(/^bdd-pipeline mutate: restauré src\/math\.js, que quedó mutado por una corrida anterior \(pid \d+\)$/m);
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('MUTACIÓN OK');
+			expect(readFileSync(codeFile(), 'utf8')).toBe(original);
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+			expect(existsSync(join(proyecto, 'tmp/mutando.original'))).toBe(false);
+		});
+
+		it('a finished run leaves no record', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			writeFileSync(join(proyecto, 'test.js'), `const { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+
+			expect(runMutate('src/math.js', '--test-command', 'node test.js').codigo).toBe(0);
+
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+			expect(existsSync(join(proyecto, 'tmp/mutando.original'))).toBe(false);
+		});
+
+		it('refuses while another live run is mutating', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			writeFileSync(join(proyecto, 'tmp/mutando.json'), JSON.stringify({ pid: process.pid, archivo: codeFile(), copia: join(proyecto, 'tmp/mutando.original') }));
+
+			const r = runMutate('src/math.js', '--test-command', 'true');
+
+			expect(r.codigo).toBe(3);
+			expect(r.stderr).toBe(`bdd-pipeline mutate: otra corrida (pid ${process.pid}) está mutando ${codeFile()}; esperá a que termine\n`);
+			expect(readFileSync(codeFile(), 'utf8')).toBe(original);
+		});
+	});
 });

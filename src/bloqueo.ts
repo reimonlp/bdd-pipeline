@@ -6,7 +6,7 @@
 // which blocks the event loop, so a JS handler would not run until the step ended and would
 // replace the default death of the process. A gate killed by a signal leaves a lock whose pid is
 // dead, and the next gate takes it over. A normal exit, a failure or an exception release it.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface Bloqueo {
@@ -89,4 +89,47 @@ export function tomarBloqueo(tmp: string, role: string, pid: number = process.pi
 export function duenoVivo(tmp: string): Bloqueo | undefined {
 	const otro = leerBloqueo(join(tmp, 'gate.lock'));
 	return otro && estaVivo(otro.pid) ? otro : undefined;
+}
+
+/**
+ * The run of `mutate` in progress: <tmp>/mutando.json holds {pid, archivo, copia} and <tmp>/mutando.original the file's
+ * original text. A SIGKILL skips mutate's restore, so the next mutate or doctor finds a record whose pid is dead and puts
+ * the original back.
+ */
+export interface Mutacion {
+	pid: number;
+	archivo: string;
+	copia: string;
+}
+
+const registroDeMutacion = (tmp: string) => join(tmp, 'mutando.json');
+
+export function leerMutacion(tmp: string): Mutacion | undefined {
+	try {
+		const datos = JSON.parse(readFileSync(registroDeMutacion(tmp), 'utf8')) as Partial<Mutacion>;
+		return typeof datos.pid === 'number' && typeof datos.archivo === 'string' && typeof datos.copia === 'string' ? (datos as Mutacion) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Records the run before the first mutant: the copy first, so a record always has its copy. Returns the release. */
+export function registrarMutacion(tmp: string, archivo: string, original: string): () => void {
+	const copia = join(tmp, 'mutando.original');
+	writeFileSync(copia, original);
+	writeFileSync(registroDeMutacion(tmp), JSON.stringify({ pid: process.pid, archivo, copia }));
+	return () => {
+		rmSync(registroDeMutacion(tmp), { force: true });
+		rmSync(copia, { force: true });
+	};
+}
+
+/** Puts back the original of a run whose process died, and removes its record; the run it restored, if any. */
+export function restaurarMutacionHuerfana(tmp: string): Mutacion | undefined {
+	const mutacion = leerMutacion(tmp);
+	if (!mutacion || estaVivo(mutacion.pid)) return undefined;
+	if (existsSync(mutacion.copia)) copyFileSync(mutacion.copia, mutacion.archivo);
+	rmSync(registroDeMutacion(tmp), { force: true });
+	rmSync(mutacion.copia, { force: true });
+	return mutacion;
 }

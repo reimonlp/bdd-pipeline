@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
+import { restaurarMutacionHuerfana } from './bloqueo.ts';
 import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
@@ -68,6 +69,12 @@ export function main(): number {
 
 	const trailer = repararTrailer(archivoConfig, config.gate.trailer);
 	if (trailer) items.push(trailer);
+
+	// mutate runs in either checkout; a SIGKILL leaves its mutant in the source and its record in tmp.
+	for (const checkout of new Set([config.paths.mainCheckout, config.paths.worktree].map((ruta) => rutaDeCheckout(config, ruta)))) {
+		const restaurada = restaurarMutacionHuerfana(join(checkout, config.paths.tmp));
+		if (restaurada) items.push({ tipo: 'aviso', mensaje: `restauré ${restaurada.archivo}, que quedó mutado por una corrida de mutate que murió (pid ${restaurada.pid})` });
+	}
 
 	// 1. Git y ramas
 	const gitCheck = correrGit(cwd, 'rev-parse', '--is-inside-work-tree');
