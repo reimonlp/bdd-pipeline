@@ -188,7 +188,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			roles: {
 				analyst: { checks: ['log'], steps: [] },
 				'spec-writer': { checks: ['log', 'specsQuoted'], steps: [] },
-				'gherkin-writer': { checks: ['log', 'specsQuoted', 'gherkinComplete'], steps: [] },
+				'gherkin-writer': { checks: ['log', 'specsQuoted', 'gherkinComplete', 'traceability'], steps: [] },
 				core: { steps: ['test'] },
 				acceptance: { steps: ['test'] },
 				ui: { steps: ['test'] },

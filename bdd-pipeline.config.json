@@ -139,7 +139,8 @@
 				"checks": [
 					"log",
 					"specsQuoted",
-					"gherkinComplete"
+					"gherkinComplete",
+					"traceability"
 				],
 				"steps": [
 					"gherkin-parser"

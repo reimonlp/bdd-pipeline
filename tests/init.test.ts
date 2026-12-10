@@ -44,6 +44,12 @@ describe('bdd-pipeline init', () => {
 		expect(config.roles.implementation).toEqual(['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa']);
 	});
 
+	it('the gherkin-writer gate checks the traceability it writes', () => {
+		expect(runInit().codigo).toBe(0);
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.gate.roles['gherkin-writer'].checks).toEqual(['log', 'specsQuoted', 'gherkinComplete', 'traceability']);
+	});
+
 	it('gives every role a Claude model and effort sized to what the role demands', () => {
 		expect(runInit().codigo).toBe(0);
 		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));

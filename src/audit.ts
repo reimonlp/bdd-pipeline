@@ -54,7 +54,8 @@ export function main(args: string[]): number {
 		leer(join(tmpPrincipal, 'paquete-actual')) ||
 		leer(join(tmpWorktree, 'paquete-actual'));
 
-	const rutaPaqueteAbs = paqueteRel ? (existsSync(join(principal, paqueteRel)) ? join(principal, paqueteRel) : join(cwd, paqueteRel)) : undefined;
+	// The implementation roles edit the package in the worktree, and the main checkout sees it only after the sync.
+	const rutaPaqueteAbs = paqueteRel ? [worktree, principal, cwd].map((dir) => join(dir, paqueteRel)).find((ruta) => existsSync(ruta)) : undefined;
 
 	const paqueteExiste = Boolean(rutaPaqueteAbs && existsSync(rutaPaqueteAbs));
 	checkpoints.push({

@@ -131,4 +131,39 @@ Gherkin: \`features/login.feature\` (S1)
 		expect(r.stdout).toContain('C4 [FAIL]');
 		expect(r.stdout).toContain('Trazabilidad');
 	});
+	it('reads the package from the worktree when it is there, since the implementation roles edit it before the sync', () => {
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		writeFileSync(join(worktree, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		const sinTrazabilidad = `# login
+
+## Log
+- L1 pedido
+
+## Specs
+- **S1** (§1): «regla 1»
+
+## Artefactos
+Gherkin: \`features/login.feature\` (S1)
+
+## core
+**Puede editar**:
+- \`src/core/login.ts\`
+
+## acceptance
+**Puede editar**:
+- \`test/acceptance/login.dart\`
+
+## ui
+**Puede editar**:
+- \`lib/ui/login.dart\`
+`;
+		writeFileSync(join(principal, PAQUETE), sinTrazabilidad);
+		mkdirSync(join(worktree, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(worktree, PAQUETE), sinTrazabilidad.replace('## core', '### Trazabilidad (@s ↔ test)\n- S1: `tests/login.test.ts`\n\n## core'));
+
+		const r = runAudit();
+
+		expect(r.stdout).toContain('C4 [OK]');
+		expect(r.stdout).toContain('Todos los escenarios (S1) tienen test asignado');
+	});
 });
