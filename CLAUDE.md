@@ -10,7 +10,7 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 - No new dependencies.
 - Identifiers and the CLI's user-facing messages are in Spanish (`bdd-pipeline: no encontré …`), matching the existing code. Code comments, docs and commit messages are in English.
 - One command per module in `src/<command>.ts`, dispatched from `src/cli.ts`. Shared parsing lives in `src/config.ts` and `src/marcadores.ts`.
-- When a command, option, config key or message changes, update the README (command table and config schema) in the same commit.
+- When a command, option, config key or message changes, update the README (command table and config schema) in the same commit. An option whose right value depends on the project (its paths, its tools, its machine) also gets an entry in the README's «Per-project tuning» section.
 
 ## Tests
 

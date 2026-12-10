@@ -77,9 +77,9 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `roles.specification`, `roles.implementation` | The ordered chain. |
 | `roles.withSurface`, `roles.fixedSurfaces` | Roles whose commit is limited by their package section's «Puede editar» line; fixed surfaces for specification roles. `paths.pending` is inside every surface: the role that makes a feature pass takes it out. |
 | `roles.mergesIntegration`, `roles.handoff` | The role told to merge the integration branch; which roles' commit messages go into each prompt. |
-| `roles.skippable` | Optional. Per role, the rule that lets `skip` skip it: `emptySurface` (its package section's «Puede editar» line lists no files) and/or `untouched` (the feature changed nothing under these path prefixes). Without it no role is skipped. A skip commit carries `Skipped-By: bdd-pipeline` instead of the author trailer, and the gate checks that it is empty and that the rule holds. |
+| `roles.skippable` | Optional. Per role, the rule that lets `skip` skip it: `emptySurface` (its package section's «Puede editar» line lists no files) and/or `untouched` (the feature changed nothing under these path prefixes). Without it no role is skipped. A skip commit carries `Skipped-By: bdd-pipeline` instead of the author trailer, and the gate checks that it is empty and that the rule holds. How to choose the rules: [Per-project tuning](#per-project-tuning). |
 | `tools.*` | External tool paths, usable as `{{tools.<name>}}`; `apsBbEdn` is the APS `bb.edn`. |
-| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`; optional `mutationRunner` (`process` or `in-process`, see below) and `mutationWorkers` (a positive integer, default 4; fewer workers use less memory when a full run gets killed). |
+| `acceptance.*` | `featuresDir`, `generatedDir`, `generatedSuffix`, `stepsModule`, `generateCommand` and `runCommand` (argv arrays), `equivalenceModule`, `mutationWorkDir`; optional `mutationRunner` (`process` or `in-process`, see below) and `mutationWorkers` (a positive integer, default 4; fewer workers use less memory when a full run gets killed). How to choose them: [Per-project tuning](#per-project-tuning). |
 | `gate.manifests`, `gate.toolOwned` | Paths restored after the steps (`acceptance.generatedDir` is always restored too, new files included: a step's `generate` rewrites it when a `.feature` changed, and the role that owns it commits it); paths exempt from the surface check. |
 | `gate.trailer` | Multiline regex the role's last commit must match. Empty (`""`): the project asks for no trailer, the gate does not check it and the launch prompt carries no `Firma:` line. |
 | `gate.failureLines` | Output lines shown for a failing step. |
@@ -92,7 +92,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |
 | `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. |
 | `hook.waitMinutes` | Optional (default 45). When the hook's gate is refused because another gate holds the lock, the hook is not a failure: it counts no block, waits (polling every 10 s, one `esperando a otro gate` line per minute in `progreso.log`) and runs the gate again once the lock is free; after this many minutes it exits 2 with `otro gate sigue corriendo tras N min`, still without counting a block. |
-| `hook.gateMinutes` | Optional (default 8). The hook runs the gate with `BDD_PIPELINE_DEADLINE` set this many minutes ahead, so it ends before the agent's stream watchdog kills it. A gate out of time exits 124 (`GATE <rol>: sin tiempo (BDD_PIPELINE_DEADLINE) …`, mutants restored), and the hook lets the role stop without counting a block: `el gate no terminó en N min; dejo parar al rol, el orquestador corre el gate`. |
+| `hook.gateMinutes` | Optional (default 8). The hook runs the gate with `BDD_PIPELINE_DEADLINE` set this many minutes ahead, so it ends before the agent's stream watchdog kills it. A gate out of time exits 124 (`GATE <rol>: sin tiempo (BDD_PIPELINE_DEADLINE) …`, mutants restored), and the hook lets the role stop without counting a block: `el gate no terminó en N min; dejo parar al rol, el orquestador corre el gate`. See [Per-project tuning](#per-project-tuning). |
 
 Step kinds:
 
@@ -173,6 +173,160 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   runner. Handlers must be synchronous, as the runtime already runs them; what they
   print goes to the job's output. A mutant past its timeout ends the thread, and
   the next mutant starts a new one.
+
+## Per-project tuning
+
+Most of a feature's wall time goes to the gate's mutation steps and to the roles themselves. Some savings are built in; the rest depend on the project's paths and tools, so `init` cannot guess them. Go through this section when you adopt the pipeline in a project, and again when a gate or a chain feels slow (`bdd-pipeline eta` shows which roles take longest).
+
+### Built in: nothing to set
+
+- **Reuse.** Per-file and per-package-feature steps skip a file that already passed in this feature (see [Config schema](#config-schema)). It cannot be turned off; delete `<tmp>/gate-pasos-<rol>.json` to force every file to run once.
+- **Stop at the first failure.** `mutate` adds the runner's flag to every run of the test command when it can see the runner (vitest, jest, mocha, pytest, `flutter test`, `dart test`, `go test`).
+- **Only what the feature changed.** `mutate` mutates only the lines changed since the feature base, also when the hardener runs it by hand.
+- **One gate per commit.** A gate that already passed on HEAD says `ya pasó en este commit, no se repite`.
+
+### 1. Let `mutate` see the test runner: `gate.vars.testCommand`
+
+**Saves:** a mutant a test kills stops at that test instead of running the whole suite.
+
+**Set it when:** `mutate` prints `no sé cortar en el primer fallo con «…»`. That happens when the command is a script that hides the runner, such as `npm test` or `make test`.
+
+**How:** call the runner directly, with the same filters the script uses:
+
+```json
+"gate": { "vars": { "testCommand": "npx vitest run --project unit" } }
+```
+
+A compound command works when the runner is visible in one of its parts (`npm run generate --silent && npx vitest run src/`). Keep the full script, if it does more than the tests (lint, build), in the gate's own `test` step and in `agents.vars.unitCommand`, the command the roles use to check they are still green.
+
+**Check:** the `Comando de test:` line of `mutate` shows the flag (for example `--bail 1`), and the `no sé cortar` line is gone.
+
+### 2. Skip the roles that have nothing to do: `roles.skippable`
+
+**Saves:** a whole role run (one agent, from 5 to 60 minutes) when the feature does not touch that role's area.
+
+**Set it when:** some features never touch a role's code: a backend-only feature and the `ui` role, a feature without new domain rules and `cleaner` or `architect`.
+
+**How:** one rule per role. `emptySurface: true` skips the role when its section of the package lists no files on its «Puede editar» line. `untouched: [prefixes]` skips it when the feature changed nothing under those path prefixes.
+
+```json
+"roles": {
+	"skippable": {
+		"core": { "emptySurface": true },
+		"ui": { "emptySurface": true },
+		"cleaner": { "untouched": ["src/lib/core/"] },
+		"architect": { "untouched": ["src/lib/core/"] }
+	}
+}
+```
+
+**Check:** `next` prints `SALTEAR: …` before the launch prompt for a role whose rule holds. `skip <rol>` leaves the empty commit and runs the role's gate; it exits 1 and leaves the branch as it was when the rule does not hold.
+
+**Watch out:** an `untouched` prefix that is too narrow skips a role that had work to do. Use the directory the role owns, not a single file.
+
+### 3. Run an expensive step only when its files change: `when.paths`
+
+**Saves:** a slow step (an end-to-end suite, an emulator, a build) on every commit that does not touch what it checks.
+
+**Set it when:** a step only checks one part of the app, such as a service worker, a native plugin or a migration folder.
+
+**How:** add `when` to the step. An entry ending in `/` matches a directory; any other entry matches one file.
+
+```json
+"pwa-service-worker": {
+	"command": "npx playwright test --project=pwa e2e/pwa-offline.spec.ts",
+	"startsServer": true,
+	"when": { "paths": ["src/service-worker/", "src/lib/adapters/service-worker.ts"] }
+}
+```
+
+**Check:** the gate logs `paso <step> omitido: el commit no toca …` in `progreso.log` when it skips the step.
+
+**Watch out:** the step is skipped only when none of the commits since the last green gate touch those paths. List every path whose change could break what the step checks.
+
+### 4. Narrow the per-file steps: `match`, `exclude`, `skipPending`
+
+**Saves:** mutating files that are not code under test (tests themselves, generated files) or features that are not implemented yet.
+
+**How:** `match` is a regex over each changed file's path. `exclude` drops what `match` lets through. `skipPending: true` drops the features listed in the pending file (`paths.pending`), which have no implementation yet.
+
+```json
+"mutate": {
+	"kind": "perChangedFile",
+	"match": "^src/.+\\.ts$",
+	"exclude": "\\.test\\.ts$",
+	"name": "mutate {{file}}",
+	"command": "bdd-pipeline mutate {{file}} --test-command '{{testCommand}}'"
+}
+```
+
+**Check:** the gate's step lines (`mutate src/…`) name only the files you expect.
+
+### 5. Mutate Gherkin without restarting the runner: `acceptance.mutationRunner`
+
+**Saves:** the test runner's startup on every Gherkin mutant (the `process` runner pays it each time). With `in-process`, each worker loads the steps module once.
+
+**Set it when:** the steps module is TypeScript and its handlers are synchronous. The `ts` preset of `init` already sets it.
+
+**How:**
+
+```json
+"acceptance": { "mutationRunner": "in-process" }
+```
+
+**Check:** `acceptance-mutate` writes `tmp/mutation-runtime.mjs`, and a feature's mutation takes a fraction of its `process` time.
+
+**Watch out:** it does not work with asynchronous handlers or with a Dart or Python steps module; keep `process` (the default) there. A mutant that hangs ends its worker thread, and the next mutant starts a new one.
+
+### 6. Size the Gherkin mutation workers: `acceptance.mutationWorkers`
+
+**Saves:** wall time, with more parallel mutants (default 4; `--workers n` overrides it for one run).
+
+**Set it when:** the machine has more cores and memory to spare, or fewer: each worker holds a test run, and a run killed for lack of memory counts as an error.
+
+**How:**
+
+```json
+"acceptance": { "mutationWorkers": 2 }
+```
+
+**Check:** watch memory during one `acceptance-mutate`; stay below what makes the system swap.
+
+### 7. Reuse the Gherkin mutation results: `acceptance-mutate --level`
+
+**Saves:** mutants whose result is already recorded in the feature's manifest.
+
+**How:** `hard` (the default) reuses a mutant's result when the feature, scenario, background and implementation hash all match. `soft` also reuses it when only the implementation changed. `full` ignores every manifest and runs everything. A gate step with the `nothingLeftToMutate` check at `--level soft` passes as soon as the committed manifest covers the feature.
+
+```json
+"command": "npm run --silent acceptance:mutate -- {{file}} --level soft"
+```
+
+**Watch out:** `soft` trusts results recorded before the implementation changed. The hardener runs `hard` or `full` when it needs a fresh measurement.
+
+### 8. Give the hook's gate enough time: `hook.gateMinutes`
+
+**Saves:** gate runs that end before they finish. Past this many minutes (default 8) the hook lets the role stop and you, or the orchestrator, run the gate by hand.
+
+**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 7.
+
+**How:** raise it, but keep it below the agent's own stream watchdog (about 10 minutes):
+
+```json
+"hook": { "gateMinutes": 9 }
+```
+
+**Check:** `progreso.log` no longer shows `el gate no terminó en N min`.
+
+### Checklist for a new project
+
+1. `bdd-pipeline init --preset <stack>`, then `bdd-pipeline doctor`.
+2. Run `bdd-pipeline mutate <a source file>` once. If it prints `no sé cortar en el primer fallo`, set point 1.
+3. Write `roles.skippable` for the roles some features never touch (point 2).
+4. Add `when.paths` to every step slower than a minute that checks only one area (point 3).
+5. Check `match`, `exclude` and `skipPending` on the per-file steps (point 4).
+6. TypeScript with synchronous handlers: `mutationRunner: "in-process"` (point 5). Size `mutationWorkers` to the machine (point 6).
+7. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
 
 ## Agent templates
 

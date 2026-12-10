@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { TRAILER_INICIAL } from './config.ts';
 import { main as installMain, PLANTILLAS } from './install.ts';
 
@@ -403,5 +404,7 @@ export function main(args: string[]): number {
 		installMain();
 	}
 
+	// The settings that depend on the project's paths and tools: named here so they are not forgotten.
+	console.log(`\najustes por proyecto que init no puede adivinar: ${fileURLToPath(new URL('../README.md', import.meta.url))}#per-project-tuning`);
 	return 0;
 }
