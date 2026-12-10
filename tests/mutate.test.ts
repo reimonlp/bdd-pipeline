@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
@@ -202,5 +202,33 @@ if (esMayor(10, 5) !== true) process.exit(1);
 		expect(r.stdout).not.toContain('MUTACIÓN OK');
 		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('x\n');
 		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+	});
+	describe('progress in progreso.log', () => {
+		function sumarConTest(): void {
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			writeFileSync(join(proyecto, 'test.js'), `const { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+		}
+
+		it('appends one line per mutant when the tmp dir exists, so follow shows it', () => {
+			sumarConTest();
+			mkdirSync(join(proyecto, 'tmp'));
+
+			expect(runMutate('src/math.js', '--test-command', 'node test.js').codigo).toBe(0);
+
+			const lineas = readFileSync(join(proyecto, 'tmp/progreso.log'), 'utf8').trimEnd().split('\n');
+			expect(lineas.map((l) => l.replace(/^\d\d:\d\d /, ''))).toEqual([
+				'mutate src/math.js: 1/2 mutantes (1 muertos, 0 vivos)',
+				'mutate src/math.js: 2/2 mutantes (2 muertos, 0 vivos)'
+			]);
+			expect(lineas.every((l) => /^\d\d:\d\d mutate /.test(l))).toBe(true);
+		});
+
+		it('writes nothing when there is no tmp dir', () => {
+			sumarConTest();
+
+			expect(runMutate('src/math.js', '--test-command', 'node test.js').codigo).toBe(0);
+
+			expect(existsSync(join(proyecto, 'tmp'))).toBe(false);
+		});
 	});
 });

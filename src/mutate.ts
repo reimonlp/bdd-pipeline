@@ -3,8 +3,8 @@
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { CODIGO_SIN_TIEMPO, plazo, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
 
@@ -224,15 +224,18 @@ export function main(args: string[]): number {
 		return 1;
 	}
 
-	let testCommand = testCmdOverride;
-	if (!testCommand) {
-		try {
-			const config = cargarConfig(encontrarConfig(cwd));
-			testCommand = config.gate.vars?.testCommand || 'npm test';
-		} catch {
-			testCommand = 'npm test';
-		}
+	let config: ReturnType<typeof cargarConfig> | undefined;
+	try {
+		config = cargarConfig(encontrarConfig(cwd));
+	} catch {
+		config = undefined;
 	}
+	const testCommand = testCmdOverride || config?.gate.vars?.testCommand || 'npm test';
+	// One line per mutant for the orchestrator's Monitor (bdd-pipeline follow), only where the pipeline keeps its tmp dir.
+	const progreso = config ? join(cwd, config.paths.tmp, 'progreso.log') : undefined;
+	const anotar = (mensaje: string) => {
+		if (progreso && existsSync(dirname(progreso))) appendFileSync(progreso, `${new Date().toTimeString().slice(0, 5)} mutate ${archivoRel}: ${mensaje}\n`);
+	};
 
 	const original = readFileSync(rutaAbs, 'utf8');
 	let candidatos = generarMutantes(original);
@@ -307,6 +310,7 @@ export function main(args: string[]): number {
 				sobrevivientes.push({ mutante, salida: (r.stdout || r.stderr || '').slice(0, 300) });
 				process.stdout.write('S');
 			}
+			anotar(`${i + 1}/${candidatos.length} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
 		}
 		console.log('\n');
 	} finally {
