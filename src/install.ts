@@ -1,6 +1,6 @@
 // bdd-pipeline install — renders the role agents into the project's agents
 // directory and wires the SubagentStop hook in `.claude/settings.json`
-// (see README.md, «Install»). Run it from the project root.
+// (see docs/commands.md, «install»). Run it from the project root.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';

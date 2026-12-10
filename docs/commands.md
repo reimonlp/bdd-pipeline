@@ -1,0 +1,126 @@
+# Commands
+
+The full behavior of each `bdd-pipeline` command. The [README](../README.md#commands) has the one-line summary of each.
+
+
+## Set up a project
+
+<details id="cmd-init">
+<summary><code>init [--force] [--preset ts|flutter|python] [--integration &lt;branch&gt;] [--worktree &lt;path&gt;] [--install]</code></summary>
+
+Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. The `ts` preset runs the Gherkin mutants `in-process` and sets `gate.vars.testCommand` to `npx vitest run`, a runner `mutate` stops at the first failure; the roles' green check (`agents.vars.unitCommand`) stays the gate's `test` step (`npm test`). See [Per-project tuning](tuning.md) for what each project still has to set.
+
+</details>
+
+<details id="cmd-install">
+<summary><code>install</code></summary>
+
+Renders role agents from templates into `paths.agents` and wires the `SubagentStop` hook in `.claude/settings.json`.
+
+</details>
+
+<details id="cmd-doctor">
+<summary><code>doctor</code></summary>
+
+Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. It also repairs, in the loaded config file, the broken `gate.trailer` an earlier `init` wrote (the dot before `com` escaped twice), and warns to commit the file. In both checkouts it restores a file a killed `mutate` left mutated (a `tmp/mutando.json` whose pid is dead) and warns.
+
+</details>
+
+## Drive the chain
+
+<details id="cmd-next">
+<summary><code>next [--opus] [--especificacion]</code></summary>
+
+Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. It follows the worktree's feature (`<tmp>/paquete-actual` of the worktree, else of the main checkout); with `--especificacion`, only the main checkout's feature and its specification roles, so the next feature is specified while the worktree implements the current one: once specified, it says to get it approved and to start its chain after the current feature's sync. `ESTIMADO:` gives the role's median and p90 from its measured runs (active time, without the waits for the user), what it already worked when it resumes (`Lleva …`) and when the rest of the chain would end; `ESPERAS:` lists the waits for the user apart (questions, blocks, the specification approval). Each estimate is recorded in `<tmp>/tiempos.jsonl` for `eta`.
+
+</details>
+
+<details id="cmd-skip">
+<summary><code>skip &lt;rol&gt;</code></summary>
+
+Skips a role with nothing to do, without launching a model: if its `roles.skippable` rule holds, leaves an empty commit `By <rol>.` with the reason and runs the role's gate on it. Exit 1, with the branch as it was, when the rule does not hold or the gate fails.
+
+</details>
+
+<details id="cmd-reopen">
+<summary><code>reopen &lt;rol&gt;</code></summary>
+
+Rework after a later role (usually qa) found something: `next` launches `<rol>` again and then the roles after it, each needing a commit after the reopen (empty with `--allow-empty` when it has nothing to change). `abort` clears it.
+
+</details>
+
+<details id="cmd-abort">
+<summary><code>abort [--hard] / reset</code></summary>
+
+Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package).
+
+</details>
+
+## Watch progress
+
+<details id="cmd-follow">
+<summary><code>follow &lt;rol&gt; [min] [--continuar]</code></summary>
+
+Streams the role's `progreso.log` and, every 5 minutes, a summary only when something changed (a test counter, or a `<tmp>/*.log` written since the follow started); a role past its estimate with no change says `sin actividad desde hace N min`, at most every 15 minutes. «Last news» is the newest modification among `progreso.log` and those logs. With `--continuar`, if nobody followed for over an hour the elapsed clock starts again. For a Monitor. It prints the role's `gate OK, permitiendo cierre del rol` line when it is appended after the follow started (or while nobody followed, with `--continuar`) and then exits 0; a line from before the follow, another role's line, a failed or waiting gate or a `no corro el gate` line does not end it. The summary ends with the ETA of the role (by its active time) and of the chain after it; a role that stopped with `QUESTION` or `BLOCKED` says `esperando tu respuesta (…) desde las HH:MM, hace N min; no cuenta en la ETA` instead of `sin actividad`.
+
+</details>
+
+<details id="cmd-status">
+<summary><code>status</code></summary>
+
+Shows the active feature, specification and implementation role progress, commits, and gates. Each role line ends with its ETA after ` · `, then `ETA de la cadena: …` (without the waits for the user) and `Esperas por vos (aparte de la ETA): …` when there are any.
+
+</details>
+
+<details id="cmd-eta">
+<summary><code>eta [rol] [--ultimas N]</code></summary>
+
+Estimate against actual: the last N (default 5) measured runs of each chain role, or of one, from the DONE stops in `tmp/tiempos.jsonl` of both checkouts. Each line gives the estimate `next` announced, the active minutes, the error in minutes and percent, and the user waits apart; each role ends with its mean absolute error. A role outside the chain or a bad `--ultimas` exits 1 with the usage.
+
+</details>
+
+## Check the work
+
+<details id="cmd-gate">
+<summary><code>gate &lt;rol&gt;</code></summary>
+
+Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step; exit 3 when another gate holds the lock (see below).
+
+</details>
+
+<details id="cmd-hook">
+<summary><code>hook</code></summary>
+
+`SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. If the role's `<tmp>/reporte-<rol>.txt` starts with `STATUS: QUESTION` or `STATUS: BLOCKED` and is newer than HEAD's commit, it does not run the gate, counts no block and exits 0 (a stale report or any other first line changes nothing). Each stop (DONE with a green gate, QUESTION, BLOCKED, or the block limit) is appended to `<tmp>/tiempos.jsonl` with its working interval, taken from the subagent's transcript: the record behind the ETA and `eta`.
+
+</details>
+
+<details id="cmd-audit">
+<summary><code>audit [paquete]</code></summary>
+
+Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. It reads the package from the worktree when it is there, else from the main checkout, since the implementation roles edit it before the sync.
+
+</details>
+
+<details id="cmd-mutate">
+<summary><code>mutate &lt;archivo&gt; [--max n] [--since ref] [--test-command cmd]</code></summary>
+
+Zero-dependency token/AST mutation testing engine: verifies test suite assertion strength and kills surviving mutants. It keeps only the mutants on lines added or changed (`git diff -U0`) since the feature base, the same one the gate uses (the base recorded for the current package, else the merge-base with `branches.integration`), and says `Líneas cambiadas desde <sha> (base de la feature)`; `--since <ref>` takes another base, and an unknown ref exits 1. Without a config or a git base it mutates the whole file. Every run of the test command stops at the first failing test when it names a known runner, since a mutant only needs the suite to fail: right after the runner it adds `--bail 1` (vitest), `--bail` (jest, mocha), `-x` (pytest), `--fail-fast` (`flutter test`, `dart test`) or `-failfast` (`go test`), unless the flag is already written. A command that hides its runner (a script such as `npm test`) runs as written, with one `no sé cortar en el primer fallo con «…»` line. Before the first mutant it runs the test command on the original file: a suite that already fails exits 1 with `la suite falla sin mutantes (exit N): no hay nada que medir` and the suite's last lines, since every mutant would count as killed. When the config's tmp dir exists, the run is recorded in `tmp/mutando.json` with a copy of the original (`tmp/mutando.original`): a later run whose record has a dead pid restores the file first (`restauré <archivo>, que quedó mutado por una corrida anterior (pid N)`), and a live one makes it exit 3 (`otra corrida (pid N) está mutando …`). Each mutant also appends `HH:MM mutate <archivo>: i/n mutantes (k muertos, s vivos)` to `progreso.log`, so `follow` shows the run. It mutates only code: never inside string, template or regex literals or comments (the `${…}` holes of a template are code). It always restores the file: on SIGTERM, SIGINT or SIGHUP it exits 128 + the signal number (143 for SIGTERM) with `interrumpido por <señal>; restauré <archivo>`; when `BDD_PIPELINE_DEADLINE` (epoch ms) has passed before a mutant it exits 124 with `sin tiempo (BDD_PIPELINE_DEADLINE) tras i de n mutantes`.
+
+</details>
+
+## Acceptance (APS)
+
+<details id="cmd-generate">
+<summary><code>generate</code></summary>
+
+Parses each feature to IR with the APS `gherkin-parser` and writes its Vitest entrypoint (see [Acceptance](acceptance.md)).
+
+</details>
+
+<details id="cmd-acceptance-mutate">
+<summary><code>acceptance-mutate &lt;feature&gt; [--level hard|soft|full] [--workers n]</code></summary>
+
+Runs APS gherkin-mutator on one feature, with `--workers`, else `acceptance.mutationWorkers`, else 4 parallel workers.
+
+</details>

@@ -61,9 +61,9 @@ describe('bdd-pipeline init', () => {
 	it('ends by pointing at the per-project tuning init cannot guess', () => {
 		const r = runInit();
 		expect(r.codigo).toBe(0);
-		const linea = /^ajustes por proyecto que init no puede adivinar: (.+)#per-project-tuning$/m.exec(r.stdout);
+		const linea = /^ajustes por proyecto que init no puede adivinar: (.+\/docs\/tuning\.md)$/m.exec(r.stdout);
 		expect(linea).not.toBeNull();
-		expect(readFileSync(linea![1], 'utf8')).toContain('\n## Per-project tuning\n');
+		expect(readFileSync(linea![1], 'utf8')).toMatch(/^# Per-project tuning\n/);
 	});
 
 	it('the gherkin-writer gate checks the traceability it writes', () => {

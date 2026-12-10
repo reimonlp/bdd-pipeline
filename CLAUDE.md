@@ -1,6 +1,6 @@
 # bdd-pipeline
 
-A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role sequencing and progress following for a BDD multi-role agent pipeline. This repository is developed with its own pipeline: see README "Self-hosting".
+A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role sequencing and progress following for a BDD multi-role agent pipeline. This repository is developed with its own pipeline: see `docs/self-hosting.md`.
 
 ## Rules
 
@@ -10,7 +10,7 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 - No new dependencies.
 - Identifiers and the CLI's user-facing messages are in Spanish (`bdd-pipeline: no encontré …`), matching the existing code. Code comments, docs and commit messages are in English.
 - One command per module in `src/<command>.ts`, dispatched from `src/cli.ts`. Shared parsing lives in `src/config.ts` and `src/marcadores.ts`.
-- When a command, option, config key or message changes, update the README (command table and config schema) in the same commit. An option whose right value depends on the project (its paths, its tools, its machine) also gets an entry in the README's «Per-project tuning» section.
+- When a command, option, config key or message changes, update the docs in the same commit: the command's entry in `docs/commands.md` (and its one-line row in the README's command table when the command is new or its purpose changes), and the key's row in `docs/config.md`. An option whose right value depends on the project (its paths, its tools, its machine) also gets an entry in `docs/tuning.md`. The README is the landing page: keep reference detail out of it.
 
 ## Tests
 

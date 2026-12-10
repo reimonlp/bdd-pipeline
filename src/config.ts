@@ -1,6 +1,6 @@
 // The project config: every fact of the consumer project (paths, branches,
 // roles, gate steps, tools, models) lives in `bdd-pipeline.config.json` at the
-// project root. See README.md for the schema.
+// project root. See docs/config.md for the schema.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';

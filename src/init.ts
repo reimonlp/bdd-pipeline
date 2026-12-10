@@ -405,6 +405,6 @@ export function main(args: string[]): number {
 	}
 
 	// The settings that depend on the project's paths and tools: named here so they are not forgotten.
-	console.log(`\najustes por proyecto que init no puede adivinar: ${fileURLToPath(new URL('../README.md', import.meta.url))}#per-project-tuning`);
+	console.log(`\najustes por proyecto que init no puede adivinar: ${fileURLToPath(new URL('../docs/tuning.md', import.meta.url))}`);
 	return 0;
 }

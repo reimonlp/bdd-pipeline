@@ -1,4 +1,4 @@
-// bdd-pipeline <command> [args...] — the single entry point (see README.md).
+// bdd-pipeline <command> [args...] — the single entry point (see docs/commands.md).
 const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number | void | Promise<number | void> }>> = {
 	gate: () => import('./gate.ts'),
 	next: () => import('./next.ts'),
