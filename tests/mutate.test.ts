@@ -188,4 +188,19 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(r.stdout).not.toContain('Sitios identificados');
 		});
 	});
+	it('refuses to measure when the suite already fails on the original code', () => {
+		const codeFile = join(proyecto, 'src/math.js');
+		const originalCode = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		writeFileSync(codeFile, originalCode);
+		writeFileSync(join(proyecto, 'test.js'), `require('node:fs').appendFileSync('corridas', 'x\\n');\nconst { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 5) { console.log('esperaba 5'); process.exit(1); }\n`);
+
+		const r = runMutate('src/math.js', '--test-command', 'node test.js');
+
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toMatch(/^bdd-pipeline mutate: la suite falla sin mutantes \(exit 1\): no hay nada que medir$/m);
+		expect(r.stderr).toContain('esperaba 5');
+		expect(r.stdout).not.toContain('MUTACIÓN OK');
+		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('x\n');
+		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+	});
 });

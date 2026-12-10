@@ -269,8 +269,21 @@ export function main(args: string[]): number {
 	const ignorar = () => {};
 	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
 
+	const correrSuite = () => {
+		const r = spawnSync('bash', ['-c', testCommand], { cwd, encoding: 'utf8' });
+		return { r, senal: INTERRUPCIONES.find((s) => s === r.signal) };
+	};
+
 	try {
-		for (let i = 0; i < candidatos.length; i++) {
+		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
+		const base = sinTiempo(limite) ? undefined : correrSuite();
+		if (base?.senal) corte = { codigo: 128 + constants.signals[base.senal], motivo: `interrumpido por ${base.senal}` };
+		else if (base && base.r.status !== 0) {
+			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.r.status}): no hay nada que medir`);
+			console.error(`${base.r.stdout ?? ''}${base.r.stderr ?? ''}`.trimEnd().split('\n').slice(-20).join('\n'));
+			return 1;
+		}
+		for (let i = 0; i < candidatos.length && !corte; i++) {
 			if (sinTiempo(limite)) {
 				corte = { codigo: CODIGO_SIN_TIEMPO, motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${i} de ${candidatos.length} mutantes` };
 				break;
@@ -280,8 +293,7 @@ export function main(args: string[]): number {
 			writeFileSync(rutaAbs, mutado);
 
 			// Correr test suite
-			const r = spawnSync('bash', ['-c', testCommand], { cwd, encoding: 'utf8' });
-			const senal = INTERRUPCIONES.find((s) => s === r.signal);
+			const { r, senal } = correrSuite();
 			if (senal) {
 				corte = { codigo: 128 + constants.signals[senal], motivo: `interrumpido por ${senal}` };
 				break;
