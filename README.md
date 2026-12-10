@@ -359,8 +359,10 @@ reproduces the tareas-hogar pipeline exactly, for instance:
 
 ## Built with bdd-pipeline
 
-A project developed through this pipeline can show the mark
-([`docs/assets/logo.svg`](docs/assets/logo.svg)) next to its other badges. This
+A project developed through this pipeline can show the mark next to its other badges:
+[`docs/assets/logo.svg`](docs/assets/logo.svg) (dark plate, for light backgrounds) and
+[`docs/assets/logo-light.svg`](docs/assets/logo-light.svg) (light plate, for dark backgrounds).
+It stays legible down to 16px. This
 repository is private, so a link to it does not load elsewhere: copy the file into
 the project and reference the copy.
 
