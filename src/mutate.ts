@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
+import { commitBaseDeLaFeature, usar } from './gate.ts';
 
 /** The signals of a killed process group: the run stops and restores the file instead of leaving a mutant in the source. */
 const INTERRUPCIONES = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
@@ -281,6 +282,12 @@ export function main(args: string[]): number {
 
 	const original = readFileSync(rutaAbs, 'utf8');
 	let candidatos = generarMutantes(original);
+	// In a pipeline project the gate measures what the feature changed: without --since, so does a manual run.
+	if (desde === undefined && config) {
+		usar(config);
+		desde = commitBaseDeLaFeature();
+		if (desde) console.log(`Líneas cambiadas desde ${desde.slice(0, 7)} (base de la feature)`);
+	}
 	if (desde !== undefined) {
 		const cambios = lineasCambiadas(rutaAbs, desde, cwd);
 		if ('error' in cambios) {

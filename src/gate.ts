@@ -68,6 +68,12 @@ function baseDeLaFeature(): string {
 	return `$(git merge-base ${config.branches.integration} HEAD)`;
 }
 
+/** The feature base as a commit id, for commands that run outside the gate (`mutate`); undefined when git cannot tell it. */
+export function commitBaseDeLaFeature(): string | undefined {
+	const r = spawnSync('bash', ['-c', `git rev-parse --verify --quiet "${baseDeLaFeature()}^{commit}"`], { encoding: 'utf8' });
+	return r.status === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : undefined;
+}
+
 /** Files changed since the feature started. */
 export function cambiados(): string[] {
 	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);

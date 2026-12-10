@@ -327,4 +327,68 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(r.stdout.split('\n').filter((l) => l.includes('no sé cortar'))).toEqual(['bdd-pipeline mutate: no sé cortar en el primer fallo con «node test.js»: cada mutante corre la suite entera']);
 		});
 	});
+	describe('without --since it mutates only what the feature changed', () => {
+		const archivo = () => join(proyecto, 'src/calc.js');
+		const base = ['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}', ''].join('\n');
+		const commit = (mensaje: string) => {
+			git(proyecto, 'add', 'src/calc.js');
+			git(proyecto, 'commit', '-q', '-m', mensaje);
+			return git(proyecto, 'rev-parse', 'HEAD');
+		};
+
+		/** The integration branch (v2 in the example config) at the base; the worktree branch changes line 2, then line 5. */
+		function feature(): { despuesDeLinea2: string } {
+			git(proyecto, 'init', '-q', '-b', 'v2');
+			writeFileSync(join(proyecto, '.gitignore'), 'tmp/\n');
+			writeFileSync(archivo(), base);
+			commit('base');
+			git(proyecto, 'checkout', '-q', '-b', 'wt');
+			writeFileSync(archivo(), base.replace('x + 1', 'x + 2'));
+			const despuesDeLinea2 = commit('linea 2');
+			writeFileSync(archivo(), base.replace('x + 1', 'x + 2').replace('x * 2', 'x * 3'));
+			commit('linea 5');
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+			return { despuesDeLinea2 };
+		}
+		const sobrevivientes = (stdout: string) => [...new Set(stdout.split('\n').filter((l) => l.includes('✗')).map((l) => /calc\.js:(\d+)/.exec(l)![1]))];
+
+		it('takes the merge-base with the integration branch', () => {
+			feature();
+
+			const r = runMutate('src/calc.js', '--test-command', 'true');
+
+			expect(r.stdout).toContain(`Líneas cambiadas desde ${git(proyecto, 'rev-parse', '--short', 'v2')} (base de la feature)`);
+			expect(sobrevivientes(r.stdout)).toEqual(['2', '5']);
+		});
+
+		it('takes the base recorded for the current package over the merge-base', () => {
+			const { despuesDeLinea2 } = feature();
+			writeFileSync(join(proyecto, 'tmp/paquete-actual'), 'docs/p.md\n');
+			writeFileSync(join(proyecto, 'tmp/base-de-feature'), `docs/p.md\n${despuesDeLinea2}\n`);
+
+			const r = runMutate('src/calc.js', '--test-command', 'true');
+
+			expect(r.stdout).toContain(`Líneas cambiadas desde ${despuesDeLinea2.slice(0, 7)} (base de la feature)`);
+			expect(sobrevivientes(r.stdout)).toEqual(['5']);
+		});
+
+		it('an explicit --since wins over the feature base', () => {
+			feature();
+
+			const r = runMutate('src/calc.js', '--since', 'HEAD~1', '--test-command', 'true');
+
+			expect(r.stdout).not.toContain('base de la feature');
+			expect(sobrevivientes(r.stdout)).toEqual(['5']);
+		});
+
+		it('outside a git repo it mutates the whole file', () => {
+			writeFileSync(archivo(), base);
+
+			const r = runMutate('src/calc.js', '--test-command', 'true');
+
+			expect(r.stdout).not.toContain('Líneas cambiadas');
+			expect(sobrevivientes(r.stdout)).toEqual(['2', '5']);
+			expect(r.stdout).toContain('Sitios identificados: 4');
+		});
+	});
 });
