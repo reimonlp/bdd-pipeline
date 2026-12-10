@@ -178,6 +178,35 @@ function lineasCambiadas(archivo: string, ref: string, cwd: string): { lineas: S
 	return { lineas };
 }
 
+/** Each known runner, the words that invoke it, its stop-at-the-first-failure flag and how that flag may already be written. */
+const CORTES: { runner: RegExp; flag: string; yaEsta: RegExp }[] = [
+	{ runner: /\bvitest(?:\s+run)?\b/, flag: '--bail 1', yaEsta: /(^|\s)--bail\b/ },
+	{ runner: /\bjest\b/, flag: '--bail', yaEsta: /(^|\s)--bail\b/ },
+	{ runner: /\bmocha\b/, flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/ },
+	{ runner: /\bpytest\b/, flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/ },
+	{ runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/ },
+	{ runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/ }
+];
+
+/**
+ * The test command with each known runner told to stop at its first failing test: a mutant only needs the suite to
+ * fail, so the rest of the run is wasted. The flag goes right after the runner's words (go reads flags before its
+ * packages). A command that names no known runner (a script such as `npm test`) stays as written.
+ */
+export function conCorteAlPrimerFallo(comando: string): { comando: string; reconocido: boolean } {
+	let reconocido = false;
+	const partes = comando.split(/(\s*(?:&&|\|\||;|\|)\s*)/).map((parte) => {
+		const corte = CORTES.find(({ runner }) => runner.test(parte));
+		if (!corte) return parte;
+		reconocido = true;
+		if (corte.yaEsta.test(parte)) return parte;
+		const encontrado = corte.runner.exec(parte)!;
+		const fin = encontrado.index + encontrado[0].length;
+		return `${parte.slice(0, fin)} ${corte.flag}${parte.slice(fin)}`;
+	});
+	return { comando: partes.join(''), reconocido };
+}
+
 export function aplicarMutante(codigo: string, mutante: Mutante): string {
 	const lineas = codigo.split('\n');
 	const idx = mutante.linea - 1;
@@ -230,7 +259,8 @@ export function main(args: string[]): number {
 	} catch {
 		config = undefined;
 	}
-	const testCommand = testCmdOverride || config?.gate.vars?.testCommand || 'npm test';
+	const comandoEscrito = testCmdOverride || config?.gate.vars?.testCommand || 'npm test';
+	const { comando: testCommand, reconocido } = conCorteAlPrimerFallo(comandoEscrito);
 	// One line per mutant for the orchestrator's Monitor (bdd-pipeline follow), only where the pipeline keeps its tmp dir.
 	const progreso = config ? join(cwd, config.paths.tmp, 'progreso.log') : undefined;
 	const anotar = (mensaje: string) => {
@@ -275,6 +305,7 @@ export function main(args: string[]): number {
 	console.log(`\n--- Mutación Nativa bdd-pipeline (${archivoRel}) ---`);
 	console.log(`Sitios identificados: ${candidatos.length}`);
 	console.log(`Comando de test: ${testCommand}\n`);
+	if (!reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${comandoEscrito}»: cada mutante corre la suite entera\n`);
 
 	let muertos = 0;
 	let sobrevivientes: { mutante: Mutante; salida: string }[] = [];

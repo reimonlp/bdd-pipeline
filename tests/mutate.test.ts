@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
@@ -279,6 +279,52 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(r.codigo).toBe(3);
 			expect(r.stderr).toBe(`bdd-pipeline mutate: otra corrida (pid ${process.pid}) está mutando ${codeFile()}; esperá a que termine\n`);
 			expect(readFileSync(codeFile(), 'utf8')).toBe(original);
+		});
+	});
+	describe('every run stops at the first failing test when the runner is known', () => {
+		/** A fake runner on PATH: logs its arguments, then runs the real test. */
+		function runnerFalso(nombre: string): void {
+			const ruta = join(proyecto, 'bin', nombre);
+			writeFileSync(ruta, `#!/bin/bash\necho "$@" >> ${join(proyecto, 'args')}\nexec node ${join(proyecto, 'test.js')}\n`);
+			chmodSync(ruta, 0o755);
+		}
+		function sumarConTest(): void {
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			writeFileSync(join(proyecto, 'test.js'), `const { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+		}
+		const conRunners = (...args: string[]) => runMutateCon({ PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` }, ...args);
+		const llamadas = () => readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
+
+		it.each([
+			['vitest', 'vitest run --project unit src/', 'run --bail 1 --project unit src/'],
+			['vitest', 'vitest --project unit', '--bail 1 --project unit'],
+			['jest', 'jest tests/', '--bail tests/'],
+			['mocha', 'mocha tests/', '--bail tests/'],
+			['pytest', 'pytest tests/', '-x tests/'],
+			['flutter', 'flutter test test/', 'test --fail-fast test/'],
+			['dart', 'dart test test/', 'test --fail-fast test/'],
+			['go', 'go test ./...', 'test -failfast ./...'],
+			['vitest', 'true && vitest run src/', 'run --bail 1 src/'],
+			['vitest', 'vitest run --bail 3 src/', 'run --bail 3 src/'],
+			['pytest', 'pytest --exitfirst tests/', '--exitfirst tests/']
+		])('%s: «%s» runs as «%s»', (runner, comando, esperado) => {
+			runnerFalso(runner);
+			sumarConTest();
+
+			const r = conRunners('src/math.js', '--test-command', comando);
+
+			expect(r.codigo).toBe(0);
+			expect(llamadas()).toEqual([esperado, esperado, esperado]);
+			expect(r.stdout).not.toContain('no sé cortar');
+		});
+
+		it('a command whose runner it cannot see runs as written and says so once', () => {
+			sumarConTest();
+
+			const r = runMutate('src/math.js', '--test-command', 'node test.js');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout.split('\n').filter((l) => l.includes('no sé cortar'))).toEqual(['bdd-pipeline mutate: no sé cortar en el primer fallo con «node test.js»: cada mutante corre la suite entera']);
 		});
 	});
 });
