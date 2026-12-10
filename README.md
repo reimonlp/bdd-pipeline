@@ -208,6 +208,8 @@ npm test        # bb date-mutation tests, then Vitest
 npm run check   # tsc type check
 ```
 
+CI (`.github/workflows/ci.yml`) runs `npm run check` and `npm test` on every push to `main` and every pull request. The tests that need the APS checkout in `~/Work/vendor` skip themselves there, and `npm run acceptance` stays local because it calls the `bdd-pipeline` on `PATH`.
+
 ## Self-hosting
 
 This repository is developed with its own pipeline (`bdd-pipeline.config.json`
