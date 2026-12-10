@@ -14,7 +14,8 @@
 // through the gaps between commits.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { cargarConfig, rutaDeCheckout } from './config.ts';
 import { MARCA_DE_SALTO } from './salto.ts';
 
 export const REGISTRO = 'tiempos.jsonl';
@@ -311,4 +312,64 @@ export function textoDeEsperas(todas: Corrida[], paquete: string, ahora: number,
 /** The time of the last commit of a checkout, in ms (0 without one). */
 export function ultimoCommit(directorio: string): number {
 	return Number(git(directorio, 'log -1 --format=%ct')) * 1000 || 0;
+}
+
+const USO = 'uso: bdd-pipeline eta [rol] [--ultimas N]';
+const fecha = (momento: number) => {
+	const d = new Date(momento);
+	const dos = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())} ${dos(d.getHours())}:${dos(d.getMinutes())}`;
+};
+const conSigno = (n: number) => `${n < 0 ? '-' : '+'}${Math.abs(Math.round(n))}`;
+
+/** One measured run against its estimate; the run's waits for the user stay apart. */
+function lineaDeCorrida(parada: Parada & { minutos: number }): { texto: string; error?: { minutos: number; porcentaje: number } } {
+	const nombre = basename(parada.paquete).replace(/\.md$/, '');
+	const esperas = parada.esperas ? `; esperas por vos ${Math.round(parada.esperas)} min aparte` : '';
+	const real = `real ${Math.round(parada.minutos)} min`;
+	if (parada.estimado === null || parada.estimado === undefined) return { texto: `  ${fecha(parada.fin)} ${nombre}: ${real}, sin estimado${esperas}` };
+	const diferencia = parada.minutos - parada.estimado;
+	const porcentaje = (diferencia / parada.estimado) * 100;
+	return {
+		texto: `  ${fecha(parada.fin)} ${nombre}: estimado ${Math.round(parada.estimado)} min, ${real}, error ${conSigno(diferencia)} min (${conSigno(porcentaje)}%)${esperas}`,
+		error: { minutos: Math.abs(diferencia), porcentaje: Math.abs(porcentaje) }
+	};
+}
+
+/** `bdd-pipeline eta [rol] [--ultimas N]`: whether the estimates hit, from the DONE stops of the timing record. */
+export function main(args: string[]): number {
+	const config = cargarConfig();
+	const cadena = [...config.roles.specification, ...config.roles.implementation];
+	let ultimas = 5;
+	let rol: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--ultimas') {
+			ultimas = Number(args[++i]);
+			if (!Number.isInteger(ultimas) || ultimas < 1) return uso();
+		} else if (cadena.includes(args[i]) && rol === undefined) rol = args[i];
+		else return uso();
+	}
+	const eventos = leerRegistro(join(rutaDeCheckout(config, config.paths.mainCheckout), config.paths.tmp), join(rutaDeCheckout(config, config.paths.worktree), config.paths.tmp));
+	const medidas = eventos.filter((e): e is Parada & { minutos: number } => e.tipo === 'parada' && e.estado === 'DONE' && typeof e.minutos === 'number');
+	const salida = [`=== Estimado contra real (últimas ${ultimas} corridas por rol) ===`];
+	for (const nombre of rol ? [rol] : cadena) {
+		const lineas = medidas.filter((p) => p.rol === nombre).slice(-ultimas).map(lineaDeCorrida);
+		if (lineas.length === 0) {
+			salida.push(`${nombre}: sin corridas medidas.`);
+			continue;
+		}
+		salida.push(`${nombre}:`, ...lineas.map((l) => l.texto));
+		const errores = lineas.flatMap((l) => (l.error ? [l.error] : []));
+		if (errores.length > 0) {
+			const media = (valores: number[]) => Math.round(valores.reduce((a, b) => a + b, 0) / valores.length);
+			salida.push(`  error medio: ${media(errores.map((e) => e.minutos))} min (${media(errores.map((e) => e.porcentaje))}%) en ${errores.length} corridas`);
+		}
+	}
+	console.log(salida.join('\n'));
+	return 0;
+}
+
+function uso(): number {
+	console.error(USO);
+	return 1;
 }

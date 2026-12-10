@@ -11,6 +11,7 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	init: () => import('./init.ts'),
 	doctor: () => import('./doctor.ts'),
 	status: () => import('./status.ts'),
+	eta: () => import('./eta.ts'),
 	abort: () => import('./abort.ts'),
 	reset: () => import('./abort.ts'),
 	audit: () => import('./audit.ts'),
