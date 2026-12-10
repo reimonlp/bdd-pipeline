@@ -2,6 +2,7 @@
   "name": "bdd-pipeline",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "description": "Deterministic gates, role sequencing and progress following for a BDD multi-role agent pipeline.",
   "bin": {
