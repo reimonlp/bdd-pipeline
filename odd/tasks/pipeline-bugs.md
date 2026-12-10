@@ -16,7 +16,7 @@ Objective: fix the six bdd-pipeline bugs found by the first self-hosted run (ini
 - T4 S4 inline — done: RED 13 sites where 4 are code; lexer mask (`mascaraDeCodigo`) over strings, templates with `${}` holes, regex literals and comments; GREEN mutate 6/6, tsc; on this repo sites drop gate.ts 256→142, init.ts 107→59, mutate.ts 219→132, a sample of the dropped ones were all literals; 334bf7e
 - T5 S5 inline — done: RED 5/5 (`--since` taken as the file, `{{featureBase}}` undefined); GREEN mutate+gate 79/79, tsc; this repo's `mutate` step switches to `--since {{featureBase}}` only together with T7, since the stable judge knows neither (L3); c853a2c
 - T6 S6 inline — done: RED 2/2 (init preset without `traceability`, audit read the main checkout's package); GREEN init+audit 19/19, tsc; gherkin-writer template step 7 writes `- S#: <feature> «<escenarios>»`; this repo's config gets the check now (the stable judge already supports it); the installed `.claude/agents` copy refreshes with `install` at T7; 8f62adc
-- T7 promote stable — done: user «si, quiero hacer todo» (L4); main fast-forwarded to 7af95c8, stable detached at 7af95c8, wt/pipeline synced; then this repo's `mutate` step uses `--since {{featureBase}}` and `install` refreshed `.claude/agents`; commit below
+- T7 promote stable — done: user «si, quiero hacer todo» (L4); main fast-forwarded to 7af95c8, stable detached at 7af95c8, wt/pipeline synced; then this repo's `mutate` step uses `--since {{featureBase}}` and `install` refreshed `.claude/agents`; f75252a
 
 ## Log
 - L1 (2026-12-09, user): «arreglemos los bugs primero» — answer to the init-trailer report listing six findings; approach chosen: «Directo + promover».
