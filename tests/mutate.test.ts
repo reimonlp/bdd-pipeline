@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
 
@@ -138,5 +138,54 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			"  ✗ src/lexico.js:3  lógico ('&&' -> '||')"
 		]);
 		expect(readFileSync(archivo, 'utf8')).toBe(codigo);
+	});
+	describe('--since <ref>', () => {
+		const archivo = () => join(proyecto, 'src/calc.js');
+		const original = ['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}', ''].join('\n');
+
+		function repoConCambio(): string {
+			git(proyecto, 'init', '-q');
+			writeFileSync(archivo(), original);
+			git(proyecto, 'add', 'src/calc.js');
+			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+			const cambiado = original.replace('x * 2', 'x * 3 - 1');
+			writeFileSync(archivo(), cambiado);
+			return cambiado;
+		}
+
+		it('mutates only the lines added or changed since the ref', () => {
+			const cambiado = repoConCambio();
+
+			const r = runMutate('src/calc.js', '--since', 'HEAD', '--test-command', 'true');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stdout).toContain('Sitios identificados: 3');
+			expect(r.stdout.split('\n').filter((l) => l.includes('✗'))).toEqual([
+				"  ✗ src/calc.js:5  aritmética ('-' -> '+')",
+				"  ✗ src/calc.js:5  aritmética ('*' -> '/')",
+				"  ✗ src/calc.js:5  retorno ('return x * 3 - 1;' -> 'return undefined;')"
+			]);
+			expect(readFileSync(archivo(), 'utf8')).toBe(cambiado);
+		});
+
+		it('a file without changes since the ref has nothing to mutate', () => {
+			repoConCambio();
+			writeFileSync(archivo(), original);
+
+			const r = runMutate('src/calc.js', '--since', 'HEAD', '--test-command', 'false');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('bdd-pipeline mutate: no hay sitios de mutación en las líneas de src/calc.js cambiadas desde HEAD.');
+		});
+
+		it('fails on a ref git does not know', () => {
+			repoConCambio();
+
+			const r = runMutate('src/calc.js', '--since', 'no-existe', '--test-command', 'true');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toMatch(/^bdd-pipeline mutate: no pude leer los cambios de src\/calc\.js desde no-existe: /m);
+			expect(r.stdout).not.toContain('Sitios identificados');
+		});
 	});
 });

@@ -254,6 +254,32 @@ describe('a per-file step with reuse skips the files that already passed in this
 	});
 });
 
+describe('gate: {{featureBase}} is the commit the feature started from', () => {
+	function conPaso(): void {
+		const base = configEjemplo();
+		const gate = base.gate as Record<string, Record<string, unknown>>;
+		const paso = { kind: 'command', name: 'base', command: `git rev-parse {{featureBase}} > ${raiz}/base` };
+		escribirConfig(config, { ...base, gate: { ...gate, roles: { ...gate.roles, qa: { steps: ['base'] } }, steps: { ...gate.steps, base: paso } } });
+	}
+	const base = () => readFileSync(join(raiz, 'base'), 'utf8').trim();
+
+	it('without a recorded base it is the merge-base with the integration branch', () => {
+		conPaso();
+		expect(correrGate().codigo).toBe(0);
+		expect(base()).toBe(git(repo, 'merge-base', 'v2', 'HEAD'));
+	});
+
+	it('the base recorded for the current package wins', () => {
+		conPaso();
+		const inicio = git(repo, 'rev-parse', 'HEAD');
+		commitDeQa();
+		writeFileSync(join(repo, 'tmp', 'paquete-actual'), 'docs/p.md\n');
+		writeFileSync(join(repo, 'tmp', 'base-de-feature'), `docs/p.md\n${inicio}\n`);
+		expect(correrGate().codigo).toBe(0);
+		expect(base()).toBe(inicio);
+	});
+});
+
 describe('la suite de los specs cambiados', () => {
 	const SPEC = 'e2e/nuevo.spec.ts';
 

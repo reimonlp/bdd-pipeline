@@ -1,4 +1,4 @@
-// bdd-pipeline mutate <archivo> [--max <n>] [--test-command <cmd>]
+// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { spawnSync } from 'node:child_process';
@@ -167,6 +167,17 @@ export function generarMutantes(codigo: string): Mutante[] {
 	return mutantes;
 }
 
+/** The lines of the file added or changed since `ref`, from the hunks of `git diff -U0`. */
+function lineasCambiadas(archivo: string, ref: string, cwd: string): { lineas: Set<number> } | { error: string } {
+	const r = spawnSync('git', ['diff', '-U0', '--no-color', ref, '--', archivo], { cwd, encoding: 'utf8' });
+	if (r.status !== 0) return { error: (r.stderr || r.stdout || `git terminó con ${r.status}`).trim() };
+	const lineas = new Set<number>();
+	for (const [, inicio, cantidad] of r.stdout.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)) {
+		for (let n = Number(inicio); n < Number(inicio) + Number(cantidad ?? 1); n++) lineas.add(n);
+	}
+	return { lineas };
+}
+
 export function aplicarMutante(codigo: string, mutante: Mutante): string {
 	const lineas = codigo.split('\n');
 	const idx = mutante.linea - 1;
@@ -187,11 +198,14 @@ export function main(args: string[]): number {
 	let archivoRel: string | undefined;
 	let maxMutantes: number | undefined;
 	let testCmdOverride: string | undefined;
+	let desde: string | undefined;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		if (arg === '--max' && i + 1 < args.length) {
 			maxMutantes = Number.parseInt(args[++i], 10);
+		} else if (arg === '--since' && i + 1 < args.length) {
+			desde = args[++i];
 		} else if (arg === '--test-command' && i + 1 < args.length) {
 			testCmdOverride = args[++i];
 		} else if (!arg.startsWith('--')) {
@@ -200,7 +214,7 @@ export function main(args: string[]): number {
 	}
 
 	if (!archivoRel) {
-		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--test-command <cmd>]');
+		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>]');
 		return 1;
 	}
 
@@ -222,6 +236,18 @@ export function main(args: string[]): number {
 
 	const original = readFileSync(rutaAbs, 'utf8');
 	let candidatos = generarMutantes(original);
+	if (desde !== undefined) {
+		const cambios = lineasCambiadas(rutaAbs, desde, cwd);
+		if ('error' in cambios) {
+			console.error(`bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${desde}: ${cambios.error}`);
+			return 1;
+		}
+		candidatos = candidatos.filter((m) => cambios.lineas.has(m.linea));
+		if (candidatos.length === 0) {
+			console.log(`\nbdd-pipeline mutate: no hay sitios de mutación en las líneas de ${archivoRel} cambiadas desde ${desde}.\n`);
+			return 0;
+		}
+	}
 	if (maxMutantes !== undefined && maxMutantes > 0) {
 		candidatos = candidatos.slice(0, maxMutantes);
 	}

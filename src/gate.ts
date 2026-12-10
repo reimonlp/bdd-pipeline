@@ -117,6 +117,7 @@ function valores(extra: Record<string, string> = {}) {
 		...extra,
 		tools: config.tools,
 		vars: config.gate.vars,
+		featureBase: baseDeLaFeature,
 		implementedTests: () => (implementados ??= generadosImplementados().join(' ')),
 		packageTests: () => (delPaquete ??= generadosDelPaquete().join(' '))
 	};
