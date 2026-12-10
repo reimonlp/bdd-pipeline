@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
-import { CODIGO_OCUPADO, tomarBloqueo } from './bloqueo.ts';
+import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, plazo, sinTiempo, tomarBloqueo } from './bloqueo.ts';
 import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
@@ -50,9 +50,9 @@ const paqueteActualRuta = () => tmp('paquete-actual');
 /** The package and the commit where its implementation started: written by `bdd-pipeline next`. */
 const baseDeFeatureRuta = () => tmp('base-de-feature');
 
-function correr(comando: string): { ok: boolean; salida: string } {
+function correr(comando: string): { ok: boolean; salida: string; codigo: number | null } {
 	const r = spawnSync('bash', ['-c', comando], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`, codigo: r.status };
 }
 
 function lineas(comando: string): string[] {
@@ -481,8 +481,14 @@ function correrGate(rol: string): number {
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
 		return 0;
 	}
+	const limite = plazo();
 	try {
 		for (const paso of pasos(rol)) {
+			if (sinTiempo(limite)) {
+				anotar(rol, `sin tiempo antes de ${paso.nombre.slice(0, 80)}`);
+				console.error(`GATE ${rol}: sin tiempo (BDD_PIPELINE_DEADLINE) antes de ${paso.nombre}`);
+				return CODIGO_SIN_TIEMPO;
+			}
 			if (paso.omitido) {
 				anotar(rol, `paso ${paso.nombre.slice(0, 80)} omitido: ${paso.omitido}`);
 				console.log(`- ${paso.nombre}: omitido, ${paso.omitido}`);
@@ -502,7 +508,14 @@ function correrGate(rol: string): number {
 			if (ocupado?.matados.length) anotar(rol, `maté el preview huérfano (pid ${ocupado.matados.join(', ')})`);
 			anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 			const restaurar = paso.crap ? guardarSnapshot() : undefined;
-			const { ok, salida } = correr(paso.comando);
+			const { ok, salida, codigo } = correr(paso.comando);
+			// A step that stopped on the deadline (mutate does) is out of time, not failed.
+			if (!ok && codigo === CODIGO_SIN_TIEMPO && sinTiempo(limite)) {
+				restaurar?.();
+				anotar(rol, `sin tiempo en ${paso.nombre.slice(0, 80)}`);
+				console.error(`GATE ${rol}: sin tiempo (BDD_PIPELINE_DEADLINE) en ${paso.nombre}\n${salida.split('\n').slice(-5).join('\n')}`);
+				return CODIGO_SIN_TIEMPO;
+			}
 			const problema = ok ? paso.verificar?.(salida) : undefined;
 			if (!ok || problema) {
 				anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);

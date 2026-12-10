@@ -2,9 +2,14 @@
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { spawnSync } from 'node:child_process';
+import { constants } from 'node:os';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
+import { CODIGO_SIN_TIEMPO, plazo, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
+
+/** The signals of a killed process group: the run stops and restores the file instead of leaving a mutant in the source. */
+const INTERRUPCIONES = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
 
 export interface Mutante {
 	linea: number; // 1-based
@@ -155,15 +160,29 @@ export function main(args: string[]): number {
 
 	let muertos = 0;
 	let sobrevivientes: { mutante: Mutante; salida: string }[] = [];
+	let corte: { codigo: number; motivo: string } | undefined;
+	const limite = plazo();
+	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
+	const ignorar = () => {};
+	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
 
 	try {
 		for (let i = 0; i < candidatos.length; i++) {
+			if (sinTiempo(limite)) {
+				corte = { codigo: CODIGO_SIN_TIEMPO, motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${i} de ${candidatos.length} mutantes` };
+				break;
+			}
 			const mutante = candidatos[i];
 			const mutado = aplicarMutante(original, mutante);
 			writeFileSync(rutaAbs, mutado);
 
 			// Correr test suite
 			const r = spawnSync('bash', ['-c', testCommand], { cwd, encoding: 'utf8' });
+			const senal = INTERRUPCIONES.find((s) => s === r.signal);
+			if (senal) {
+				corte = { codigo: 128 + constants.signals[senal], motivo: `interrumpido por ${senal}` };
+				break;
+			}
 			const killed = r.status !== 0;
 
 			if (killed) {
@@ -178,6 +197,11 @@ export function main(args: string[]): number {
 	} finally {
 		// Restauración GARANTIZADA del archivo original
 		writeFileSync(rutaAbs, original);
+		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
+	}
+	if (corte) {
+		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${archivoRel}`);
+		return corte.codigo;
 	}
 
 	const total = candidatos.length;

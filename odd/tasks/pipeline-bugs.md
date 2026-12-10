@@ -10,9 +10,9 @@ Objective: fix the six bdd-pipeline bugs found by the first self-hosted run (ini
 - S6 Nobody writes the package's traceability, and audit reads it from the wrong checkout. No agent template mentions `### Traceability`, but audit C4 requires `- S#: …` lines; audit reads the package from the main checkout, so before sync it misses the worktree's edits. Fix: gherkin-writer writes the traceability lines (S# → feature and scenarios) and its gate checks `traceability`; audit reads the package from the worktree when it is there (assumption: gherkin-writer owns it because it already maps S# to scenarios).
 
 ## Tasks
-- T1 S1 inline — pending
-- T2 S2 inline — pending
-- T3 S3 inline — pending
+- T1 S1 inline — done: RED 3/3 (packageTests empty ran `npm run aceptacion --silent --`; implementedTests with all pending ran unfiltered); design narrowed to lists written in the step's own command after the tareas-hogar mutator step (testCommand var with `src/ tests/hardening/` filters) would have been skipped; GREEN gate+hook+skip 105/105, npm test 349 + bb, tsc; 4097bf6
+- T2 S2 inline — done: RED measured, one unit run with a fresh TMPDIR left 387 `bdd-pipeline-tests-*`; GREEN unit 349 + acceptance 27 left 0 (only node-compile-cache); no committed test (test infrastructure, measured instead); acceptance-mutate's worker threads do not load the setup file and may still leave scenario dirs; cbc42fc
+- T3 S3 inline — done: RED mutate 2/2 failed, gate 1 failed, hook hung (timeout 124); GREEN mutate 5, gate 68, hook 27, config 17; npm test 356 + bb, tsc; setup files drop an inherited BDD_PIPELINE_DEADLINE so tests never run under the hook's deadline; commit below
 - T4 S4 inline — pending
 - T5 S5 inline — pending
 - T6 S6 inline — pending

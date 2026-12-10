@@ -7,8 +7,13 @@ import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.
 let proyecto: string;
 
 function runMutate(...args: string[]) {
-	const env: NodeJS.ProcessEnv = { ...process.env };
+	return runMutateCon({}, ...args);
+}
+
+function runMutateCon(entorno: Record<string, string>, ...args: string[]) {
+	const env: NodeJS.ProcessEnv = { ...process.env, ...entorno };
 	delete env.BDD_PIPELINE_CONFIG;
+	if (!('BDD_PIPELINE_DEADLINE' in entorno)) delete env.BDD_PIPELINE_DEADLINE;
 	const r = spawnSync(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, encoding: 'utf8', env });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -81,5 +86,30 @@ if (esMayor(10, 5) !== true) process.exit(1);
 		expect(r.codigo).toBe(1);
 		expect(r.stdout).toContain('SOBREVIVIENTE');
 		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+	});
+
+	it('a run cut short by a signal restores the file and stops: the group got SIGTERM, the test command died of it', () => {
+		const codeFile = join(proyecto, 'src/math.js');
+		const originalCode = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		writeFileSync(codeFile, originalCode);
+		// Like a killed process group: mutate (the parent) and the test command both get SIGTERM.
+		writeFileSync(join(proyecto, 'corridas'), '');
+		const r = runMutate('src/math.js', '--test-command', 'echo x >> corridas; kill -TERM $PPID; kill -TERM $$');
+		expect(r.codigo).toBe(143);
+		expect(r.stderr).toContain('bdd-pipeline mutate: interrumpido por SIGTERM; restauré src/math.js');
+		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('x\n');
+	});
+
+	it('past BDD_PIPELINE_DEADLINE it runs no more mutants, restores the file and exits 124', () => {
+		const codeFile = join(proyecto, 'src/math.js');
+		const originalCode = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		writeFileSync(codeFile, originalCode);
+		writeFileSync(join(proyecto, 'corridas'), '');
+		const r = runMutateCon({ BDD_PIPELINE_DEADLINE: String(Date.now() - 1) }, 'src/math.js', '--test-command', 'echo x >> corridas; exit 1');
+		expect(r.codigo).toBe(124);
+		expect(r.stderr).toContain('bdd-pipeline mutate: sin tiempo (BDD_PIPELINE_DEADLINE) tras 0 de 2 mutantes; restauré src/math.js');
+		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
+		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('');
 	});
 });

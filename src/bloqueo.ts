@@ -17,6 +17,17 @@ export interface Bloqueo {
 
 export const CODIGO_OCUPADO = 3;
 
+/** The gate or mutate ran past BDD_PIPELINE_DEADLINE (the hook's time budget): stopped cleanly, not a failure. Same code as timeout(1). */
+export const CODIGO_SIN_TIEMPO = 124;
+
+/** The time BDD_PIPELINE_DEADLINE (epoch ms) set, if any. */
+export function plazo(): number | undefined {
+	const valor = Number(process.env.BDD_PIPELINE_DEADLINE);
+	return Number.isFinite(valor) && valor > 0 ? valor : undefined;
+}
+
+export const sinTiempo = (limite = plazo()) => limite !== undefined && Date.now() >= limite;
+
 export function estaVivo(pid: number): boolean {
 	try {
 		process.kill(pid, 0);

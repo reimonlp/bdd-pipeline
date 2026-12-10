@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CODIGO_OCUPADO, duenoVivo } from './bloqueo.ts';
+import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -86,12 +86,14 @@ export function main(): number {
 	}
 	anotar('verificando gate...');
 	// One stream, in write order, as `$(gate 2>&1)` gives it. The gate uses this same config, as the old hook ran the main checkout's gate.
+	// The role waits while the hook runs, and an agent idle for too long is killed with its gate: the gate gets a deadline instead.
+	const minutosDeGate = config.hook.gateMinutes ?? 8;
 	const correrGate = () =>
 		spawnSync('bash', ['-c', '"$0" "$@" 2>&1', process.execPath, CLI, 'gate', rol], {
 			cwd: worktree,
 			encoding: 'utf8',
 			maxBuffer: 256 * 1024 * 1024,
-			env: { ...process.env, BDD_PIPELINE_CONFIG: archivo }
+			env: { ...process.env, BDD_PIPELINE_CONFIG: archivo, BDD_PIPELINE_DEADLINE: String(Date.now() + minutosDeGate * MINUTO_MS) }
 		});
 	let gate = correrGate();
 	// A gate refused by the lock is not a failed gate: wait for the other one (no block counted, nothing sent to the subagent) and run again.
@@ -115,6 +117,10 @@ export function main(): number {
 			continue;
 		}
 		gate = correrGate();
+	}
+	if (gate.status === CODIGO_SIN_TIEMPO) {
+		anotar(`el gate no terminó en ${minutosDeGate} min; dejo parar al rol, el orquestador corre el gate`);
+		return 0;
 	}
 	if (gate.status === 0) {
 		rmSync(contador, { force: true });

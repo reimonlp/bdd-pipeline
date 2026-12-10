@@ -117,6 +117,8 @@ export interface Config {
 		maxBlocks: number;
 		/** Minutes the hook waits for another gate's lock before giving up (default 45). */
 		waitMinutes?: number;
+		/** Minutes the hook gives its gate (default 8): past them the role stops and the orchestrator runs the gate. */
+		gateMinutes?: number;
 		/** For `install`: the SubagentStop hook's timeout (seconds) and status message. */
 		timeout?: number;
 		statusMessage?: string;
@@ -162,9 +164,11 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	if (workers !== undefined && !(Number.isInteger(workers) && (workers as number) > 0)) {
 		throw new Error(`bdd-pipeline: acceptance.mutationWorkers ${JSON.stringify(workers)} no es un entero mayor que 0`);
 	}
-	const espera = (datos.hook as Record<string, unknown>).waitMinutes;
-	if (espera !== undefined && (typeof espera !== 'number' || !(espera > 0))) {
-		throw new Error(`bdd-pipeline: hook.waitMinutes ${JSON.stringify(espera)} no es un número de minutos mayor que 0`);
+	for (const clave of ['waitMinutes', 'gateMinutes']) {
+		const minutos = (datos.hook as Record<string, unknown>)[clave];
+		if (minutos !== undefined && (typeof minutos !== 'number' || !(minutos > 0))) {
+			throw new Error(`bdd-pipeline: hook.${clave} ${JSON.stringify(minutos)} no es un número de minutos mayor que 0`);
+		}
 	}
 	validarWhen(datos.gate as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };

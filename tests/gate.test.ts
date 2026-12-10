@@ -167,6 +167,17 @@ describe('el gate no repite lo que ya pasó', () => {
 	});
 });
 
+describe('gate: BDD_PIPELINE_DEADLINE', () => {
+	it('past the deadline it runs no more steps and exits 124', () => {
+		const bin = join(raiz, 'bin');
+		const r = spawnSync(process.execPath, [CLI, 'gate', 'qa'], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, BDD_PIPELINE_DEADLINE: String(Date.now() - 1) } });
+		expect(r.status).toBe(124);
+		expect(r.stderr).toMatch(/^GATE qa: sin tiempo \(BDD_PIPELINE_DEADLINE\) antes de /m);
+		expect(llamadas()).toEqual([]);
+		expect(existsSync(join(repo, 'tmp/gate-verde-qa'))).toBe(false);
+	});
+});
+
 describe('a per-file step with reuse skips the files that already passed in this feature', () => {
 	/** A role whose only step runs once per changed `src/*.ts`, logs the file and fails if `falla-<name>` exists. */
 	function configConPasoPorArchivo(reuse: boolean, comando = 'echo {{file}} >> RAIZ/corridos && test ! -e RAIZ/falla-$(basename {{file}})'): void {

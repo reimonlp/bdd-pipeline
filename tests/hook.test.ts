@@ -181,6 +181,13 @@ describe('el hook con otro gate corriendo', () => {
 		expect(registro()).not.toContain('gate falló');
 	});
 
+	it.each([0, -1, 'x'])('rejects hook.gateMinutes %j', (valor) => {
+		config({ hook: { gateMinutes: valor } });
+		const r = hook({ agent_type: 'core', agent_id: 'a1' });
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain('hook.gateMinutes');
+	});
+
 	it.each([0, -1, 'x'])('rejects hook.waitMinutes %j', (valor) => {
 		config({ hook: { waitMinutes: valor } });
 		const r = hook({ agent_type: 'core', agent_id: 'a1' });
@@ -246,3 +253,21 @@ describe('el hook no corre el gate si el rol reportó QUESTION o BLOCKED', () =>
 		sigueCorriendoElGate();
 	});
 });
+
+describe('the hook gives the gate hook.gateMinutes: past them the role stops and the orchestrator runs the gate', () => {
+	it('a gate out of time lets the role stop without counting a block, and logs it', () => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { roles: Record<string, unknown> };
+		const roles = Object.fromEntries(Object.keys(gate.roles).map((r) => [r, { steps: ['lento', 'despues'] }]));
+		const steps = { lento: { command: 'sleep 2' }, despues: { command: `touch ${home}/corrio-despues` } };
+		escribirConfig(join(principal, 'bdd-pipeline.config.json'), configEjemplo({ gate: { ...gate, steps, roles }, hook: { ...(ejemplo.hook as object), gateMinutes: 0.01 } }));
+		git(principal, 'add', '-A');
+		git(principal, 'commit', '-q', '-m', `config\n\nBy spec-writer.\n\n${FIRMA}`);
+		const r = hook({ agent_type: 'core', agent_id: 'a1' });
+		expect(r.codigo).toBe(0);
+		expect(existsSync(join(home, 'corrio-despues'))).toBe(false);
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(false);
+		expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toMatch(/^\d\d:\d\d core: hook SubagentStop: el gate no terminó en 0\.01 min; dejo parar al rol, el orquestador corre el gate$/m);
+	});
+});
+
