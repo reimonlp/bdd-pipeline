@@ -14,7 +14,9 @@ Each role writes, a gate judges, and the next role starts only on green.
 ![Node 24+](https://img.shields.io/badge/node-24%2B-0f172a?logo=nodedotjs&logoColor=white)
 ![TypeScript, no build step](https://img.shields.io/badge/TypeScript-no%20build%20step-0f172a?logo=typescript&logoColor=white)
 ![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20deps-0-10b981)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-0f172a)](LICENSE)
 
+[Install](#install) ·
 [Quick start](#quick-start) ·
 [How it works](#how-it-works) ·
 [Commands](#commands) ·
@@ -26,18 +28,91 @@ Each role writes, a gate judges, and the next role starts only on green.
 
 ---
 
-The engine of a BDD multi-role agent pipeline: deterministic per-role gates, the
-next-role sequencer, a progress follower for background roles, the Claude Code
-`SubagentStop` hook, the APS acceptance runtime and entrypoint generator, and
-Gherkin mutation (APS) with an ISO date extension.
+## Why
 
-It holds no project facts. Each consumer project describes its paths, branches,
-roles, gate steps and tools in a `bdd-pipeline.config.json` at its root.
+An AI agent that says "done" has not proven anything. bdd-pipeline splits a
+feature into roles (analyst, spec writer, Gherkin writer, core, acceptance,
+cleaner, architect, hardener, ...), gives each one a narrow job and a
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code) subagent, and puts
+a **deterministic gate** between every two of them. The gate is plain code, not a
+model: tests, acceptance scenarios, mutation testing of code and of Gherkin, CRAP
+and duplication limits, which files the role may touch, and its commit trailer.
+A role that fails its gate is sent back with the first failing step. The next
+role starts only on green.
+
+bdd-pipeline is developed with itself: every feature in this repository went
+through its own chain of roles and gates ([self-hosting](docs/self-hosting.md)).
+
+## What you get
+
+- **Per-role gates.** Each role gets its own ordered steps and checks, from your config. A gate that already passed on a commit is not run again, and files that passed earlier in the feature are skipped.
+- **A sequencer.** `next` knows which role comes next and prints its launch prompt. When a role has nothing to do in this feature, it says so, and `skip` records that with a checked empty commit.
+- **Gherkin with teeth.** Scenarios run through the [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification) runtime, and mutating them shows which ones no test really checks.
+- **Mutation on what changed.** `mutate` mutates only the lines the feature changed and stops each run at the first failing test.
+- **Estimates from real runs.** `next`, `follow` and `status` give each role's ETA from its measured runs, and `eta` shows how far off they were.
+- **Agent templates.** `init` has presets for TypeScript, Flutter and Python; `install` renders the role agents for your stack and wires the Claude Code `SubagentStop` hook.
+- **No project facts.** Paths, branches, roles, steps and tools all live in your project's `bdd-pipeline.config.json`.
+
+## See it
+
+`bdd-pipeline status` on this repository, after its `init-trailer` feature:
+
+```text
+=== BDD Pipeline Status ===
+Feature: docs/pipeline/paquetes/init-trailer.md (init-trailer)
+Base de feature: 6ae94d8 test(init-trailer): acceptance scenarios for init trailer and doctor repair
+Ramas: main (integración) | wt/pipeline (worktree)
+
+Fase de Especificación (checkout principal):
+  [✓] analyst        - paquete inicializado con pedido L1
+  [✓] spec-writer    - reglas de dominio especificadas (S1..)
+  [✓] gherkin-writer - escenarios Gherkin y procedimientos QA listos
+
+Fase de Implementación (worktree compartido):
+  [✓] core           - commit c4387e7 (gate OK)
+  [✓] acceptance     - commit 781cb1d (gate OK)
+  [✓] cleaner        - commit 7fb4c7a (gate OK)
+  [✓] architect      - commit 9239af0 (gate OK)
+  [✓] hardener       - commit ab7d99f (gate OK)
+```
 
 > [!NOTE]
-> Role names (`analyst`, `core`, `qa`, ...) and the Spanish output lines
-> (`SIGUIENTE:`, `SEGUIR:`, `ESTIMADO:`, `GATE <rol>: OK`, `Firma:`, `Progreso:`)
-> are the workflow's vocabulary: agents and the orchestrator parse them.
+> The CLI speaks Spanish. Role names (`analyst`, `core`, `qa`, ...) and output
+> lines such as `SIGUIENTE:`, `SEGUIR:`, `ESTIMADO:`, `GATE <rol>: OK`, `Firma:`
+> and `Progreso:` are the workflow's vocabulary: the agents and the orchestrator
+> parse them. Docs, code comments and commit messages are in English.
+
+## Install
+
+You need Node 24+ (it runs the TypeScript directly, with no build step), `git`
+and `bash`. bdd-pipeline has no runtime dependencies: clone it and put the
+launcher on your `PATH`. Clone it to a path without spaces: APS splits the
+worker command bdd-pipeline hands it (`--runner-worker`) on whitespace.
+
+```sh
+git clone https://github.com/reimonlp/bdd-pipeline.git ~/Work/bdd-pipeline
+ln -s ~/Work/bdd-pipeline/bdd-pipeline ~/.local/bin/bdd-pipeline
+```
+
+The default gates call Uncle Bob's quality tools. `init` points at them under
+`~/Work/vendor/`; clone them there, or change `tools` in your config:
+
+```sh
+mkdir -p ~/Work/vendor && cd ~/Work/vendor
+git clone https://github.com/unclebob/Acceptance-Pipeline-Specification.git
+git clone https://github.com/unclebob/mutator.git
+git clone https://github.com/unclebob/crapper.git
+git clone https://github.com/unclebob/dryer.git
+```
+
+| Tool | Used by |
+|---|---|
+| [babashka](https://babashka.org) (`bb`) | `generate` and `acceptance-mutate`, which run the APS tools. |
+| [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification) | Gherkin parsing and mutation (`tools.apsBbEdn`). |
+| [mutator](https://github.com/unclebob/mutator), [crapper](https://github.com/unclebob/crapper), [dryer](https://github.com/unclebob/dryer) | The mutation, CRAP and duplication steps of the gates, when your config uses them. |
+| Vitest and `npx esbuild` in your project | Running the generated acceptance tests and the in-process Gherkin mutants. |
+
+`bdd-pipeline doctor` tells you which of these your config needs and which are missing.
 
 ## Quick start
 
@@ -90,21 +165,10 @@ flowchart LR
 The role list is the project's own (`roles.specification`, `roles.implementation`);
 a project without a UI, like this one, leaves `ui` and `qa` out.
 
-## Requirements
-
-- Node 24+ (runs TypeScript natively; no build step).
-- `git`, `bash`.
-- For `generate`: `bb` and the APS checkout (`tools.apsBbEdn`); Vitest in the project.
-- For `acceptance-mutate`: `bb` (babashka), `npx esbuild` in the project, and a
-  checkout of the Acceptance Pipeline Specification (`tools.apsBbEdn`).
-- The checkout path must not contain spaces: APS splits `--runner-worker` on whitespace.
-
 ## Commands
 
-Invoke it by path, like `~/Work/vendor/mutator/mutator`:
-
 ```sh
-~/Work/bdd-pipeline/bdd-pipeline <command> [args...]
+bdd-pipeline <command> [args...]
 ```
 
 | | Command | Does |
@@ -148,22 +212,26 @@ It stays legible down to 16px.
 |:---:|:---:|
 | [`logo.svg`](docs/assets/logo.svg)<br>dark plate, for light backgrounds | [`logo-light.svg`](docs/assets/logo-light.svg)<br>light plate, for dark backgrounds |
 
-This repository is private, so a link to it does not load elsewhere: copy both
-files into the project and reference the copies.
-
-```sh
-cp ~/Work/bdd-pipeline/docs/assets/logo.svg docs/built-with-bdd-pipeline.svg
-cp ~/Work/bdd-pipeline/docs/assets/logo-light.svg docs/built-with-bdd-pipeline-light.svg
-```
-
-A `<picture>` picks the plate that matches the reader's GitHub theme:
+Paste this into your README. The `<picture>` picks the plate that matches the
+reader's GitHub theme:
 
 ```html
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/built-with-bdd-pipeline-light.svg">
-  <img src="docs/built-with-bdd-pipeline.svg" alt="Built with bdd-pipeline" height="24">
-</picture>
+<a href="https://github.com/reimonlp/bdd-pipeline">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/reimonlp/bdd-pipeline/main/docs/assets/logo-light.svg">
+    <img src="https://raw.githubusercontent.com/reimonlp/bdd-pipeline/main/docs/assets/logo.svg" alt="Built with bdd-pipeline" height="24">
+  </picture>
+</a>
 ```
+
+## Built on
+
+bdd-pipeline stands on Robert C. Martin's ([Uncle Bob](https://github.com/unclebob))
+work: the [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification)
+runs and mutates the Gherkin, and the gates call his
+[mutator](https://github.com/unclebob/mutator), [crapper](https://github.com/unclebob/crapper)
+and [dryer](https://github.com/unclebob/dryer). bdd-pipeline's own `mutate` command
+is a smaller engine inspired by his mutator.
 
 ## Development
 
@@ -173,4 +241,11 @@ npm test        # bb date-mutation tests, then Vitest
 npm run check   # tsc type check
 ```
 
-CI (`.github/workflows/ci.yml`) runs `npm run check` and `npm test` on every push to `main` and every pull request. The tests that need the APS checkout in `~/Work/vendor` skip themselves there, and `npm run acceptance` stays local because it calls the `bdd-pipeline` on `PATH`.
+CI (`.github/workflows/ci.yml`) runs `npm run check` and `npm test` on every push to `main` and every pull request. The tests that need the APS checkout in `~/Work/vendor` skip themselves in CI, and `npm run acceptance` stays local because it calls the `bdd-pipeline` on `PATH`.
+
+## License
+
+bdd-pipeline is free software, released under the [GNU General Public License v3.0](LICENSE)
+or any later version. You can use it on any project, open or closed: your
+project's code, config and tests are not covered by it. If you distribute a
+modified bdd-pipeline, you share its source under the same license.
