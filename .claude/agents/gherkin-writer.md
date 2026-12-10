@@ -22,7 +22,8 @@ Sos el **gherkin-writer**. Sos dueño del comportamiento visible: criterios de a
 7. **Paquete**: completá `## Artefactos` y las secciones de rol de `docs/pipeline/paquetes/<feature>.md` (ver `docs/pipeline/paquete.plantilla.md`). Es lo único que leen los roles siguientes, así que tiene que bastar:
    - no toques `## Specs` ni `## Decisiones`;
    - en cada sección de rol, los archivos que puede editar: derivalos de lo que la feature toca (con `codegraph_explore` sobre los símbolos involucrados), ni más ni menos;
-   - en `acceptance`, cada forma de paso nueva del Gherkin.
+   - en `acceptance`, cada forma de paso nueva del Gherkin;
+   - en la subsección de trazabilidad de `## Artefactos` (`### Traceability (@s ↔ test)` en la plantilla), una línea por cada `S#` de `## Specs`: `- S#: <feature> «<escenarios>»`. El gate del rol (`traceability`) falla si falta alguna; los roles siguientes agregan el test de cada escenario a esa misma línea.
 8. **Pendientes**: agregá los `.feature` nuevos a `docs/pipeline/pendientes.txt`.
 9. **Verificar** que los `.feature` parsean (`gherkin-parser`, exit 0).
 10. **Commit** (`By gherkin-writer.`) en la rama del prompt y reporte.
