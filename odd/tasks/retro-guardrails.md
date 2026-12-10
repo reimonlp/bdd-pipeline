@@ -14,7 +14,7 @@ Objective: the environment fixes from the retro of the pipeline-bugs session. Br
 - T2 S2 inline — done: RED no progreso.log; GREEN mutate 12/12 (lines per mutant; none without tmp dir), tsc; 6c795af
 - T3 S3 inline — done: RED 3 (doctor did not repair; the next mutate took the killed run's mutant as its original; a live run was not refused); real SIGKILL in the mutate test; record helpers in src/bloqueo.ts; a live record exits 3 (added: overwriting it would lose the copy); GREEN mutate+doctor+bloqueo 52/52, tsc; 0e3c3e1
 - T4 S5 S6 inline — done: two CLAUDE.md lines (Rules, Tests); agent memory `pkill-self-match`; docs only, no test; 633fe88
-- T5 S4 inline — written: `.github/workflows/ci.yml` (Node 24, babashka 1.13.230, `npm ci`, check, test; APS tests self-skip; acceptance stays out since `acceptance:generate` calls the `bdd-pipeline` on PATH); proof pending: the first run after the push (user's OK)
+- T5 S4 inline — written: `.github/workflows/ci.yml` (Node 24, babashka 1.13.230, `npm ci`, check, test; APS tests self-skip; acceptance stays out since `acceptance:generate` calls the `bdd-pipeline` on PATH); proof: run 48443644119 green on a9ee834 (362 passed, 9 skipped: the APS-dependent ones), 2m17s
 
 ## Log
 - L1 (2026-12-09, user): «podemos arreglar todo esto con tdd?» then «dejemos en paz al claude.md global ya bastante le recorte» (retro item 8 out).
