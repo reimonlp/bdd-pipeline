@@ -1,3 +1,5 @@
+<img src="docs/assets/logo.svg" alt="bdd-pipeline" width="96">
+
 # bdd-pipeline
 
 The engine of a BDD multi-role agent pipeline: deterministic per-role gates, the
@@ -353,6 +355,21 @@ reproduces the tareas-hogar pipeline exactly, for instance:
 		"roles": { "cleaner": { "steps": ["test:unit", "acceptance", "crapper", "dryer", "build"] } }
 	}
 }
+```
+
+## Built with bdd-pipeline
+
+A project developed through this pipeline can show the mark
+([`docs/assets/logo.svg`](docs/assets/logo.svg)) next to its other badges. This
+repository is private, so a link to it does not load elsewhere: copy the file into
+the project and reference the copy.
+
+```sh
+cp ~/Work/bdd-pipeline/docs/assets/logo.svg docs/built-with-bdd-pipeline.svg
+```
+
+```html
+<img src="docs/built-with-bdd-pipeline.svg" alt="Built with bdd-pipeline" height="24">
 ```
 
 ## Development

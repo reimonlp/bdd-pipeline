@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 8 184 184" role="img" aria-labelledby="title">
+  <title id="title">Built with bdd-pipeline</title>
+  <rect x="8" y="8" width="184" height="184" rx="40" fill="#0f172a"/>
+  <!-- Geometric BDD on a 0..217 x 30..130 grid, stroked centerlines, scaled into the plate -->
+  <g transform="translate(30 48.39) scale(0.6452)" fill="none" stroke="#ffffff" stroke-width="16" stroke-linejoin="miter">
+    <path d="M8 80 H24 A21 21 0 0 1 24 122 H8 V38 H18 A21 21 0 0 1 18 80 Z"/>
+    <path d="M73 38 H85 A42 42 0 0 1 85 122 H73 Z"/>
+    <path d="M155 38 H167 A42 42 0 0 1 167 122 H155 Z"/>
+  </g>
+  <!-- Gate OK light -->
+  <circle cx="160" cy="40" r="9" fill="#10b981"/>
+</svg>
