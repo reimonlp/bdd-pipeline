@@ -73,8 +73,9 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 		mutationWorkDir: 'tmp/acceptance-mutation'
 	};
 
+	// mutate stops each run at the first failure only when it sees the runner: `npm test` hides it.
 	let gateVars = {
-		testCommand: 'npm test'
+		testCommand: 'npx vitest run'
 	};
 
 	let gateSteps = {
@@ -177,7 +178,8 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			dryer: '~/Work/vendor/dryer/dryer',
 			apsBbEdn: '~/Work/vendor/Acceptance-Pipeline-Specification/bb.edn'
 		},
-		acceptance: acceptanceConfig,
+		// in-process loads the TypeScript steps module once per worker instead of starting the runner for every mutant.
+		acceptance: preset === 'flutter' || preset === 'python' ? acceptanceConfig : { ...acceptanceConfig, mutationRunner: 'in-process' as const },
 		gate: {
 			manifests: ['features'],
 			toolOwned: [],
@@ -247,7 +249,8 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			},
 			vars: {
 				...agentVars,
-				unitCommand: gateVars.testCommand,
+				// The roles check the whole suite, not mutate's runner.
+				unitCommand: gateSteps.test.command,
 				acceptanceCommand: acceptanceConfig.runCommand.join(' '),
 				acceptanceMutateCommand: 'bdd-pipeline acceptance-mutate',
 				frameworks: 'los frameworks de UI y de persistencia',

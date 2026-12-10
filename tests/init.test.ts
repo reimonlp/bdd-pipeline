@@ -44,6 +44,20 @@ describe('bdd-pipeline init', () => {
 		expect(config.roles.implementation).toEqual(['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa']);
 	});
 
+	it('the ts preset runs the Gherkin mutants in-process and gives mutate a runner it can stop at the first failure', () => {
+		expect(runInit('--preset', 'ts').codigo).toBe(0);
+		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
+		expect(config.acceptance.mutationRunner).toBe('in-process');
+		expect(config.gate.vars?.testCommand).toBe('npx vitest run');
+		expect(config.gate.steps.test).toEqual({ command: 'npm test' });
+		expect(config.agents?.vars?.unitCommand).toBe('npm test');
+	});
+
+	it.each(['flutter', 'python'])('the %s preset keeps the process runner, since in-process needs a TypeScript steps module', (preset) => {
+		expect(runInit('--preset', preset).codigo).toBe(0);
+		expect(cargarConfig(join(proyecto, 'bdd-pipeline.config.json')).acceptance.mutationRunner).toBeUndefined();
+	});
+
 	it('the gherkin-writer gate checks the traceability it writes', () => {
 		expect(runInit().codigo).toBe(0);
 		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
