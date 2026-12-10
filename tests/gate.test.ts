@@ -178,12 +178,12 @@ describe('gate: BDD_PIPELINE_DEADLINE', () => {
 	});
 });
 
-describe('a per-file step with reuse skips the files that already passed in this feature', () => {
+describe('a per-file step always skips the files that already passed in this feature', () => {
 	/** A role whose only step runs once per changed `src/*.ts`, logs the file and fails if `falla-<name>` exists. */
-	function configConPasoPorArchivo(reuse: boolean, comando = 'echo {{file}} >> RAIZ/corridos && test ! -e RAIZ/falla-$(basename {{file}})'): void {
+	function configConPasoPorArchivo(comando = 'echo {{file}} >> RAIZ/corridos && test ! -e RAIZ/falla-$(basename {{file}})', extra: Record<string, unknown> = {}): void {
 		const base = configEjemplo();
 		const gate = base.gate as Record<string, Record<string, unknown>>;
-		const paso = { kind: 'perChangedFile', match: '^src/[^/]+\\.ts$', name: 'mutar {{file}}', command: comando.replaceAll('RAIZ', raiz), ...(reuse ? { reuse: true } : {}) };
+		const paso = { kind: 'perChangedFile', match: '^src/[^/]+\\.ts$', name: 'mutar {{file}}', command: comando.replaceAll('RAIZ', raiz), ...extra };
 		escribirConfig(config, { ...base, gate: { ...gate, roles: { ...gate.roles, mutador: { steps: ['mutar'] } }, steps: { ...gate.steps, mutar: paso } } });
 	}
 
@@ -200,7 +200,7 @@ describe('a per-file step with reuse skips the files that already passed in this
 	}
 
 	it('after a failure, a new commit that changes only other files reruns only the file that failed', () => {
-		configConPasoPorArchivo(true);
+		configConPasoPorArchivo();
 		correrConArchivos();
 		commitDe('mutador', 'tests/b.test.ts');
 		const r = correrGate('mutador');
@@ -211,7 +211,7 @@ describe('a per-file step with reuse skips the files that already passed in this
 	});
 
 	it('a file whose content changed runs again', () => {
-		configConPasoPorArchivo(true);
+		configConPasoPorArchivo();
 		correrConArchivos();
 		commitDe('mutador', 'src/a.ts');
 		expect(correrGate('mutador').codigo).toBe(0);
@@ -219,16 +219,16 @@ describe('a per-file step with reuse skips the files that already passed in this
 	});
 
 	it('if the step command changes, every file runs again', () => {
-		configConPasoPorArchivo(true);
+		configConPasoPorArchivo();
 		correrConArchivos();
-		configConPasoPorArchivo(true, 'echo {{file}} >> RAIZ/corridos && true');
+		configConPasoPorArchivo('echo {{file}} >> RAIZ/corridos && true');
 		commitDe('mutador', 'tests/b.test.ts');
 		expect(correrGate('mutador').codigo).toBe(0);
 		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
 	});
 
 	it('if the feature base changes, every file runs again', () => {
-		configConPasoPorArchivo(true);
+		configConPasoPorArchivo();
 		correrConArchivos();
 		writeFileSync(join(repo, 'tmp', 'base-de-feature'), `x\n${git(repo, 'rev-parse', 'v2')}\n`);
 		commitDe('mutador', 'tests/b.test.ts');
@@ -236,16 +236,25 @@ describe('a per-file step with reuse skips the files that already passed in this
 		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
 	});
 
-	it('without reuse, every file runs again as before', () => {
-		configConPasoPorArchivo(false);
+	it('a step that says reuse false is a config error: reuse cannot be turned off', () => {
+		configConPasoPorArchivo(undefined, { reuse: false });
+		commitDe('mutador', 'src/a.ts');
+		const r = correrGate('mutador');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('bdd-pipeline: gate.steps.mutar.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá tmp/gate-pasos-<rol>.json');
+		expect(corridos()).toEqual([]);
+	});
+
+	it('reuse true, from configs written before, changes nothing', () => {
+		configConPasoPorArchivo(undefined, { reuse: true });
 		correrConArchivos();
 		commitDe('mutador', 'tests/b.test.ts');
 		expect(correrGate('mutador').codigo).toBe(0);
-		expect(corridos()).toEqual(['src/a.ts', 'src/b.ts']);
+		expect(corridos()).toEqual(['src/b.ts']);
 	});
 
 	it('a file whose step failed is not recorded as passed', () => {
-		configConPasoPorArchivo(true);
+		configConPasoPorArchivo();
 		correrConArchivos();
 		writeFileSync(join(raiz, 'falla-b.ts'), '');
 		commitDe('mutador', 'tests/b.test.ts');
@@ -488,17 +497,14 @@ describe('gate: a package feature whose mutation manifest has to be committed', 
 		expect(correrGate().codigo).toBe(0);
 	});
 
-	function conReuso(): void {
+	function conPasadas(): void {
 		conFeatureDelPaquete();
-		const ejemplo = JSON.parse(readFileSync(config, 'utf8')) as { gate: { steps: Record<string, Record<string, unknown>> } };
-		ejemplo.gate.steps.mutar = { ...ejemplo.gate.steps.mutar, reuse: true };
-		escribirConfig(config, ejemplo);
 		resumen(0);
 		expect(correrGate().codigo).toBe(0);
 	}
 
-	it('with reuse, a package feature that already passed is not run again after a commit that does not touch it', () => {
-		conReuso();
+	it('a package feature that already passed is not run again after a commit that does not touch it', () => {
+		conPasadas();
 		const antes = llamadas().length;
 		commitDeQa();
 		const r = correrGate();
@@ -507,8 +513,8 @@ describe('gate: a package feature whose mutation manifest has to be committed', 
 		expect(llamadas()).toHaveLength(antes);
 	});
 
-	it('with reuse, a package feature whose content changed runs again', () => {
-		conReuso();
+	it('a package feature whose content changed runs again', () => {
+		conPasadas();
 		const antes = llamadas().length;
 		commitDeQa('features/una.feature');
 		expect(correrGate().codigo).toBe(0);

@@ -31,12 +31,6 @@ export interface PasoPorArchivo {
 	name: string;
 	command: string;
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
-	/**
-	 * Skip a file that already passed this step in the same feature with the same content, command, config and gate
-	 * (<tmp>/gate-pasos-<rol>.json). Other files (tests included) may have changed since: it trusts the earlier
-	 * measurement the way a differential mutation run trusts the killed mutants of an unchanged function.
-	 */
-	reuse?: boolean;
 }
 
 export interface PasoPorFeatureDelPaquete {
@@ -45,8 +39,6 @@ export interface PasoPorFeatureDelPaquete {
 	command: string;
 	/** `nothingLeftToMutate`: the run's summary says `total=0`, so the feature's committed manifest covers it. */
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
-	/** As in `PasoPorArchivo`: skip a feature that already passed with the same content in this feature. */
-	reuse?: boolean;
 }
 
 export interface PasoPlaywright {
@@ -163,6 +155,10 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	const workers = (datos.acceptance as Record<string, unknown>).mutationWorkers;
 	if (workers !== undefined && !(Number.isInteger(workers) && (workers as number) > 0)) {
 		throw new Error(`bdd-pipeline: acceptance.mutationWorkers ${JSON.stringify(workers)} no es un entero mayor que 0`);
+	}
+	// Per-file and per-feature steps always skip what already passed: `reuse: true` from older configs is accepted, `false` would only pretend.
+	for (const [nombre, paso] of Object.entries(((datos.gate as Record<string, unknown>)?.steps ?? {}) as Record<string, Record<string, unknown>>)) {
+		if (paso?.reuse === false) throw new Error(`bdd-pipeline: gate.steps.${nombre}.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${(datos.paths as Record<string, unknown> | undefined)?.tmp ?? 'tmp'}/gate-pasos-<rol>.json`);
 	}
 	for (const clave of ['waitMinutes', 'gateMinutes']) {
 		const minutos = (datos.hook as Record<string, unknown>)[clave];

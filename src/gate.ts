@@ -27,7 +27,7 @@ interface Paso {
 	comando: string;
 	/** What an exit 0 does not guarantee: returns the problem, if any. */
 	verificar?: (salida: string) => string | undefined;
-	/** With `reuse`: the fingerprint under which a pass of this step is recorded and reused. */
+	/** Per-file and per-feature steps: the fingerprint under which a pass of this step is recorded and reused. */
 	reuso?: string;
 	/** The step starts servers: their ports are checked before it runs. */
 	servidores?: Servidor[];
@@ -188,7 +188,7 @@ function servidoresDelPaso(comando: string): Servidor[] {
 	return [...declarados, ...servidoresDeComando(comando).filter((s) => !declarados.some((d) => d.port === s.port))];
 }
 
-/** One run of a per-file step: with `reuse`, fingerprinted so an unchanged file that already passed is not repeated. */
+/** One run of a per-file step, fingerprinted so an unchanged file that already passed is not repeated. */
 function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, file: string): Paso {
 	const { comando, omitido } = comandoDelPaso(definicion.command, { file });
 	return {
@@ -196,7 +196,7 @@ function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, fi
 		comando,
 		omitido,
 		verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
-		reuso: definicion.reuse && existsSync(file) ? huellaDeArchivo(comando, file) : undefined
+		reuso: existsSync(file) ? huellaDeArchivo(comando, file) : undefined
 	};
 }
 
@@ -413,7 +413,7 @@ function huella(): string {
 	return hash.digest('hex');
 }
 
-/** What decides one file's result for a `reuse` step: the engine, the config, the feature base, the command and the file itself. */
+/** What decides one file's result for a per-file step: the engine, the config, the feature base, the command and the file itself. */
 function huellaDeArchivo(comando: string, archivo: string): string {
 	const hash = createHash('sha256');
 	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
@@ -424,7 +424,7 @@ function huellaDeArchivo(comando: string, archivo: string): string {
 
 const pasadosRuta = (rol: string) => tmp(`gate-pasos-${rol}.json`);
 
-/** The fingerprints of the `reuse` steps that passed, by step name. */
+/** The fingerprints of the per-file steps that passed, by step name. */
 function pasados(rol: string): Record<string, string> {
 	try {
 		return JSON.parse(readFileSync(pasadosRuta(rol), 'utf8')) as Record<string, string>;
