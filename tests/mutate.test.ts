@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
@@ -228,6 +228,101 @@ if (esMayor(10, 5) !== true) process.exit(1);
 
 			expect(runMutate('src/math.js', '--test-command', 'node test.js').codigo).toBe(0);
 
+			expect(existsSync(join(proyecto, 'tmp'))).toBe(false);
+		});
+	});
+	describe('reuses the mutants an earlier run killed', () => {
+		const archivo = () => join(proyecto, 'src/calc.js');
+		const corridas = () => (existsSync(join(proyecto, 'corridas')) ? readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n').length : 0);
+		const COMANDO = 'echo x >> corridas; node test.js';
+		const muertas = ['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}'];
+		const vivas = ['function c(x) {', '\treturn x >= 0;', '}'];
+
+		/** a and b are tested (their 4 mutants die), c is not (its 2 survive). */
+		function proyectoConTmp(lineas = [...muertas, ...vivas]): void {
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+			writeFileSync(archivo(), [...lineas, 'module.exports = { a, b };', ''].join('\n'));
+			writeFileSync(join(proyecto, 'test.js'), `const { a, b } = require('./src/calc.js');\nif (a(1) !== 2 || b(3) !== 6) process.exit(1);\n`);
+		}
+		const corridasDe = (correr: () => ReturnType<typeof runMutate>) => {
+			const antes = corridas();
+			const r = correr();
+			return { r, corridas: corridas() - antes };
+		};
+
+		it('a second run skips them and runs the suite only for the rest', () => {
+			proyectoConTmp();
+			const primera = corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO));
+			expect(primera.corridas).toBe(7);
+			expect(primera.r.stdout).not.toContain('Ya muertos');
+
+			const { r, corridas: n } = corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO));
+
+			expect(n).toBe(3);
+			expect(r.codigo).toBe(1);
+			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 4 (no se repiten)');
+			expect(r.stdout).toContain('Muertos (killed):  4');
+			expect(r.stdout).toContain('Vivos (survived):  2');
+			expect(r.stdout.split('\n').filter((l) => l.includes('✗'))).toEqual(primera.r.stdout.split('\n').filter((l) => l.includes('✗')));
+			const progreso = readFileSync(join(proyecto, 'tmp/progreso.log'), 'utf8').trimEnd().split('\n').slice(-2);
+			expect(progreso.map((l) => l.replace(/^\d\d:\d\d /, ''))).toEqual(['mutate src/calc.js: 5/6 mutantes (4 muertos, 1 vivos)', 'mutate src/calc.js: 6/6 mutantes (4 muertos, 2 vivos)']);
+			expect(readFileSync(archivo(), 'utf8')).toContain('return x + 1;');
+		});
+
+		it('a change inside a function runs its mutants again; the other functions keep theirs, even if their lines moved', () => {
+			proyectoConTmp();
+			runMutate('src/calc.js', '--test-command', COMANDO);
+			proyectoConTmp(['function a(x) {', '\tconst y = x;', '\treturn y + 1;', '}', ...muertas.slice(3), ...vivas]);
+
+			const { r, corridas: n } = corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO));
+
+			expect(n).toBe(5);
+			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 2 (no se repiten)');
+			expect(r.stdout).toContain('Muertos (killed):  4');
+		});
+
+		it('another test command measures from scratch', () => {
+			proyectoConTmp();
+			runMutate('src/calc.js', '--test-command', COMANDO);
+
+			const { r, corridas: n } = corridasDe(() => runMutate('src/calc.js', '--test-command', `echo y >> corridas; node test.js`));
+
+			expect(n).toBe(7);
+			expect(r.stdout).not.toContain('Ya muertos');
+		});
+
+		it('--fresh runs every mutant again and still records the kills', () => {
+			proyectoConTmp();
+			runMutate('src/calc.js', '--test-command', COMANDO);
+
+			const fresca = corridasDe(() => runMutate('src/calc.js', '--fresh', '--test-command', COMANDO));
+			expect(fresca.corridas).toBe(7);
+			expect(fresca.r.stdout).not.toContain('Ya muertos');
+			expect(fresca.r.stdout).toContain('Muertos (killed):  4');
+
+			rmSync(join(proyecto, 'tmp/mutantes-muertos.json'));
+			runMutate('src/calc.js', '--fresh', '--test-command', COMANDO);
+			expect(corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO)).corridas).toBe(3);
+		});
+
+		it('when every mutant died before, it does not run the suite at all', () => {
+			proyectoConTmp(muertas);
+			expect(runMutate('src/calc.js', '--test-command', COMANDO).codigo).toBe(0);
+
+			const { r, corridas: n } = corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO));
+
+			expect(n).toBe(0);
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 4 (no se repiten)');
+			expect(r.stdout).toContain('MUTACIÓN OK');
+		});
+
+		it('without a tmp dir it records nothing and reuses nothing', () => {
+			proyectoConTmp();
+			rmSync(join(proyecto, 'tmp'), { recursive: true });
+			runMutate('src/calc.js', '--test-command', COMANDO);
+
+			expect(corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO)).corridas).toBe(7);
 			expect(existsSync(join(proyecto, 'tmp'))).toBe(false);
 		});
 	});

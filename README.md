@@ -50,7 +50,7 @@ through its own chain of roles and gates ([self-hosting](docs/self-hosting.md)).
 - **Per-role gates.** Each role gets its own ordered steps and checks, from your config. A gate that already passed on a commit is not run again, and files that passed earlier in the feature are skipped.
 - **A sequencer.** `next` knows which role comes next and prints its launch prompt. When a role has nothing to do in this feature, it says so, and `skip` records that with a checked empty commit.
 - **Gherkin with teeth.** Scenarios run through the [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification) runtime, and mutating them shows which ones no test really checks.
-- **Mutation on what changed.** `mutate` mutates only the lines the feature changed and stops each run at the first failing test.
+- **Mutation on what changed.** `mutate` mutates only the lines the feature changed, stops each run at the first failing test and does not run again a mutant it already killed.
 - **Estimates from real runs.** `next`, `follow` and `status` give each role's ETA from its measured runs, and `eta` shows how far off they were.
 - **Agent templates.** `init` has presets for TypeScript, Flutter and Python; `install` renders the role agents for your stack and wires the Claude Code `SubagentStop` hook.
 - **No project facts.** Paths, branches, roles, steps and tools all live in your project's `bdd-pipeline.config.json`.

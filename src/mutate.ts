@@ -1,7 +1,8 @@
-// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>]
+// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:os';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -223,16 +224,54 @@ export function aplicarMutante(codigo: string, mutante: Mutante): string {
 	return lineas.join('\n');
 }
 
+/** Where each line's top-level block starts: a line at column 0 that is not a closing bracket opens one, and it runs to the next. */
+function iniciosDeBloque(lineas: string[]): number[] {
+	let inicio = 0;
+	return lineas.map((linea, i) => {
+		if (/^[^\s)\]}]/.test(linea)) inicio = i;
+		return inicio;
+	});
+}
+
+/**
+ * A killed mutant's fingerprint: its top-level block (the function around it) and its place there, the mutation and the
+ * test command. Lines added elsewhere in the file move it without changing it; any edit to its block does.
+ */
+function huellasDeMutantes(codigo: string, archivo: string, comando: string): (m: Mutante) => string {
+	const lineas = codigo.split('\n');
+	const inicios = iniciosDeBloque(lineas);
+	return (m) => {
+		const inicio = inicios[m.linea - 1];
+		let fin = m.linea;
+		while (fin < lineas.length && inicios[fin] === inicio) fin++;
+		const bloque = lineas.slice(inicio, fin).join('\n');
+		return createHash('sha256')
+			.update(JSON.stringify([archivo, comando, bloque, m.linea - 1 - inicio, m.col, m.original, m.reemplazo, m.etiqueta]))
+			.digest('hex');
+	};
+}
+
+function leerMuertos(ruta: string): Set<string> {
+	try {
+		return new Set(JSON.parse(readFileSync(ruta, 'utf8')) as string[]);
+	} catch {
+		return new Set();
+	}
+}
+
 export function main(args: string[]): number {
 	const cwd = process.cwd();
 	let archivoRel: string | undefined;
 	let maxMutantes: number | undefined;
 	let testCmdOverride: string | undefined;
 	let desde: string | undefined;
+	let fresca = false;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg === '--max' && i + 1 < args.length) {
+		if (arg === '--fresh') {
+			fresca = true;
+		} else if (arg === '--max' && i + 1 < args.length) {
 			maxMutantes = Number.parseInt(args[++i], 10);
 		} else if (arg === '--since' && i + 1 < args.length) {
 			desde = args[++i];
@@ -244,7 +283,7 @@ export function main(args: string[]): number {
 	}
 
 	if (!archivoRel) {
-		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>]');
+		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh]');
 		return 1;
 	}
 
@@ -309,12 +348,21 @@ export function main(args: string[]): number {
 		return 0;
 	}
 
+	// The kills of earlier runs, kept in the pipeline's tmp dir: a killed mutant whose block and test command are unchanged is not run again.
+	const muertosRuta = tmp ? join(tmp, 'mutantes-muertos.json') : undefined;
+	const muertosAntes = muertosRuta ? leerMuertos(muertosRuta) : new Set<string>();
+	const huella = huellasDeMutantes(original, relative(cwd, rutaAbs), testCommand);
+	const reusados = fresca ? [] : candidatos.filter((m) => muertosAntes.has(huella(m)));
+	const total = candidatos.length;
+	candidatos = candidatos.filter((m) => !reusados.includes(m));
+
 	console.log(`\n--- Mutación Nativa bdd-pipeline (${archivoRel}) ---`);
-	console.log(`Sitios identificados: ${candidatos.length}`);
+	console.log(`Sitios identificados: ${total}`);
+	if (reusados.length > 0) console.log(`Ya muertos en una corrida anterior: ${reusados.length} (no se repiten)`);
 	console.log(`Comando de test: ${testCommand}\n`);
 	if (!reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${comandoEscrito}»: cada mutante corre la suite entera\n`);
 
-	let muertos = 0;
+	let muertos = reusados.length;
 	let sobrevivientes: { mutante: Mutante; salida: string }[] = [];
 	let corte: { codigo: number; motivo: string } | undefined;
 	const limite = plazo();
@@ -330,7 +378,8 @@ export function main(args: string[]): number {
 	const liberarRegistro = tmp ? registrarMutacion(tmp, rutaAbs, original) : () => {};
 	try {
 		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
-		const base = sinTiempo(limite) ? undefined : correrSuite();
+		// With every mutant already killed there is nothing to measure, so the suite does not run either.
+		const base = sinTiempo(limite) || candidatos.length === 0 ? undefined : correrSuite();
 		if (base?.senal) corte = { codigo: 128 + constants.signals[base.senal], motivo: `interrumpido por ${base.senal}` };
 		else if (base && base.r.status !== 0) {
 			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.r.status}): no hay nada que medir`);
@@ -357,11 +406,15 @@ export function main(args: string[]): number {
 			if (killed) {
 				muertos++;
 				process.stdout.write('.');
+				if (muertosRuta) {
+					muertosAntes.add(huella(mutante));
+					writeFileSync(muertosRuta, JSON.stringify([...muertosAntes]));
+				}
 			} else {
 				sobrevivientes.push({ mutante, salida: (r.stdout || r.stderr || '').slice(0, 300) });
 				process.stdout.write('S');
 			}
-			anotar(`${i + 1}/${candidatos.length} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
+			anotar(`${reusados.length + i + 1}/${total} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
 		}
 		console.log('\n');
 	} finally {
@@ -375,8 +428,7 @@ export function main(args: string[]): number {
 		return corte.codigo;
 	}
 
-	const total = candidatos.length;
-	const score = Math.round((muertos / total) * 100);
+	const score =Math.round((muertos / total) * 100);
 
 	console.log('--------------------------------------------------');
 	console.log(`Total mutantes:    ${total}`);

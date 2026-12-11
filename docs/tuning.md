@@ -7,6 +7,7 @@ Most of a feature's wall time goes to the gate's mutation steps and to the roles
 - **Reuse.** Per-file and per-package-feature steps skip a file that already passed in this feature (see [Config schema](config.md#config-schema)). It cannot be turned off; delete `<tmp>/gate-pasos-<rol>.json` to force every file to run once.
 - **Stop at the first failure.** `mutate` adds the runner's flag to every run of the test command when it can see the runner (vitest, jest, mocha, pytest, `flutter test`, `dart test`, `go test`).
 - **Only what the feature changed.** `mutate` mutates only the lines changed since the feature base, also when the hardener runs it by hand.
+- **Killed mutants are not run again.** `mutate` records the mutants it killed in `<tmp>/mutantes-muertos.json` and skips them while the function around them and the test command are unchanged; surviving mutants always run again. `mutate --fresh` measures everything once more.
 - **One gate per commit.** A gate that already passed on HEAD says `ya pasó en este commit, no se repite`.
 
 ## 1. Let `mutate` see the test runner: `gate.vars.testCommand`
