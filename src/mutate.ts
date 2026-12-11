@@ -1,10 +1,10 @@
-// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh]
+// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:os';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { constants, tmpdir } from 'node:os';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
@@ -259,18 +259,57 @@ function leerMuertos(ruta: string): Set<string> {
 	}
 }
 
-export function main(args: string[]): number {
+/**
+ * `n` copies of the project in the system's temp dir, for workers that run mutants side by side: what git sees in the
+ * working tree (tracked and untracked files, not the ignored ones), plus a link to each top-level ignored entry
+ * (node_modules, a virtualenv) except the pipeline's tmp dir. Outside the project, so its own suite never finds them.
+ */
+function copiasDelProyecto(raiz: string, n: number, excluida: string | undefined): { dirs: string[]; borrar: () => void } {
+	const git = (...args: string[]) => spawnSync('git', args, { cwd: raiz, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean);
+	const archivos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard');
+	const ignoradas = [...new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory').map((r) => r.split('/')[0]))].filter(
+		(r) => resolve(raiz, r) !== excluida
+	);
+	const base = mkdtempSync(join(tmpdir(), 'bdd-pipeline-mutate-'));
+	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
+	for (const dir of dirs) {
+		for (const archivo of archivos) {
+			if (!existsSync(join(raiz, archivo))) continue;
+			mkdirSync(dirname(join(dir, archivo)), { recursive: true });
+			copyFileSync(join(raiz, archivo), join(dir, archivo));
+		}
+		mkdirSync(dir, { recursive: true });
+		for (const ignorada of ignoradas) if (!existsSync(join(dir, ignorada))) symlinkSync(join(raiz, ignorada), join(dir, ignorada));
+	}
+	return { dirs, borrar: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+interface Corrida {
+	status: number | null;
+	senal?: (typeof INTERRUPCIONES)[number];
+	salida: string;
+}
+
+export async function main(args: string[]): Promise<number> {
 	const cwd = process.cwd();
 	let archivoRel: string | undefined;
 	let maxMutantes: number | undefined;
 	let testCmdOverride: string | undefined;
 	let desde: string | undefined;
 	let fresca = false;
+	let workers = 1;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		if (arg === '--fresh') {
 			fresca = true;
+		} else if (arg === '--workers') {
+			const valor = args[++i] ?? '';
+			if (!/^\d+$/.test(valor) || Number(valor) < 1) {
+				console.error(`bdd-pipeline mutate: --workers espera un entero positivo, no «${valor}»`);
+				return 1;
+			}
+			workers = Number(valor);
 		} else if (arg === '--max' && i + 1 < args.length) {
 			maxMutantes = Number.parseInt(args[++i], 10);
 		} else if (arg === '--since' && i + 1 < args.length) {
@@ -283,13 +322,19 @@ export function main(args: string[]): number {
 	}
 
 	if (!archivoRel) {
-		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh]');
+		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>]');
 		return 1;
 	}
 
 	const rutaAbs = isAbsolute(archivoRel) ? archivoRel : resolve(cwd, archivoRel);
 	if (!existsSync(rutaAbs)) {
 		console.error(`bdd-pipeline mutate: el archivo ${archivoRel} no existe`);
+		return 1;
+	}
+
+	const raiz = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+	if (workers > 1 && raiz.status !== 0) {
+		console.error('bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto');
 		return 1;
 	}
 
@@ -363,63 +408,81 @@ export function main(args: string[]): number {
 	if (!reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${comandoEscrito}»: cada mutante corre la suite entera\n`);
 
 	let muertos = reusados.length;
-	let sobrevivientes: { mutante: Mutante; salida: string }[] = [];
+	const sobrevivientes: { indice: number; mutante: Mutante }[] = [];
 	let corte: { codigo: number; motivo: string } | undefined;
 	const limite = plazo();
 	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
 	const ignorar = () => {};
 	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
 
-	const correrSuite = () => {
-		const r = spawnSync('bash', ['-c', testCommand], { cwd, encoding: 'utf8' });
-		return { r, senal: INTERRUPCIONES.find((s) => s === r.signal) };
-	};
+	const correrSuite = (dir: string) =>
+		new Promise<Corrida>((resolver) => {
+			const hijo = spawn('bash', ['-c', testCommand], { cwd: dir });
+			let salida = '';
+			hijo.stdout.on('data', (d) => (salida += d));
+			hijo.stderr.on('data', (d) => (salida += d));
+			hijo.on('close', (status, signal) => resolver({ status, senal: INTERRUPCIONES.find((s) => s === signal), salida }));
+		});
+	const interrumpido = (senal: string) => ({ codigo: 128 + constants.signals[senal as (typeof INTERRUPCIONES)[number]], motivo: `interrumpido por ${senal}` });
 
 	const liberarRegistro = tmp ? registrarMutacion(tmp, rutaAbs, original) : () => {};
+	let copias: { dirs: string[]; borrar: () => void } | undefined;
 	try {
 		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
 		// With every mutant already killed there is nothing to measure, so the suite does not run either.
-		const base = sinTiempo(limite) || candidatos.length === 0 ? undefined : correrSuite();
-		if (base?.senal) corte = { codigo: 128 + constants.signals[base.senal], motivo: `interrumpido por ${base.senal}` };
-		else if (base && base.r.status !== 0) {
-			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.r.status}): no hay nada que medir`);
-			console.error(`${base.r.stdout ?? ''}${base.r.stderr ?? ''}`.trimEnd().split('\n').slice(-20).join('\n'));
+		const base = sinTiempo(limite) || candidatos.length === 0 ? undefined : await correrSuite(cwd);
+		if (base?.senal) corte = interrumpido(base.senal);
+		else if (base && base.status !== 0) {
+			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
+			console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
 			return 1;
 		}
-		for (let i = 0; i < candidatos.length && !corte; i++) {
-			if (sinTiempo(limite)) {
-				corte = { codigo: CODIGO_SIN_TIEMPO, motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${i} de ${candidatos.length} mutantes` };
-				break;
-			}
-			const mutante = candidatos[i];
-			const mutado = aplicarMutante(original, mutante);
-			writeFileSync(rutaAbs, mutado);
 
-			// Correr test suite
-			const { r, senal } = correrSuite();
-			if (senal) {
-				corte = { codigo: 128 + constants.signals[senal], motivo: `interrumpido por ${senal}` };
-				break;
-			}
-			const killed = r.status !== 0;
-
-			if (killed) {
-				muertos++;
-				process.stdout.write('.');
-				if (muertosRuta) {
-					muertosAntes.add(huella(mutante));
-					writeFileSync(muertosRuta, JSON.stringify([...muertosAntes]));
-				}
-			} else {
-				sobrevivientes.push({ mutante, salida: (r.stdout || r.stderr || '').slice(0, 300) });
-				process.stdout.write('S');
-			}
-			anotar(`${reusados.length + i + 1}/${total} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
+		// One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root.
+		const lugares = [{ cwd, archivo: rutaAbs }];
+		if (workers > 1 && !corte && !sinTiempo(limite) && candidatos.length > 1) {
+			const top = raiz.stdout.trim();
+			copias = copiasDelProyecto(top, Math.min(workers, candidatos.length), tmp ? resolve(tmp) : undefined);
+			lugares.splice(0, 1, ...copias.dirs.map((dir) => ({ cwd: join(dir, relative(top, cwd)), archivo: join(dir, relative(top, rutaAbs)) })));
 		}
+		let siguiente = 0;
+		let hechos = 0;
+		const trabajar = async (lugar: { cwd: string; archivo: string }) => {
+			while (!corte && siguiente < candidatos.length) {
+				if (sinTiempo(limite)) {
+					corte ??= { codigo: CODIGO_SIN_TIEMPO, motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${hechos} de ${candidatos.length} mutantes` };
+					return;
+				}
+				const indice = siguiente++;
+				const mutante = candidatos[indice];
+				writeFileSync(lugar.archivo, aplicarMutante(original, mutante));
+				const r = await correrSuite(lugar.cwd);
+				writeFileSync(lugar.archivo, original);
+				if (r.senal) {
+					corte ??= interrumpido(r.senal);
+					return;
+				}
+				hechos++;
+				if (r.status !== 0) {
+					muertos++;
+					process.stdout.write('.');
+					if (muertosRuta) {
+						muertosAntes.add(huella(mutante));
+						writeFileSync(muertosRuta, JSON.stringify([...muertosAntes]));
+					}
+				} else {
+					sobrevivientes.push({ indice, mutante });
+					process.stdout.write('S');
+				}
+				anotar(`${reusados.length + hechos}/${total} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
+			}
+		};
+		await Promise.all(lugares.map(trabajar));
 		console.log('\n');
 	} finally {
 		// Restauración GARANTIZADA del archivo original
 		writeFileSync(rutaAbs, original);
+		copias?.borrar();
 		liberarRegistro();
 		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
 	}
@@ -427,8 +490,9 @@ export function main(args: string[]): number {
 		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${archivoRel}`);
 		return corte.codigo;
 	}
+	sobrevivientes.sort((a, b) => a.indice - b.indice);
 
-	const score =Math.round((muertos / total) * 100);
+	const score = Math.round((muertos / total) * 100);
 
 	console.log('--------------------------------------------------');
 	console.log(`Total mutantes:    ${total}`);

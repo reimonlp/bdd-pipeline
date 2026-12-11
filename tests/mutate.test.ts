@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
@@ -324,6 +324,100 @@ if (esMayor(10, 5) !== true) process.exit(1);
 
 			expect(corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO)).corridas).toBe(7);
 			expect(existsSync(join(proyecto, 'tmp'))).toBe(false);
+		});
+	});
+	describe('--workers n runs n mutants at a time, each in its own copy of the project', () => {
+		let temporal: string;
+		const archivo = () => join(proyecto, 'src/calc.js');
+		const codigo = ['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}', 'function c(x) {', '\treturn x >= 0;', '}', 'module.exports = { a, b };', ''].join('\n');
+		const log = () => join(proyecto, 'log');
+		/** Each run logs where it ran and the original file's checksum, waits so runs overlap, then runs the test. */
+		const comando = () => `echo "inicio $PWD $(cksum < ${archivo()})" >> ${log()}; sleep 0.4; echo fin >> ${log()}; node test.js`;
+		const conWorkers = (...args: string[]) => runMutateCon({ TMPDIR: temporal }, ...args);
+
+		/** A git project whose test needs an ignored dependency (node_modules) and an untracked file (test.js). */
+		function repo(): void {
+			temporal = directorioTemporal();
+			git(proyecto, 'init', '-q');
+			writeFileSync(join(proyecto, '.gitignore'), 'node_modules/\ntmp/\nlog\n');
+			mkdirSync(join(proyecto, 'node_modules/dep'), { recursive: true });
+			writeFileSync(join(proyecto, 'node_modules/dep/index.js'), 'module.exports = 2;\n');
+			writeFileSync(archivo(), codigo);
+			git(proyecto, 'add', '.gitignore', 'src/calc.js');
+			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+			writeFileSync(join(proyecto, 'test.js'), `const dos = require('dep');\nconst { a, b } = require('./src/calc.js');\nif (a(1) !== dos || b(3) !== 6) process.exit(1);\n`);
+		}
+
+		it('measures the same as one at a time, never touches the original file and leaves no copy behind', () => {
+			repo();
+			const suma = spawnSync('bash', ['-c', `cksum < ${archivo()}`], { encoding: 'utf8' }).stdout.trim();
+
+			const r = conWorkers('src/calc.js', '--workers', '2', '--test-command', comando());
+
+			expect(r.codigo).toBe(1);
+			expect(r.stdout).toContain('Muertos (killed):  4');
+			expect(r.stdout).toContain('Vivos (survived):  2');
+			expect(r.stdout.split('\n').filter((l) => l.includes('✗'))).toEqual([
+				"  ✗ src/calc.js:8  comparación ('>=' -> '>')",
+				"  ✗ src/calc.js:8  retorno ('return x >= 0;' -> 'return undefined;')"
+			]);
+			const inicios = readFileSync(log(), 'utf8').split('\n').filter((l) => l.startsWith('inicio'));
+			expect(inicios).toHaveLength(7);
+			expect(inicios.every((l) => l.endsWith(suma))).toBe(true);
+			const lugares = new Set(inicios.slice(1).map((l) => l.split(' ')[1]));
+			expect(lugares.size).toBe(2);
+			expect([...lugares].every((l) => l.startsWith(temporal))).toBe(true);
+			expect(readFileSync(archivo(), 'utf8')).toBe(codigo);
+			expect(readdirSync(temporal)).toEqual([]);
+		});
+
+		it('the runs overlap', () => {
+			repo();
+
+			conWorkers('src/calc.js', '--workers', '2', '--test-command', comando());
+
+			const eventos = readFileSync(log(), 'utf8').split('\n').map((l) => l.split(' ')[0]);
+			expect(eventos.some((e, i) => e === 'inicio' && eventos[i + 1] === 'inicio')).toBe(true);
+		});
+
+		it('records the kills for the next run, as one worker does', () => {
+			repo();
+			mkdirSync(join(proyecto, 'tmp'));
+			conWorkers('src/calc.js', '--workers', '2', '--test-command', comando());
+
+			const r = conWorkers('src/calc.js', '--workers', '2', '--test-command', comando());
+
+			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 4 (no se repiten)');
+		});
+
+		it('past BDD_PIPELINE_DEADLINE it starts no mutant, exits 124 and leaves no copy behind', () => {
+			repo();
+
+			const r = runMutateCon({ TMPDIR: temporal, BDD_PIPELINE_DEADLINE: String(Date.now() - 1000) }, 'src/calc.js', '--workers', '2', '--test-command', comando());
+
+			expect(r.codigo).toBe(124);
+			expect(existsSync(log())).toBe(false);
+			expect(readdirSync(temporal)).toEqual([]);
+		});
+
+		it('outside a git repo it cannot copy the project and says so', () => {
+			temporal = directorioTemporal();
+			writeFileSync(archivo(), codigo);
+
+			const r = conWorkers('src/calc.js', '--workers', '2', '--test-command', 'true');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toBe('bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto\n');
+			expect(readdirSync(temporal)).toEqual([]);
+		});
+
+		it.each(['0', 'dos', '1.5'])('--workers %s is refused', (valor) => {
+			writeFileSync(archivo(), codigo);
+
+			const r = runMutate('src/calc.js', '--workers', valor, '--test-command', 'true');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toBe(`bdd-pipeline mutate: --workers espera un entero positivo, no «${valor}»\n`);
 		});
 	});
 	describe('a mutant left behind by a killed run', () => {

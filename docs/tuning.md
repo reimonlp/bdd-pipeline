@@ -129,11 +129,27 @@ A compound command works when the runner is visible in one of its parts (`npm ru
 
 **Watch out:** `soft` trusts results recorded before the implementation changed. The hardener runs `hard` or `full` when it needs a fresh measurement.
 
-## 8. Give the hook's gate enough time: `hook.gateMinutes`
+## 8. Run mutants side by side: `mutate --workers n`
+
+**Saves:** wall time on each `mutate` step, when the test suite leaves cores idle (a suite that spends its time starting processes and waiting on them, as one that drives a CLI does).
+
+**Set it when:** the machine has idle cores during the suite (watch `top`, or the share of busy CPU in `/proc/stat`, while the suite runs) and the suite can run next to a copy of itself: no fixed ports, no shared database, no writes into a linked ignored directory such as `node_modules`.
+
+**How:** add the flag to the `mutate` step's command. Start with the number of idle cores, at most the core count minus one:
+
+```json
+"command": "bdd-pipeline mutate {{file}} --workers 3 --test-command '{{testCommand}}'"
+```
+
+**Check:** time one `mutate --fresh` on the same file with and without the flag, and compare the surviving mutants: they must be the same.
+
+**Watch out:** more workers than the machine can hold slow every run down, and a test that times out under load kills a mutant that should survive. Each worker copies the project's working tree once per run.
+
+## 9. Give the hook's gate enough time: `hook.gateMinutes`
 
 **Saves:** gate runs that end before they finish. Past this many minutes (default 8) the hook lets the role stop and you, or the orchestrator, run the gate by hand.
 
-**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 7.
+**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 8.
 
 **How:** raise it, but keep it below the agent's own stream watchdog (about 10 minutes):
 
@@ -151,4 +167,5 @@ A compound command works when the runner is visible in one of its parts (`npm ru
 4. Add `when.paths` to every step slower than a minute that checks only one area (point 3).
 5. Check `match`, `exclude` and `skipPending` on the per-file steps (point 4).
 6. TypeScript with synchronous handlers: `mutationRunner: "in-process"` (point 5). Size `mutationWorkers` to the machine (point 6).
-7. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
+7. Watch the CPU while the suite runs: with idle cores, try `mutate --workers` (point 8).
+8. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
