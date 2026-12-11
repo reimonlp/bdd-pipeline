@@ -106,7 +106,7 @@
 				"kind": "perChangedFile",
 				"match": "^src/.+\\.ts$",
 				"name": "mutate {{file}}",
-				"command": "bdd-pipeline mutate {{file}} --since {{featureBase}} --test-command '{{unitTestCommand}}'"
+				"command": "bdd-pipeline mutate {{file}} --since {{featureBase}} --workers 3 --test-command '{{unitTestCommand}}'"
 			},
 			"acceptance:mutate": {
 				"kind": "perChangedFile",
