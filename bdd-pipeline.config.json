@@ -46,6 +46,17 @@
 			"hardener": [
 				"acceptance"
 			]
+		},
+		"skippable": {
+			"cleaner": {
+				"maxChangedLines": 30,
+				"whenStepsPass": [
+					"dryer"
+				]
+			},
+			"architect": {
+				"maxChangedLines": 40
+			}
 		}
 	},
 	"tools": {
@@ -60,14 +71,11 @@
 		"generatedSuffix": ".acceptance.test.ts",
 		"stepsModule": "acceptance/steps/index.ts",
 		"generateCommand": [
-			"npm",
-			"run",
-			"--silent",
-			"acceptance:generate"
+			"bdd-pipeline",
+			"generate"
 		],
 		"runCommand": [
-			"npx",
-			"vitest",
+			"./node_modules/.bin/vitest",
 			"run",
 			"--project",
 			"acceptance"
@@ -84,46 +92,92 @@
 		"trailer": "^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$",
 		"failureLines": 60,
 		"vars": {
-			"unitTestCommand": "npx vitest run --project unit",
-			"testCommand": "npm run --silent acceptance:generate && npx vitest run --project unit && { [ -z \"{{implementedTests}}\" ] || npx vitest run --project acceptance --passWithNoTests {{implementedTests}}; }"
+			"unitTestCommand": "./node_modules/.bin/vitest run --project unit",
+			"testCommand": "bdd-pipeline generate && ./node_modules/.bin/vitest run --project unit && { [ -z \"{{implementedTests}}\" ] || ./node_modules/.bin/vitest run --project acceptance --passWithNoTests {{implementedTests}}; }"
 		},
 		"steps": {
 			"test:clj": {
-				"command": "npm run --silent test:clj",
+				"command": "bb tests/date-mutation.test.clj",
 				"when": {
 					"paths": [
 						"clj/",
 						"tests/date-mutation.test.clj"
 					]
-				}
+				},
+				"inputs": [
+					"clj",
+					"tests/date-mutation.test.clj"
+				]
+			},
+			"test:unit:related": {
+				"command": "./node_modules/.bin/vitest related {{changedFiles}} --run --project unit --passWithNoTests",
+				"inputs": [
+					"src",
+					"tests",
+					"vitest.config.ts",
+					"package.json"
+				]
 			},
 			"test:unit": {
-				"command": "npm run --silent test:unit"
+				"command": "./node_modules/.bin/vitest run --project unit",
+				"inputs": [
+					"src",
+					"tests",
+					"vitest.config.ts",
+					"package.json"
+				]
 			},
 			"acceptance:package": {
-				"command": "npm run --silent acceptance:generate && npx vitest run --project acceptance --passWithNoTests {{packageTests}}"
+				"command": "bdd-pipeline generate && ./node_modules/.bin/vitest run --project acceptance --passWithNoTests {{packageTests}}",
+				"inputs": [
+					"src",
+					"features",
+					"acceptance",
+					"docs/pipeline/pendientes.txt",
+					"vitest.config.ts",
+					"package.json"
+				]
 			},
 			"acceptance": {
-				"command": "npm run --silent acceptance:generate && npx vitest run --project acceptance --passWithNoTests {{implementedTests}}"
+				"command": "bdd-pipeline generate && ./node_modules/.bin/vitest run --project acceptance --passWithNoTests {{implementedTests}}",
+				"inputs": [
+					"src",
+					"features",
+					"acceptance",
+					"docs/pipeline/pendientes.txt",
+					"vitest.config.ts",
+					"package.json"
+				]
 			},
 			"check": {
-				"command": "npm run --silent check"
+				"command": "./node_modules/.bin/tsc",
+				"inputs": [
+					"src",
+					"tests",
+					"acceptance",
+					"tsconfig.json",
+					"package.json"
+				]
 			},
 			"dryer": {
-				"command": "{{tools.dryer}} src"
+				"command": "{{tools.dryer}} src",
+				"inputs": [
+					"src"
+				]
 			},
 			"mutate": {
 				"kind": "perChangedFile",
+				"batch": true,
 				"match": "^src/.+\\.ts$",
-				"name": "mutate {{file}}",
-				"command": "bdd-pipeline mutate {{file}} --since {{featureBase}} --workers 3 --skip-baseline --test-command '{{unitTestCommand}}'"
+				"name": "mutate {{files}}",
+				"command": "bdd-pipeline mutate {{files}} --since {{featureBase}} --workers 3 --skip-baseline --runner vitest --test-command '{{unitTestCommand}}'"
 			},
 			"acceptance:mutate": {
 				"kind": "perChangedFile",
 				"match": "^features/[^/]+\\.feature$",
 				"skipPending": true,
 				"name": "acceptance:mutate {{file}}",
-				"command": "npm run --silent acceptance:mutate -- {{file}} --level soft"
+				"command": "bdd-pipeline acceptance-mutate {{file}} --level soft"
 			},
 			"gherkin-parser": {
 				"kind": "perPackageFeature",
@@ -161,7 +215,7 @@
 					"check",
 					[
 						"test:clj",
-						"test:unit"
+						"test:unit:related"
 					],
 					"acceptance:package"
 				]
@@ -171,7 +225,7 @@
 					"check",
 					[
 						"test:clj",
-						"test:unit"
+						"test:unit:related"
 					],
 					"acceptance:package"
 				]
@@ -182,7 +236,7 @@
 					[
 						"dryer",
 						"test:clj",
-						"test:unit"
+						"test:unit:related"
 					],
 					"acceptance:package"
 				]
@@ -192,7 +246,7 @@
 					"check",
 					[
 						"test:clj",
-						"test:unit"
+						"test:unit:related"
 					],
 					"acceptance:package"
 				]
