@@ -128,6 +128,6 @@ Parses each feature to IR with the APS `gherkin-parser` and writes its Vitest en
 <details id="cmd-acceptance-mutate">
 <summary><code>acceptance-mutate &lt;feature&gt; [--level hard|soft|full] [--workers n]</code></summary>
 
-Runs APS gherkin-mutator on one feature, with `--workers`, else `acceptance.mutationWorkers`, else 4 parallel workers. Caches the `esbuild` bundles (`tmp/mutation-equivalence.mjs` and `tmp/mutation-runtime.mjs`) in `tmp/mutation-bundles.json` by hashing the entry and all transitive local imports, skipping rebuilds when nothing changed.
+Runs APS gherkin-mutator on one feature, with `--workers`, else `acceptance.mutationWorkers`, else 4 parallel workers. The mutator only changes `Examples` cells: a feature with no `Examples` row exits 1 before generating, saying to put its scenarios' values in a `Scenario Outline` with `Examples`. Caches the `esbuild` bundles (`tmp/mutation-equivalence.mjs` and `tmp/mutation-runtime.mjs`) in `tmp/mutation-bundles.json` by hashing the entry and all transitive local imports, skipping rebuilds when nothing changed.
 
 </details>

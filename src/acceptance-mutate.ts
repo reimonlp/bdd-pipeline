@@ -148,6 +148,18 @@ function empaquetarSiCambio(
 	return 0;
 }
 
+/** The mutator only changes Examples cells: true when some Examples table has a row under its header. */
+export function tieneValoresQueMutar(feature: string): boolean {
+	let filas = -1;
+	for (const linea of feature.split('\n').map((l) => l.trim())) {
+		if (/^(Examples|Scenarios):/.test(linea)) filas = 0;
+		else if (filas >= 0 && linea.startsWith('|')) {
+			if (++filas > 1) return true;
+		} else if (filas >= 0 && linea !== '' && !linea.startsWith('#')) filas = -1;
+	}
+	return false;
+}
+
 export function main(args: string[]): number {
 	const config = cargarConfig();
 	const { acceptance } = config;
@@ -160,6 +172,12 @@ export function main(args: string[]): number {
 	const stem = basename(featurePath).replace(/\.feature$/, '');
 	const rest = args.filter((arg) => arg !== featureArg);
 	const withDefault = (flag: string, value: string) => (rest.includes(flag) ? [] : [flag, value]);
+	if (existsSync(featurePath) && !tieneValoresQueMutar(readFileSync(featurePath, 'utf8'))) {
+		console.error(
+			`bdd-pipeline: ${featurePath} no tiene valores que mutar: la mutación del Gherkin solo cambia las celdas de las tablas Examples. Escribí los valores de sus escenarios en un Scenario Outline con Examples.`
+		);
+		return 1;
+	}
 
 	const [generar, ...generarArgs] = acceptance.generateCommand;
 	if (generar === 'bdd-pipeline' && generarArgs.length === 1 && generarArgs[0] === 'generate') {

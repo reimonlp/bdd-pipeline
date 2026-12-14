@@ -57,6 +57,31 @@ describe('acceptance-mutate', () => {
 		expect(r.salida).toBe('uso: npm run acceptance:mutate -- <feature> [--level hard|soft|full] [--workers n]\n');
 	});
 
+	it('un feature sin ninguna fila de Examples no tiene qué mutar: falla sin generar ni correr el mutador', () => {
+		mkdirSync(join(proyecto, 'features'));
+		writeFileSync(
+			join(proyecto, 'features/sin-ejemplos.feature'),
+			'Feature: sin-ejemplos\n\n  Scenario: uno\n    Given a "1"\n\n  Scenario Outline: dos\n    Given a "<x>"\n\n    Examples:\n      | x |\n'
+		);
+		const r = correr(['sin-ejemplos.feature', '--level', 'soft']);
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toBe(
+			'bdd-pipeline: features/sin-ejemplos.feature no tiene valores que mutar: la mutación del Gherkin solo cambia las celdas de las tablas Examples. Escribí los valores de sus escenarios en un Scenario Outline con Examples.\n'
+		);
+		expect(registro('npm')).toEqual([]);
+		expect(registro('bb')).toEqual([]);
+	});
+
+	it('un feature con una fila de Examples se muta', () => {
+		mkdirSync(join(proyecto, 'features'));
+		writeFileSync(
+			join(proyecto, 'features/con-ejemplos.feature'),
+			'Feature: con-ejemplos\n\n  Scenario Outline: uno\n    Given a "<x>"\n\n    Examples:\n      | x |\n      # una fila\n      | 1 |\n'
+		);
+		expect(correr(['con-ejemplos.feature', '--level', 'soft']).codigo).toBe(0);
+		expect(registro('bb')).toContain('features/con-ejemplos.feature');
+	});
+
 	it('genera, empaqueta el filtro del proyecto y corre gherkin-mutator con el filtro y el worker de bdd-pipeline', () => {
 		expect(correr(['una.feature', '--level', 'soft']).codigo).toBe(0);
 		expect(registro('npm')).toEqual(['run', '--silent', 'acceptance:generate']);
