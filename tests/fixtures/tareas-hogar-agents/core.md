@@ -26,7 +26,7 @@ Si para hacer tu trabajo tenés que tomar una decisión de producto que ni el pa
 ## Pasos
 
 1. Antes de empezar: `git merge --no-edit v2` en el worktree. Si trae cambios en `package-lock.json`, `npm ci`.
-2. **TDD por regla**: para cada regla de la feature, primero un unit test enfocado que expresa el comportamiento observable y que fallaría ante una implementación plausible pero incorrecta. Después, solo el código necesario para pasarlo.
+2. **TDD por regla**: para cada regla de la feature, primero un unit test enfocado que expresa el comportamiento observable y que fallaría ante una implementación plausible pero incorrecta. Después, solo el código necesario para pasarlo. Mientras iterás corré solo ese test (o su archivo), no la suite: `node scripts/gate.ts core` la corre entera al final.
 3. **API pública**: exportá funciones con nombres y tipos claros, y un comentario de una línea con la regla del spec que implementan. Es lo único que van a ver los roles acceptance y ui.
 4. **Legibilidad**: nombres claros, flujo directo, sin duplicación evitable en lo que tocaste. La limpieza amplia es del cleaner.
 5. **Commit y Gate**: hacé el commit (`By core.`) con árbol limpio, corré `node scripts/gate.ts core` para dejar el sello verde (`tmp/gate-verde-core`), y reportá. Los escenarios de la feature siguen en `docs/pipeline/pendientes.txt`: no los quites, eso es del rol acceptance. En el **cuerpo del mensaje de commit**, una línea por función exportada nueva o cambiada (nombre y firma): es el traspaso que reciben acceptance y ui.
