@@ -74,6 +74,34 @@ describe('bdd-pipeline eta: estimado contra real', () => {
 		);
 	});
 
+	it('un estimado de 0 min da el error en minutos, sin porcentaje, y no entra al porcentaje medio', () => {
+		terminada(worktree, 'core', 'una', new Date(2026, 11, 8, 10, 5), 7, 0);
+		terminada(worktree, 'core', 'dos', new Date(2026, 11, 9, 9, 30), 6, 8);
+		const r = eta('core');
+		expect(r.codigo).toBe(0);
+		expect(r.stdout).toBe(
+			[
+				'=== Estimado contra real (últimas 5 corridas por rol) ===',
+				'core:',
+				'  2026-12-08 10:05 una: estimado 0 min, real 7 min, error +7 min',
+				'    sin desglose',
+				'  2026-12-09 09:30 dos: estimado 8 min, real 6 min, error -2 min (-25%)',
+				'    sin desglose',
+				'  error medio: 5 min (25%) en 2 corridas',
+				''
+			].join('\n')
+		);
+		expect(r.stdout).not.toContain('Infinity');
+	});
+
+	it('si ninguna corrida tiene porcentaje, el error medio va solo en minutos', () => {
+		terminada(worktree, 'core', 'una', new Date(2026, 11, 8, 10, 5), 7, 0);
+		const r = eta('core');
+		expect(r.codigo).toBe(0);
+		expect(r.stdout).toContain('  error medio: 7 min en 1 corridas\n');
+		expect(r.stdout).not.toContain('Infinity');
+	});
+
 	it('un rol que no es de la cadena, o un número inválido, da el uso y sale con 1', () => {
 		for (const args of [['nadie'], ['--ultimas', 'x'], ['--ultimas']]) {
 			const r = eta(...args);

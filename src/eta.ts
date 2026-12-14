@@ -207,13 +207,14 @@ function git(dir: string, ...args: string[]): string {
 
 const cacheCommits = new Map<string, { head: string; muestras: Muestra[] }>();
 
-/** History before the record: the minutes each commit of each role took, since the previous commit; long gaps are pauses, not work. */
+/** History before the record: the minutes each commit of each role took, since the previous commit; long gaps are pauses, not work.
+ * Author dates, not commit dates: a rebase gives every commit it moves the same commit date, and would make each role take 0 min. */
 function muestrasDeCommits(worktree: string): Muestra[] {
 	const head = git(worktree, 'rev-parse', 'HEAD');
 	if (!head) return [];
 	const previo = cacheCommits.get(worktree);
 	if (previo && previo.head === head) return previo.muestras;
-	const historia = git(worktree, 'log', '--reverse', '-n', '500', '--format=%ct%x09%B%x00', 'HEAD').split('\0');
+	const historia = git(worktree, 'log', '--reverse', '-n', '500', '--format=%at%x09%B%x00', 'HEAD').split('\0');
 	const muestras: Muestra[] = [];
 	let anterior: number | undefined;
 	for (const commit of historia) {
@@ -223,7 +224,7 @@ function muestrasDeCommits(worktree: string): Muestra[] {
 		const mensaje = commit.slice(tab + 1);
 		// A skipped role took no time: counting it would pull the role's usual duration towards zero.
 		const rol = mensaje.split('\n').includes(MARCA_DE_SALTO) ? undefined : /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
-		if (rol && anterior !== undefined && momento - anterior < PAUSA_S) muestras.push({ rol, momento: momento * 1000, minutos: (momento - anterior) / 60 });
+		if (rol && anterior !== undefined && momento >= anterior && momento - anterior < PAUSA_S) muestras.push({ rol, momento: momento * 1000, minutos: (momento - anterior) / 60 });
 		anterior = momento;
 	}
 	cacheCommits.set(worktree, { head, muestras });
@@ -428,16 +429,18 @@ const fecha = (momento: number) => {
 const conSigno = (n: number) => `${n < 0 ? '-' : '+'}${Math.abs(Math.round(n))}`;
 
 /** One measured run against its estimate; the run's waits for the user stay apart. */
-function lineaDeCorrida(parada: Parada & { minutos: number }): { texto: string; error?: { minutos: number; porcentaje: number } } {
+function lineaDeCorrida(parada: Parada & { minutos: number }): { texto: string; error?: { minutos: number; porcentaje?: number } } {
 	const nombre = basename(parada.paquete).replace(/\.md$/, '');
 	const esperas = parada.esperas ? `; esperas por vos ${Math.round(parada.esperas)} min aparte` : '';
 	const real = `real ${Math.round(parada.minutos)} min`;
 	if (parada.estimado === null || parada.estimado === undefined) return { texto: `  ${fecha(parada.fin)} ${nombre}: ${real}, sin estimado${esperas}` };
 	const diferencia = parada.minutos - parada.estimado;
-	const porcentaje = (diferencia / parada.estimado) * 100;
+	// An estimate of 0 min has no relative error: the error stays in minutes.
+	const porcentaje = parada.estimado > 0 ? (diferencia / parada.estimado) * 100 : undefined;
+	const relativo = porcentaje === undefined ? '' : ` (${conSigno(porcentaje)}%)`;
 	return {
-		texto: `  ${fecha(parada.fin)} ${nombre}: estimado ${Math.round(parada.estimado)} min, ${real}, error ${conSigno(diferencia)} min (${conSigno(porcentaje)}%)${esperas}`,
-		error: { minutos: Math.abs(diferencia), porcentaje: Math.abs(porcentaje) }
+		texto: `  ${fecha(parada.fin)} ${nombre}: estimado ${Math.round(parada.estimado)} min, ${real}, error ${conSigno(diferencia)} min${relativo}${esperas}`,
+		error: { minutos: Math.abs(diferencia), porcentaje: porcentaje === undefined ? undefined : Math.abs(porcentaje) }
 	};
 }
 
@@ -519,7 +522,9 @@ export function main(args: string[]): number {
 		salida.push(`${nombre}:`, ...lineas.flatMap((l, i) => [l.texto, lineaDeDesglose(desgloses[i])]));
 		const errores = lineas.flatMap((l) => (l.error ? [l.error] : []));
 		if (errores.length > 0) {
-			salida.push(`  error medio: ${Math.round(media(errores.map((e) => e.minutos)))} min (${Math.round(media(errores.map((e) => e.porcentaje)))}%) en ${errores.length} corridas`);
+			const porcentajes = errores.flatMap((e) => (e.porcentaje === undefined ? [] : [e.porcentaje]));
+			const relativo = porcentajes.length > 0 ? ` (${Math.round(media(porcentajes))}%)` : '';
+			salida.push(`  error medio: ${Math.round(media(errores.map((e) => e.minutos)))} min${relativo} en ${errores.length} corridas`);
 		}
 		salida.push(...resumenDelDesglose(desgloses.filter((d) => d !== undefined)));
 	}

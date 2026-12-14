@@ -118,6 +118,20 @@ describe('la estimación de cada rol', () => {
 		expect(salida).not.toContain('0 min (hasta');
 	});
 
+	it('una historia rebaseada, con todos los commits en el mismo momento de commit, mide por el momento del autor', () => {
+		let autor = INICIO;
+		for (const [rol, minutos] of CADENA) {
+			autor += minutos * 60;
+			const r = spawnSync('git', ['commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`], {
+				cwd: worktree,
+				encoding: 'utf8',
+				env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: `${autor} +0000`, GIT_COMMITTER_DATE: `${INICIO + 99_999} +0000` }
+			});
+			expect(r.status).toBe(0);
+		}
+		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: core unos 10 min (hasta 10). Lo que falta de la cadena: unos 160 min');
+	});
+
 	it('sin historia de ningún rol tampoco da una hora de fin', () => {
 		const salida = correrPipeline(ESPECIFICADO);
 		expect(salida).toMatch(/^ESTIMADO: core sin historial\.$/m);
