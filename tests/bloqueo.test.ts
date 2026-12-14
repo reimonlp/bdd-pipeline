@@ -14,7 +14,7 @@ let ajenos: ChildProcess[] = [];
 /** Fake npm: logs each call to `llamadas`, fails if `falla` exists; with `lento` it takes 2 s and leaves `empezo`. */
 function npmFalso(): void {
 	const ruta = join(raiz, 'bin/npm');
-	writeFileSync(ruta, `#!/bin/bash\necho "npm $*" >> "${raiz}/llamadas"\n[ -f "${raiz}/lento" ] && { touch "${raiz}/empezo"; sleep 2; }\n[ ! -f "${raiz}/falla" ]\n`);
+	writeFileSync(ruta, `#!/bin/bash\necho "npm $*" >> "${raiz}/llamadas"\n[ -f "${raiz}/lento" ] && { touch "${raiz}/empezo"; sleep 1; }\n[ ! -f "${raiz}/falla" ]\n`);
 	chmodSync(ruta, 0o755);
 }
 

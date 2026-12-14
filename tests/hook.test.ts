@@ -273,7 +273,7 @@ describe('the hook gives the gate hook.gateMinutes: past them the role stops and
 		const ejemplo = configEjemplo();
 		const gate = ejemplo.gate as { roles: Record<string, unknown> };
 		const roles = Object.fromEntries(Object.keys(gate.roles).map((r) => [r, { steps: ['lento', 'despues'] }]));
-		const steps = { lento: { command: 'sleep 2' }, despues: { command: `touch ${home}/corrio-despues` } };
+		const steps = { lento: { command: 'sleep 1.2' }, despues: { command: `touch ${home}/corrio-despues` } };
 		escribirConfig(join(principal, 'bdd-pipeline.config.json'), configEjemplo({ gate: { ...gate, steps, roles }, hook: { ...(ejemplo.hook as object), gateMinutes: 0.01 } }));
 		git(principal, 'add', '-A');
 		git(principal, 'commit', '-q', '-m', `config\n\nBy spec-writer.\n\n${FIRMA}`);

@@ -179,12 +179,18 @@ describe('la config decide', () => {
 describe('follow exits by itself when its role is released', () => {
 	const LIBERADO = (rol: string) => `10:31 ${rol}: hook SubagentStop: gate OK, permitiendo cierre del rol\n`;
 
-	/** Runs the follower with `extra` env until it exits on its own or `plazo` ms pass (then it is killed: codigo null). */
-	function correr(args: string[], plazo = 4000, extra: Record<string, string> = {}): Promise<{ codigo: number | null; salida: string }> {
+	/**
+	 * Runs the follower with `extra` env until it exits on its own or `plazo` ms pass (then it is killed: codigo null);
+	 * `hasta` kills it as soon as its output holds what the test waits for.
+	 */
+	function correr(args: string[], plazo = 4000, extra: Record<string, string> = {}, hasta?: (salida: string) => boolean): Promise<{ codigo: number | null; salida: string }> {
 		return new Promise((resolver) => {
 			const proceso = spawn(process.execPath, [CLI, 'follow', ...args], { env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config, ...extra } });
 			let salida = '';
-			proceso.stdout.on('data', (trozo) => (salida += String(trozo)));
+			proceso.stdout.on('data', (trozo) => {
+				salida += String(trozo);
+				if (hasta?.(salida)) proceso.kill();
+			});
 			const matar = setTimeout(() => proceso.kill(), plazo);
 			proceso.on('close', (codigo) => {
 				clearTimeout(matar);
@@ -211,10 +217,13 @@ describe('follow exits by itself when its role is released', () => {
 
 	it('a new follow without --continuar ignores the existing log and ends on a release appended later', async () => {
 		appendFileSync(log, LIBERADO('qa'));
+		const estado = join(tmp, 'seguimiento-qa.json');
+		rmSync(estado, { force: true });
 		const pendiente = correr(['qa', '27'], 6000, { BDD_PIPELINE_FOLLOW_POLL_MS: '100' });
-		await new Promise((r) => setTimeout(r, 1500));
+		// The follower writes its state once it has taken the log's current end as its start.
+		while (!existsSync(estado)) await new Promise((r) => setTimeout(r, 20));
 		appendFileSync(log, '10:40 qa: otra cosa\n');
-		await new Promise((r) => setTimeout(r, 500));
+		await new Promise((r) => setTimeout(r, 200));
 		appendFileSync(log, LIBERADO('qa').replace('10:31', '10:41'));
 		const r = await pendiente;
 		expect(r.codigo).toBe(0);
@@ -256,7 +265,7 @@ describe('follow exits by itself when its role is released', () => {
 		writeFileSync(logParalelo, '10:00 acceptance: arrancando en paralelo\n');
 		writeFileSync(join(tmpParalelo, 'seguimiento-acceptance.json'), JSON.stringify({ start: Date.now(), lastUpdate: Date.now(), leido: 0 }));
 
-		const r = await correr(['acceptance', '--continuar'], 2000);
+		const r = await correr(['acceptance', '--continuar'], 4000, {}, (salida) => salida.includes('10:00 acceptance: arrancando en paralelo'));
 		expect(r.salida).toContain('10:00 acceptance: arrancando en paralelo');
 	});
 });

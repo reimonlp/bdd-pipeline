@@ -1,5 +1,5 @@
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -51,8 +51,17 @@ export function gitConFecha(repo: string, fecha: number | undefined, ...args: st
 	return String(r.stdout).trim();
 }
 
+/** The first repo of each branch and date, built with git once per test file; the next ones are copies of it. */
+const plantillas = new Map<string, string>();
+
 /** A repo on branch `rama` (the integration branch), one commit and tmp/ ignored. */
 export function repoNuevo(repo: string, fecha?: number, rama = 'v2'): void {
+	const clave = `${fecha}:${rama}`;
+	const plantilla = plantillas.get(clave);
+	if (plantilla) {
+		cpSync(plantilla, repo, { recursive: true });
+		return;
+	}
 	mkdirSync(join(repo, 'tmp'), { recursive: true });
 	mkdirSync(join(repo, 'features'), { recursive: true });
 	writeFileSync(join(repo, '.gitignore'), 'tmp/\n');
@@ -60,4 +69,7 @@ export function repoNuevo(repo: string, fecha?: number, rama = 'v2'): void {
 	git(repo, 'init', '-q', '-b', rama);
 	git(repo, 'add', '-A');
 	gitConFecha(repo, fecha, 'commit', '-q', '-m', 'inicio');
+	const copia = join(directorioTemporal(), 'plantilla');
+	cpSync(repo, copia, { recursive: true });
+	plantillas.set(clave, copia);
 }
