@@ -462,13 +462,15 @@ function desgloseDe(parada: Parada & { minutos: number }): Desglose | undefined 
 	return { real: parada.minutos, gate: sumaDeMinutos(ejecuciones), esperando: sumaDeMinutos(esperas), corridas: corridas.length, fallidas: corridas.filter((e) => e.resultado === 'fallo').length, pasos };
 }
 
+const textoDeEspera = (esperando: number) => (Math.round(esperando) === 0 ? '' : `, esperando otro gate ${Math.round(esperando)} min`);
+
 /** Rule: the gate and wait parts are rounded, the model part takes the difference from the shown real (never below 0); the wait shows only when not 0. */
 function lineaDeDesglose(desglose: Desglose | undefined): string {
 	if (!desglose) return '    sin desglose';
 	const gate = Math.round(desglose.gate);
 	const esperando = Math.round(desglose.esperando);
 	const modelo = Math.max(0, Math.round(desglose.real) - gate - esperando);
-	return `    gate ${gate} min (${desglose.corridas} corridas, ${desglose.fallidas} fallidas), modelo ${modelo} min${esperando === 0 ? '' : `, esperando otro gate ${esperando} min`}`;
+	return `    gate ${gate} min (${desglose.corridas} corridas, ${desglose.fallidas} fallidas), modelo ${modelo} min${textoDeEspera(esperando)}`;
 }
 
 const media = (valores: number[]) => valores.reduce((a, b) => a + b, 0) / valores.length;
@@ -483,11 +485,10 @@ function resumenDelDesglose(desgloses: Desglose[]): string[] {
 	const esperando = media(desgloses.map((d) => d.esperando));
 	const real = media(desgloses.map((d) => d.real));
 	const modelo = Math.max(0, real - gate - esperando);
-	const espera = Math.round(esperando) === 0 ? '' : `, esperando otro gate ${Math.round(esperando)} min`;
 	const porcentaje = real > 0 ? Math.round((gate / real) * 100) : 0;
 	return [
 		...(pasos.length > 0 ? [`  pasos del gate, media por corrida: ${pasos.map((p) => `${p.nombre} ${Math.round(p.media)} min`).join(', ')} en ${n} corridas`] : []),
-		`  desglose medio: gate ${Math.round(gate)} min, modelo ${Math.round(modelo)} min${espera} (${porcentaje}% gate) en ${n} corridas`
+		`  desglose medio: gate ${Math.round(gate)} min, modelo ${Math.round(modelo)} min${textoDeEspera(esperando)} (${porcentaje}% gate) en ${n} corridas`
 	];
 }
 
