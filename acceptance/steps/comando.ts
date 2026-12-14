@@ -52,6 +52,14 @@ function sinCambios(world: World, ruta: string, raiz: string): void {
 	if (leer(world, ruta, raiz) !== antes) throw new Error(`el comando cambió "${ruta}"`);
 }
 
+function tieneLaLinea(world: World, linea: string): void {
+	const esperada = expandir(world, linea);
+	const todas = lineas(world);
+	const indice = todas.indexOf(esperada);
+	if (indice < 0) throw new Error(`falta la línea "${esperada}" en:\n${todas.join('\n')}`);
+	world.cursor = indice;
+}
+
 export const pasosDeComando: StepDefinition[] = [
 	{
 		pattern: /^I run "bdd-pipeline ([^"]+)"$/,
@@ -88,15 +96,18 @@ export const pasosDeComando: StepDefinition[] = [
 		}
 	},
 	{
-		pattern: /^the output has the line "([^"]*)"$/,
+		pattern: /^the output has the line "([^"<]*)"$/,
 		run(world, linea) {
-			const esperada = expandir(world, linea);
-			const todas = lineas(world);
-			const indice = todas.indexOf(esperada);
-			if (indice < 0) throw new Error(`falta la línea "${esperada}" en:\n${todas.join('\n')}`);
-			world.cursor = indice;
+			tieneLaLinea(world, linea);
 		}
 	},
+	// The same step with 1 to 3 `<name>` placeholders inside the line: the runtime only resolves a capture that is a whole placeholder, so each one is its own group.
+	...[1, 2, 3].map((cuantos): StepDefinition => ({
+		pattern: new RegExp(`^the output has the line "([^"<]*)${'(<[A-Za-z0-9_]+>)([^"<]*)'.repeat(cuantos)}"$`),
+		run(world, ...partes) {
+			tieneLaLinea(world, partes.join(''));
+		}
+	})),
 	{
 		pattern: /^the next output line is "([^"]*)"$/,
 		run(world, linea) {

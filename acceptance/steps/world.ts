@@ -30,7 +30,58 @@ export interface World {
 	headAntes?: string;
 	/** Index in the last output's lines of the line the last Then matched. */
 	cursor?: number;
+	/** The runs `eta` reads, as the scenario recorded them (see eta-desglose.ts). */
+	corridas?: CorridaSembrada[];
+	/** What the hook and the gate work on while a role works (see eta-registro.ts). */
+	registro?: Registro;
 }
+
+/** A DONE run of a role, written to the timing record with its gate data (undefined: recorded before the split). */
+export interface CorridaSembrada {
+	rol: string;
+	paquete: string;
+	fin: number;
+	real: number;
+	estimado: number;
+	conDatos: boolean;
+	ejecuciones: number;
+	fallidas: number;
+	gateMs: number;
+	pasosMs: Record<string, number>;
+	reusoMs: number;
+	esperaMs: number;
+}
+
+/** The scenario's gate, hook and roles: the config is rewritten from this each time it changes. */
+export interface Registro {
+	/** Surface of each role in the current package. */
+	superficies: Map<string, string[]>;
+	fallan: Set<string>;
+	lentos: Set<string>;
+	/** `when.paths` of the common steps. */
+	soloCuando?: string;
+	extras: { rol: string; nombre: string; porArchivo: boolean; dir: string }[];
+	gateMinutes?: number;
+	paralelo?: string[][];
+	/** Transcript of each role's agent, and the files the scenario made (so every commit changes something). */
+	transcripts: Map<string, string>;
+	cambios: number;
+	/** The process that holds the gate lock in the scenario, if any. */
+	dueno?: number;
+	/** The config the scenario started with, which every rewrite starts from. */
+	base?: Record<string, unknown>;
+}
+
+/** Git identity and no signing for every git the CLI under test runs (a merge commits). */
+export const ENTORNO_GIT = {
+	GIT_AUTHOR_NAME: 't',
+	GIT_AUTHOR_EMAIL: 't@t',
+	GIT_COMMITTER_NAME: 't',
+	GIT_COMMITTER_EMAIL: 't@t',
+	GIT_CONFIG_COUNT: '1',
+	GIT_CONFIG_KEY_0: 'commit.gpgsign',
+	GIT_CONFIG_VALUE_0: 'false'
+};
 
 export interface Opciones {
 	/** Working directory of the run; defaults to the project directory. */
@@ -53,6 +104,11 @@ export function scenarioDir(prefijo = 'bdd-pipeline-acceptance-'): string {
 	return directorio;
 }
 
+/** Registers a directory made outside scenarioDir (a git worktree) to be removed with the rest. */
+export function registrarTemporal(directorio: string): void {
+	temporales.push(directorio);
+}
+
 export function removeScenarioDirs(): void {
 	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
 }
@@ -67,7 +123,7 @@ export function runCli(world: World, args: string[], opciones: Opciones = {}): R
 	// The gate and the hook export these for the real project: the CLI under test must find the scenario's config.
 	delete env.BDD_PIPELINE_CONFIG;
 	delete env.CLAUDE_PROJECT_DIR;
-	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...opciones.env } });
+	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...ENTORNO_GIT, ...opciones.env } });
 	world.last = { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 	return world.last;
 }
