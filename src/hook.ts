@@ -107,6 +107,14 @@ function registrarParada(tmp: string, worktree: string, datos: Record<string, un
 	}
 }
 
+/** HEAD of the checkout when its tree is clean, else undefined. */
+function commitLimpio(directorio: string): string | undefined {
+	const estado = spawnSync('git', ['status', '--porcelain'], { cwd: directorio, encoding: 'utf8' });
+	if (estado.status !== 0 || estado.stdout.trim() !== '') return undefined;
+	const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: directorio, encoding: 'utf8' });
+	return head.status === 0 ? head.stdout.trim() : undefined;
+}
+
 export async function main(): Promise<number> {
 	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
 	const config = cargarConfig(archivo);
@@ -187,12 +195,24 @@ export async function main(): Promise<number> {
 		anotar(`el gate no terminó en ${minutosDeGate} min; dejo parar al rol, el orquestador corre el gate`);
 		return 0;
 	}
+	const commitBloqueado = `${contador}.head`;
 	if (gate.status === 0) {
 		rmSync(contador, { force: true });
+		rmSync(commitBloqueado, { force: true });
 		anotar('gate OK, permitiendo cierre del rol');
 		parada(estadoDelMensaje(campo(datos, 'last_assistant_message')) ?? 'DONE');
 		return 0;
 	}
+	// A role that stops again on the same commit with a clean tree changed nothing: the gate would fail the same way
+	// (it returns the recorded failure), so another round only spends the role's turns. Let it stop for review.
+	const head = commitLimpio(worktree);
+	if (head && existsSync(commitBloqueado) && readFileSync(commitBloqueado, 'utf8') === head) {
+		anotar('el rol no cambió nada desde el bloqueo anterior (mismo commit); permitiendo parada para revisión');
+		parada('LIMITE');
+		return 0;
+	}
+	if (head) writeFileSync(commitBloqueado, head);
+	else rmSync(commitBloqueado, { force: true });
 	const previo = existsSync(contador) ? Number.parseInt(readFileSync(contador, 'utf8'), 10) : 0;
 	const n = (Number.isNaN(previo) ? 0 : previo) + 1;
 	writeFileSync(contador, `${n}\n`);

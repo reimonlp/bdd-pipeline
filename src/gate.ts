@@ -11,7 +11,7 @@
 // in <tmp>/progreso.log. Every project fact comes from bdd-pipeline.config.json.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
@@ -503,6 +503,17 @@ function saltoInvalido(rol: string): string | undefined {
 	return salto.saltear ? undefined : `el commit dice Skipped-By pero el rol no se puede saltear: ${salto.motivo}`;
 }
 
+/** The failure a step gave on this same fingerprint (commit, engine, config, package, base), if one did. */
+function fallaDelCommit(ruta: string, actual: string): string | undefined {
+	if (!existsSync(ruta)) return undefined;
+	try {
+		const anotada = JSON.parse(readFileSync(ruta, 'utf8')) as { huella?: unknown; falla?: unknown };
+		return anotada.huella === actual && typeof anotada.falla === 'string' ? anotada.falla : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The role left its work committed: clean tree and the last commit signed by the role. */
 function commitDelRol(rol: string): string | undefined {
 	if (git('status', '--porcelain').salida.trim() !== '') return 'hay cambios sin commitear';
@@ -705,6 +716,15 @@ async function correrGate(rol: string): Promise<number> {
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
 		return 0;
 	}
+	// The same commit fails the same way: the hook's gate right after the role's own one, or a role that stops again
+	// without a new commit, gets the failure back at once instead of running the steps (mutate's survivors) again.
+	const rojo = tmp(`gate-rojo-${rol}`);
+	const fallaAnotada = fallaDelCommit(rojo, actual);
+	if (fallaAnotada !== undefined) {
+		anotar(rol, 'ya falló en este commit, no se repite');
+		console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${fallaAnotada}`);
+		return 1;
+	}
 	const limite = plazo();
 	const revisarResultado = (
 		paso: Paso,
@@ -724,7 +744,9 @@ async function correrGate(rol: string): Promise<number> {
 			anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
 			const ofensores = paso.crap && !ok ? ofensoresDeCrap(paso.comando, correr) : '';
 			restaurar?.();
-			console.error(`GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}${ofensores}`);
+			const falla = `GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}${ofensores}`;
+			console.error(falla);
+			if (existsSync(config.paths.tmp)) writeFileSync(rojo, JSON.stringify({ huella: actual, falla }));
 			return 1;
 		}
 		restaurar?.();
@@ -842,6 +864,7 @@ async function correrGate(rol: string): Promise<number> {
 		}
 	}
 	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
+	rmSync(rojo, { force: true });
 	anotarCubierto();
 	anotar(rol, 'OK');
 	console.log(`GATE ${rol}: OK`);

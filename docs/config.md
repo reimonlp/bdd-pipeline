@@ -43,7 +43,7 @@ Templates use `{{name}}`; single braces are left alone. Unknown names are an err
 | `commands` | How output refers to commands: `gate`, `hookGate` (`{{projectDir}}`), `follow` (the `SEGUIR:` line), `acceptanceMutate`, and optionally `skip` (the `SALTEAR:` line). |
 | `prompts.learnings`, `prompts.closing` | The learnings note after each estimate (`{{role}}`); the tail of the sync line. |
 | `follow.suiteLogs` | Per role, a log whose `✓` count the summary reports. |
-| `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. |
+| `hook.maxBlocks` | Blocks of the same subagent before the hook lets it stop. A stop on the same commit as the previous block, with a clean tree, ends it at once (see [`hook`](commands.md#cmd-hook)). |
 | `hook.waitMinutes` | Optional (default 45). When the hook's gate is refused because another gate holds the lock, the hook is not a failure: it counts no block, waits (polling every 10 s, one `esperando a otro gate` line per minute in `progreso.log`) and runs the gate again once the lock is free; after this many minutes it exits 2 with `otro gate sigue corriendo tras N min`, still without counting a block. |
 | `hook.gateMinutes` | Optional (default 8). The hook runs the gate with `BDD_PIPELINE_DEADLINE` set this many minutes ahead, so it ends before the agent's stream watchdog kills it. A gate out of time exits 124 (`GATE <rol>: sin tiempo (BDD_PIPELINE_DEADLINE) …`, mutants restored), and the hook lets the role stop without counting a block: `el gate no terminó en N min; dejo parar al rol, el orquestador corre el gate`. See [Per-project tuning](tuning.md). |
 

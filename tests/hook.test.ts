@@ -71,18 +71,47 @@ describe('el hook SubagentStop', () => {
 		expect(existsSync(join(worktree, 'tmp/ultimo-subagent-stop.json'))).toBe(false);
 	});
 
+	/** The role commits an attempt that still fails the gate. */
+	const intentoDeCore = () => git(worktree, 'commit', '-q', '--allow-empty', '-m', `intento\n\nBy core.\n\n${FIRMA}`);
+
 	it('con el gate en rojo devuelve el error al rol, y tras 3 bloqueos lo deja parar', () => {
 		writeFileSync(join(home, 'falla'), '');
 		const entrada = { agent_type: 'core', agent_id: 'a1' };
 		for (const n of [1, 2, 3]) {
+			if (n > 1) intentoDeCore();
 			const r = hook(entrada);
 			expect(r.codigo).toBe(2);
 			expect(r.stderr).toContain('GATE core: FALLA en propio\nsalida del gate');
 			expect(r.stderr.endsWith(`\n\nCorregí la falla, commiteá y volvé a terminar. Para correr el gate vos: node ${principal}/scripts/gate.ts core\n`)).toBe(true);
 			expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain(`core: hook SubagentStop: gate falló (intento ${n} de 3), devolviendo errores al subagente`);
 		}
+		intentoDeCore();
 		expect(hook(entrada).codigo).toBe(0);
 		expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain('core: hook SubagentStop: límite de 3 bloqueos alcanzado, permitiendo parada para revisión');
+	});
+
+	it('si el rol vuelve a parar sin un commit nuevo, lo deja parar para revisión sin gastar los otros intentos', () => {
+		writeFileSync(join(home, 'falla'), '');
+		const entrada = { agent_type: 'core', agent_id: 'a1' };
+		expect(hook(entrada).codigo).toBe(2);
+		const r = hook(entrada);
+		expect(r.codigo).toBe(0);
+		expect(r.stderr).toBe('');
+		const log = readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8');
+		expect(log).toContain('core: hook SubagentStop: gate falló (intento 1 de 3), devolviendo errores al subagente');
+		expect(log).toContain('core: hook SubagentStop: el rol no cambió nada desde el bloqueo anterior (mismo commit); permitiendo parada para revisión');
+		expect(log).not.toContain('intento 2 de 3');
+	});
+
+	it('con cambios sin commitear sigue bloqueando aunque el commit sea el mismo', () => {
+		writeFileSync(join(home, 'falla'), '');
+		const entrada = { agent_type: 'core', agent_id: 'a1' };
+		expect(hook(entrada).codigo).toBe(2);
+		writeFileSync(join(worktree, 'suelto.txt'), 'x\n');
+		const r = hook(entrada);
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toContain('hay cambios sin commitear');
+		expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain('gate falló (intento 2 de 3)');
 	});
 
 	it('cuando el gate vuelve a pasar, el contador de bloqueos se reinicia', () => {
@@ -90,6 +119,7 @@ describe('el hook SubagentStop', () => {
 		hook({ agent_type: 'core', agent_id: 'a1' });
 		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(true);
 		rmSync(join(home, 'falla'));
+		intentoDeCore();
 		expect(hook({ agent_type: 'core', agent_id: 'a1' }).codigo).toBe(0);
 		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-a1'))).toBe(false);
 	});

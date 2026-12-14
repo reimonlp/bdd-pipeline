@@ -10,7 +10,7 @@ Most of a feature's wall time goes to the gate's mutation steps and to the roles
 - **Per-mutant timeout.** `mutate` kills hanging mutants automatically (`max(30s, 5 × baseline)`, or `--timeout <dur>`) and counts them as killed.
 - **Only what the feature changed.** `mutate` mutates only the lines changed since the feature base, also when the hardener runs it by hand.
 - **Killed mutants are not run again.** `mutate` records the mutants it killed in `<tmp>/mutantes-muertos.json` and skips them while the function around them and the test command are unchanged; surviving mutants always run again. `mutate --fresh` measures everything once more.
-- **One gate per commit.** A gate that already passed on HEAD says `ya pasó en este commit, no se repite`.
+- **One gate per commit.** A gate that already passed on HEAD says `ya pasó en este commit, no se repite`; one that already failed there returns that failure without running the steps again (`ya falló en este commit, no se repite`), and the hook lets a role that stops again on the same commit go for review.
 - **Compiled once.** The `bdd-pipeline` launcher keeps V8's compile cache in the tool's `node_modules/.cache/bdd-pipeline-compile`, which halves the start of every command. Set `NODE_COMPILE_CACHE` to keep it elsewhere.
 
 ## 1. Let `mutate` see the test runner: `gate.vars.testCommand`

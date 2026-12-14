@@ -91,14 +91,14 @@ Estimate against actual: the last N (default 5) measured runs of each chain role
 <details id="cmd-gate">
 <summary><code>gate &lt;rol&gt;</code></summary>
 
-Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step; exit 3 when another gate holds the lock (see below).
+Runs the role's gate in the current directory. Exit 0 with `GATE <rol>: OK`, or 1 with the first failing step; exit 3 when another gate holds the lock (see below). A step failure is recorded in `<tmp>/gate-rojo-<rol>` with the same fingerprint as the green stamp (commit, engine, config, package, base): a later gate on that fingerprint runs no step and exits 1 with `GATE <rol>: FALLA (ya falló en este commit, no se repite; borrá <tmp>/gate-rojo-<rol> para correrlo de nuevo)` and the recorded failure. A new commit, a config change or deleting the file runs it again; a pass deletes it. Failures before the steps (uncommitted changes, a missing trailer), out of time or on a busy port are not recorded.
 
 </details>
 
 <details id="cmd-hook">
 <summary><code>hook</code></summary>
 
-`SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. If the role's `<tmp>/reporte-<rol>.txt` starts with `STATUS: QUESTION` or `STATUS: BLOCKED` and is newer than HEAD's commit, it does not run the gate, counts no block and exits 0 (a stale report or any other first line changes nothing). Each stop (DONE with a green gate, QUESTION, BLOCKED, or the block limit) is appended to `<tmp>/tiempos.jsonl` with its working interval, taken from the subagent's transcript: the record behind the ETA and `eta`.
+`SubagentStop` hook: reads the event JSON on stdin, runs the role's gate where it works, exits 2 with the error on failure. If the role's `<tmp>/reporte-<rol>.txt` starts with `STATUS: QUESTION` or `STATUS: BLOCKED` and is newer than HEAD's commit, it does not run the gate, counts no block and exits 0 (a stale report or any other first line changes nothing). When the gate fails again on the commit of the subagent's previous block, with a clean tree, the role changed nothing: the hook lets it stop for review at once (`el rol no cambió nada desde el bloqueo anterior (mismo commit); permitiendo parada para revisión`, recorded as LIMITE) instead of spending its other blocks. Each stop (DONE with a green gate, QUESTION, BLOCKED, or the block limit) is appended to `<tmp>/tiempos.jsonl` with its working interval, taken from the subagent's transcript: the record behind the ETA and `eta`.
 
 </details>
 

@@ -84,6 +84,69 @@ beforeEach(() => {
 	commitDeQa();
 });
 
+describe('el gate no repite lo que ya falló', () => {
+	const rojo = () => join(repo, 'tmp', 'gate-rojo-qa');
+	const progreso = () => readFileSync(join(repo, 'tmp', 'progreso.log'), 'utf8');
+
+	function fallarUnaVez() {
+		writeFileSync(join(raiz, 'falla'), '');
+		writeFileSync(join(raiz, 'salida'), 'el test X falló\n');
+		const primero = correrGate();
+		expect(primero.codigo).toBe(1);
+		expect(primero.salida).toContain('el test X falló');
+		return primero;
+	}
+
+	it('en el mismo commit devuelve la misma falla sin correr ningún paso', () => {
+		const primero = fallarUnaVez();
+		const antes = llamadas().length;
+		const segundo = correrGate();
+		expect(segundo.codigo).toBe(1);
+		expect(segundo.salida).toContain('GATE qa: FALLA (ya falló en este commit, no se repite; borrá tmp/gate-rojo-qa para correrlo de nuevo)');
+		expect(segundo.salida).toContain(primero.salida.slice(primero.salida.indexOf('GATE qa: FALLA en')).trim());
+		expect(llamadas()).toHaveLength(antes);
+		expect(progreso()).toMatch(/^\d\d:\d\d qa: gate: ya falló en este commit, no se repite$/m);
+	});
+
+	it('con un commit nuevo vuelve a correr los pasos, y al pasar borra la falla anotada', () => {
+		fallarUnaVez();
+		rmSync(join(raiz, 'falla'));
+		commitDeQa();
+		const antes = llamadas().length;
+		const segundo = correrGate();
+		expect(segundo.codigo).toBe(0);
+		expect(segundo.salida).not.toContain('ya falló');
+		expect(llamadas().length).toBeGreaterThan(antes);
+		expect(existsSync(rojo())).toBe(false);
+	});
+
+	it('borrando tmp/gate-rojo-<rol> vuelve a correr los pasos en el mismo commit', () => {
+		fallarUnaVez();
+		rmSync(rojo());
+		rmSync(join(raiz, 'falla'));
+		const antes = llamadas().length;
+		const segundo = correrGate();
+		expect(segundo.codigo).toBe(0);
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('si cambia la config vuelve a correr los pasos', () => {
+		fallarUnaVez();
+		writeFileSync(config, `${readFileSync(config, 'utf8')}\n`);
+		const antes = llamadas().length;
+		expect(correrGate().salida).not.toContain('ya falló');
+		expect(llamadas().length).toBeGreaterThan(antes);
+	});
+
+	it('una falla antes de los pasos (cambios sin commitear) no se anota', () => {
+		writeFileSync(join(repo, 'suelto.txt'), 'x\n');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('hay cambios sin commitear');
+		expect(existsSync(rojo())).toBe(false);
+	});
+});
+
 describe('el gate no repite lo que ya pasó', () => {
 	it('en el mismo commit da OK sin correr ningún paso', () => {
 		expect(correrGate().codigo).toBe(0);
@@ -153,6 +216,7 @@ describe('el gate no repite lo que ya pasó', () => {
 		expect(fallida.codigo).toBe(1);
 		expect(fallida.salida).toContain('GATE qa: FALLA en test:unit');
 		rmSync(join(raiz, 'falla'));
+		commitDeQa();
 		const siguiente = correrGate();
 		expect(siguiente.codigo).toBe(0);
 		expect(siguiente.salida).not.toContain('ya pasó');
@@ -477,6 +541,7 @@ describe('gate: a package feature whose mutation manifest has to be committed', 
 		expect(r.codigo).toBe(1);
 		expect(r.salida).toContain('GATE qa: FALLA en mutar features/una.feature — quedaban 12 mutaciones sin registrar: el manifest del feature no está commiteado o quedó viejo. Corré la mutación y commiteá el .feature');
 		resumen(0);
+		commitDeQa();
 		expect(correrGate().salida).toContain('✓ mutar features/una.feature');
 	});
 
