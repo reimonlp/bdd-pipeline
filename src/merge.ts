@@ -2,7 +2,7 @@
 // into the shared worktree branch, consolidates `<tmp>/tiempos.jsonl` and green gate stamps,
 // and removes the temporary parallel worktrees and branches.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, rutaDeCheckout } from './config.ts';
 import { REGISTRO } from './eta.ts';
@@ -21,6 +21,53 @@ function consolidarTiempos(tmpOrigen: string, tmpDestino: string): void {
 	const existentes = new Set(existsSync(destino) ? readFileSync(destino, 'utf8').split('\n').filter(Boolean) : []);
 	const nuevas = readFileSync(origen, 'utf8').split('\n').filter((l) => l.trim() !== '' && !existentes.has(l));
 	if (nuevas.length > 0) appendFileSync(destino, `${nuevas.join('\n')}\n`);
+}
+
+function consolidarJsonObjeto(tmpOrigen: string, tmpDestino: string, archivo: string): void {
+	const origen = join(tmpOrigen, archivo);
+	if (!existsSync(origen)) return;
+	try {
+		const entrantes = JSON.parse(readFileSync(origen, 'utf8')) as Record<string, unknown>;
+		if (!entrantes || typeof entrantes !== 'object' || Array.isArray(entrantes)) return;
+		mkdirSync(tmpDestino, { recursive: true });
+		const destino = join(tmpDestino, archivo);
+		let actuales: Record<string, unknown> = {};
+		if (existsSync(destino)) {
+			try {
+				const parsed = JSON.parse(readFileSync(destino, 'utf8')) as Record<string, unknown>;
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) actuales = parsed;
+			} catch {
+				actuales = {};
+			}
+		}
+		writeFileSync(destino, JSON.stringify({ ...actuales, ...entrantes }, null, '\t'));
+	} catch {
+		// Corrupted cache in parallel worktree: skip without blocking merge.
+	}
+}
+
+function consolidarMutantesMuertos(tmpOrigen: string, tmpDestino: string): void {
+	const origen = join(tmpOrigen, 'mutantes-muertos.json');
+	if (!existsSync(origen)) return;
+	try {
+		const entrantes = JSON.parse(readFileSync(origen, 'utf8')) as unknown;
+		if (!Array.isArray(entrantes)) return;
+		mkdirSync(tmpDestino, { recursive: true });
+		const destino = join(tmpDestino, 'mutantes-muertos.json');
+		const conjunto = new Set<string>();
+		if (existsSync(destino)) {
+			try {
+				const previos = JSON.parse(readFileSync(destino, 'utf8')) as unknown;
+				if (Array.isArray(previos)) for (const x of previos) if (typeof x === 'string') conjunto.add(x);
+			} catch {
+				// Ignore corrupt destination cache.
+			}
+		}
+		for (const x of entrantes) if (typeof x === 'string') conjunto.add(x);
+		writeFileSync(destino, JSON.stringify([...conjunto]));
+	} catch {
+		// Ignore corrupt source cache.
+	}
 }
 
 function baseDeFeature(worktree: string, tmpRel: string, integracion: string): string {
@@ -80,12 +127,15 @@ export function main(): number {
 		}
 	}
 
-	// Consolidate timing records and green stamps before removing the temporary worktrees.
+	// Consolidate timing records, caches and green stamps before removing the temporary worktrees.
 	const tmpDestino = join(worktree, config.paths.tmp);
 	for (const rol of activos) {
 		const wtRol = worktreeParalelo(worktree, rol);
 		const tmpRol = join(wtRol, config.paths.tmp);
 		consolidarTiempos(tmpRol, tmpDestino);
+		consolidarJsonObjeto(tmpRol, tmpDestino, 'gate-pasos-comunes.json');
+		consolidarJsonObjeto(tmpRol, tmpDestino, 'mutantes-asesinos.json');
+		consolidarMutantesMuertos(tmpRol, tmpDestino);
 		const sello = join(tmpRol, `gate-verde-${rol}`);
 		if (existsSync(sello)) {
 			mkdirSync(tmpDestino, { recursive: true });

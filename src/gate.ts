@@ -43,9 +43,31 @@ interface Paso {
 
 let config: Config;
 
+interface CacheDeCorrida {
+	headSha?: string;
+	baseSha?: string | null;
+	ultimoMensaje?: string;
+	cambiados?: string[];
+	cambiadosSinCubrir?: string[];
+	cambiadosDelCommit?: string[];
+	huellaDelMotor?: string;
+	secciones: Map<string, Map<string, string>>;
+	pasados: Map<string, Record<string, string>>;
+	pasadosComunes?: Record<string, string>;
+	lsTreeTop?: Map<string, string>;
+	lsTreeExtra: Map<string, string>;
+}
+
+function nuevaCache(): CacheDeCorrida {
+	return { secciones: new Map(), pasados: new Map(), lsTreeExtra: new Map() };
+}
+
+let cache: CacheDeCorrida = nuevaCache();
+
 /** For the commands that reuse the gate's view of the feature (`bdd-pipeline skip`). */
 export function usar(c: Config): void {
 	config = c;
+	cache = nuevaCache();
 }
 
 const tmp = (archivo: string) => join(config.paths.tmp, archivo);
@@ -59,48 +81,68 @@ function correr(comando: string): { ok: boolean; salida: string; codigo: number 
 	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`, codigo: r.status };
 }
 
-function correrAsync(comando: string): Promise<{ ok: boolean; salida: string; codigo: number | null }> {
-	return new Promise((resolver) => {
-		const hijo = spawn('bash', ['-c', comando]);
-		let salida = '';
-		hijo.stdout.on('data', (d) => (salida += d));
-		hijo.stderr.on('data', (d) => (salida += d));
-		hijo.on('close', (codigo) => resolver({ ok: codigo === 0, salida, codigo }));
-	});
+function git(...args: string[]): { ok: boolean; salida: string; codigo: number | null } {
+	const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`, codigo: r.status };
 }
 
-function lineas(comando: string): string[] {
-	return correr(comando).salida.split('\n').filter((l) => l.trim() !== '');
+function gitLineas(...args: string[]): string[] {
+	return git(...args).salida.split('\n').filter((l) => l.trim() !== '');
+}
+
+function headSha(): string {
+	return (cache.headSha ??= git('rev-parse', 'HEAD').salida.trim());
+}
+
+function ultimoMensajeCommit(): string {
+	return (cache.ultimoMensaje ??= git('log', '-1', '--format=%B').salida);
 }
 
 /** A rework moves the integration branch mid-chain: the merge-base only applies when there is no base recorded for the current package. */
-function baseDeLaFeature(): string {
+function resolverBaseSha(): string | undefined {
+	if (cache.baseSha !== undefined) return cache.baseSha ?? undefined;
 	if (existsSync(baseDeFeatureRuta()) && existsSync(paqueteActualRuta())) {
 		const [paquete, sha] = readFileSync(baseDeFeatureRuta(), 'utf8').split('\n');
-		if (sha && paquete === readFileSync(paqueteActualRuta(), 'utf8').trim()) return sha;
+		if (sha && paquete === readFileSync(paqueteActualRuta(), 'utf8').trim()) {
+			const ver = git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`);
+			const resuelto = ver.ok && ver.salida.trim() !== '' ? ver.salida.trim() : sha;
+			cache.baseSha = resuelto;
+			return resuelto;
+		}
 	}
-	return `$(git merge-base ${config.branches.integration} HEAD)`;
+	const mb = git('merge-base', config.branches.integration, 'HEAD');
+	cache.baseSha = mb.ok && mb.salida.trim() !== '' ? mb.salida.trim() : null;
+	return cache.baseSha ?? undefined;
+}
+
+function baseDeLaFeature(): string {
+	return resolverBaseSha() ?? `$(git merge-base ${config.branches.integration} HEAD)`;
 }
 
 /** The feature base as a commit id, for commands that run outside the gate (`mutate`); undefined when git cannot tell it. */
 export function commitBaseDeLaFeature(): string | undefined {
-	const r = spawnSync('bash', ['-c', `git rev-parse --verify --quiet "${baseDeLaFeature()}^{commit}"`], { encoding: 'utf8' });
-	return r.status === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : undefined;
+	const sha = resolverBaseSha();
+	if (!sha) return undefined;
+	const r = git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`);
+	return r.ok && r.salida.trim() !== '' ? r.salida.trim() : undefined;
 }
 
 /** Files changed since the feature started. */
 export function cambiados(): string[] {
-	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);
+	if (cache.cambiados) return cache.cambiados;
+	const base = resolverBaseSha();
+	return (cache.cambiados = base ? gitLineas('diff', '--name-only', base, 'HEAD') : []);
 }
 
 /** Total added + deleted lines since the feature started. */
 export function lineasCambiadas(): number {
-	return contarLineasDeNumstat(correr(`git diff --numstat ${baseDeLaFeature()} HEAD`).salida);
+	const base = resolverBaseSha();
+	return base ? contarLineasDeNumstat(git('diff', '--numstat', base, 'HEAD').salida) : 0;
 }
 
 /** Files the commit under gate changed. */
 function cambiadosDelCommit(): string[] {
-	return lineas('git diff --name-only HEAD~1 HEAD');
+	return (cache.cambiadosDelCommit ??= gitLineas('diff', '--name-only', 'HEAD~1', 'HEAD'));
 }
 
 function pendientes(): Set<string> {
@@ -289,16 +331,19 @@ const featureAnotada = () => (existsSync(paqueteActualRuta()) ? readFileSync(paq
  * leave another role's commit without its `when` step.
  */
 function cambiadosSinCubrir(): string[] {
+	if (cache.cambiadosSinCubrir) return cache.cambiadosSinCubrir;
 	if (existsSync(cubiertoRuta())) {
 		const [feature, sha] = readFileSync(cubiertoRuta(), 'utf8').split('\n');
-		if (sha && feature === featureAnotada() && correr(`git merge-base --is-ancestor ${sha} HEAD`).ok) return lineas(`git diff --name-only ${sha} HEAD`);
+		if (sha && feature === featureAnotada() && git('merge-base', '--is-ancestor', sha, 'HEAD').ok) {
+			return (cache.cambiadosSinCubrir = gitLineas('diff', '--name-only', sha, 'HEAD'));
+		}
 	}
-	return cambiados();
+	return (cache.cambiadosSinCubrir = cambiados());
 }
 
 /** A green gate covers every commit up to HEAD. */
 function anotarCubierto(): void {
-	if (existsSync(config.paths.tmp)) writeFileSync(cubiertoRuta(), `${featureAnotada()}\n${correr('git rev-parse HEAD').salida.trim()}\n`);
+	if (existsSync(config.paths.tmp)) writeFileSync(cubiertoRuta(), `${featureAnotada()}\n${headSha()}\n`);
 }
 
 /** A path ending in / matches by directory prefix; any other matches the exact file. */
@@ -337,7 +382,7 @@ function gruposDePasos(rol: string): Paso[][] {
 		}
 	};
 	const extrasDeSalto = config.roles.skippable?.[rol]?.whenStepsPass ?? [];
-	if (extrasDeSalto.length > 0 && correr('git log -1 --format=%B').salida.split('\n').includes(MARCA_DE_SALTO)) {
+	if (extrasDeSalto.length > 0 && ultimoMensajeCommit().split('\n').includes(MARCA_DE_SALTO)) {
 		for (const nombre of extrasDeSalto) {
 			if (!yaEnGate.has(nombre)) agregar(nombre);
 		}
@@ -361,8 +406,13 @@ export function paqueteActual(): string | undefined {
 
 /** The `## …` sections of the package, by title. */
 function secciones(paquete: string): Map<string, string> {
-	const partes = readFileSync(paquete, 'utf8').split(/^## /m).slice(1);
-	return new Map(partes.map((p) => [p.slice(0, p.indexOf('\n')).trim(), p]));
+	let mapa = cache.secciones.get(paquete);
+	if (!mapa) {
+		const partes = readFileSync(paquete, 'utf8').split(/^## /m).slice(1);
+		mapa = new Map(partes.map((p) => [p.slice(0, p.indexOf('\n')).trim(), p]));
+		cache.secciones.set(paquete, mapa);
+	}
+	return mapa;
 }
 
 /** The features listed in `## Artefactos` (Gherkin line), with the S# each one covers. */
@@ -447,7 +497,7 @@ const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = {
 
 /** A skip commit carries no changes and the role's skip rule holds: nobody worked, so there is no author trailer to ask for. */
 function saltoInvalido(rol: string): string | undefined {
-	if (lineas('git diff --name-only HEAD~1 HEAD').length > 0) return 'el commit dice Skipped-By pero trae cambios';
+	if (cambiadosDelCommit().length > 0) return 'el commit dice Skipped-By pero trae cambios';
 	const paquete = paqueteActual();
 	const salto = evaluarSalto(config, rol, paquete ? readFileSync(paquete, 'utf8') : undefined, cambiados(), lineasCambiadas());
 	return salto.saltear ? undefined : `el commit dice Skipped-By pero el rol no se puede saltear: ${salto.motivo}`;
@@ -455,8 +505,8 @@ function saltoInvalido(rol: string): string | undefined {
 
 /** The role left its work committed: clean tree and the last commit signed by the role. */
 function commitDelRol(rol: string): string | undefined {
-	if (correr('git status --porcelain').salida.trim() !== '') return 'hay cambios sin commitear';
-	const mensaje = correr('git log -1 --format=%B').salida;
+	if (git('status', '--porcelain').salida.trim() !== '') return 'hay cambios sin commitear';
+	const mensaje = ultimoMensajeCommit();
 	if (!mensaje.includes(`By ${rol}.`)) return `el último commit no dice "By ${rol}."`;
 	if (mensaje.split('\n').includes(MARCA_DE_SALTO)) return saltoInvalido(rol);
 	if (!new RegExp(config.gate.trailer, 'm').test(mensaje)) return 'el último commit no tiene el trailer Co-Authored-By (la línea Firma: del prompt)';
@@ -489,22 +539,39 @@ function fueraDeSuperficie(rol: string): string | undefined {
 	return fuera.length > 0 ? `el commit toca archivos fuera de tu sección del paquete: ${fuera.join(', ')}` : undefined;
 }
 
-/** Everything that decides the result of the steps: with a clean tree, if it did not change, repeating them gives no new information. */
-function huella(): string {
+/** Engine + config digest computed once per gate run instead of re-reading 3 source files per step. */
+function huellaDelMotor(): string {
+	if (cache.huellaDelMotor) return cache.huellaDelMotor;
 	const hash = createHash('sha256');
 	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
-	hash.update(config.texto).update(correr(`git rev-parse HEAD ${baseDeLaFeature()}`).salida);
+	hash.update(config.texto);
+	return (cache.huellaDelMotor = hash.digest('hex'));
+}
+
+/** Everything that decides the result of the steps: with a clean tree, if it did not change, repeating them gives no new information. */
+function huella(): string {
+	const hash = createHash('sha256').update(huellaDelMotor());
+	hash.update(headSha()).update('\n').update(resolverBaseSha() ?? '').update('\n');
 	for (const anotado of [paqueteActualRuta(), baseDeFeatureRuta()]) if (existsSync(anotado)) hash.update(readFileSync(anotado));
 	return hash.digest('hex');
 }
 
 /** What decides one file's result for a per-file step: the engine, the config, the feature base, the command and the file itself. */
 function huellaDeArchivo(comando: string, archivo: string): string {
-	const hash = createHash('sha256');
-	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
-	hash.update(config.texto).update(correr(`git rev-parse ${baseDeLaFeature()}`).salida);
+	const hash = createHash('sha256').update(huellaDelMotor());
+	hash.update(resolverBaseSha() ?? '').update('\n');
 	if (existsSync(baseDeFeatureRuta())) hash.update(readFileSync(baseDeFeatureRuta()));
 	return hash.update(comando).update(readFileSync(archivo)).digest('hex');
+}
+
+function lsTreeTop(): Map<string, string> {
+	if (cache.lsTreeTop) return cache.lsTreeTop;
+	const mapa = new Map<string, string>();
+	for (const linea of git('ls-tree', 'HEAD').salida.split('\n')) {
+		const tab = linea.indexOf('\t');
+		if (tab >= 0) mapa.set(linea.slice(tab + 1), linea);
+	}
+	return (cache.lsTreeTop = mapa);
 }
 
 /**
@@ -512,14 +579,35 @@ function huellaDeArchivo(comando: string, archivo: string): string {
  * expanded command and the git tree/blob hashes of every input path at HEAD (clean tree is already verified).
  */
 function huellaDeInputs(comando: string, inputs: string[]): string {
-	const hash = createHash('sha256');
-	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
-	hash.update(config.texto).update(comando).update(JSON.stringify(inputs));
-	const limpias = inputs.map((r) => r.replace(/\/+$/, '') || '.');
+	const hash = createHash('sha256').update(huellaDelMotor());
+	hash.update(comando).update(JSON.stringify(inputs));
+	const limpias = [...new Set(inputs.map((r) => r.replace(/\/+$/, '') || '.'))].sort();
 	if (limpias.includes('.')) {
-		hash.update(spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).stdout ?? '');
+		let arbol = cache.lsTreeExtra.get('.');
+		if (arbol === undefined) {
+			arbol = git('rev-parse', 'HEAD^{tree}').salida;
+			cache.lsTreeExtra.set('.', arbol);
+		}
+		hash.update(arbol);
 	} else {
-		hash.update(spawnSync('git', ['ls-tree', 'HEAD', '--', ...limpias], { encoding: 'utf8' }).stdout ?? '');
+		const anidadas = limpias.filter((r) => r.includes('/'));
+		const top = limpias.filter((r) => !r.includes('/'));
+		if (top.length > 0) {
+			const mapa = lsTreeTop();
+			for (const r of top) {
+				const entrada = mapa.get(r);
+				if (entrada) hash.update(entrada).update('\n');
+			}
+		}
+		if (anidadas.length > 0) {
+			const clave = anidadas.join('\0');
+			let salida = cache.lsTreeExtra.get(clave);
+			if (salida === undefined) {
+				salida = git('ls-tree', 'HEAD', '--', ...anidadas).salida;
+				cache.lsTreeExtra.set(clave, salida);
+			}
+			hash.update(salida);
+		}
 	}
 	return hash.digest('hex');
 }
@@ -529,34 +617,46 @@ const pasadosComunesRuta = () => tmp('gate-pasos-comunes.json');
 
 /** The fingerprints of the per-file steps that passed, by step name. */
 function pasados(rol: string): Record<string, string> {
-	try {
-		return JSON.parse(readFileSync(pasadosRuta(rol), 'utf8')) as Record<string, string>;
-	} catch {
-		return {};
+	let registro = cache.pasados.get(rol);
+	if (!registro) {
+		try {
+			registro = JSON.parse(readFileSync(pasadosRuta(rol), 'utf8')) as Record<string, string>;
+		} catch {
+			registro = {};
+		}
+		cache.pasados.set(rol, registro);
 	}
+	return registro;
 }
 
 /** The fingerprints of input-cached command steps that passed across roles in this worktree. */
 function pasadosComunes(): Record<string, string> {
-	try {
-		return JSON.parse(readFileSync(pasadosComunesRuta(), 'utf8')) as Record<string, string>;
-	} catch {
-		return {};
+	if (!cache.pasadosComunes) {
+		try {
+			cache.pasadosComunes = JSON.parse(readFileSync(pasadosComunesRuta(), 'utf8')) as Record<string, string>;
+		} catch {
+			cache.pasadosComunes = {};
+		}
 	}
+	return cache.pasadosComunes;
 }
 
 function anotarPasado(rol: string, paso: Paso): void {
 	if (!existsSync(config.paths.tmp)) return;
 	if (paso.reuso) {
-		writeFileSync(pasadosRuta(rol), JSON.stringify({ ...pasados(rol), [paso.nombre]: paso.reuso }, null, '\t'));
+		const actual = pasados(rol);
+		actual[paso.nombre] = paso.reuso;
+		writeFileSync(pasadosRuta(rol), JSON.stringify(actual, null, '\t'));
 	}
 	if (paso.reusosPorArchivo && paso.reusosPorArchivo.length > 0) {
-		const actual = { ...pasados(rol) };
+		const actual = pasados(rol);
 		for (const item of paso.reusosPorArchivo) actual[item.nombre] = item.huella;
 		writeFileSync(pasadosRuta(rol), JSON.stringify(actual, null, '\t'));
 	}
 	if (paso.reusoComun) {
-		writeFileSync(pasadosComunesRuta(), JSON.stringify({ ...pasadosComunes(), [paso.nombre]: paso.reusoComun }, null, '\t'));
+		const actual = pasadosComunes();
+		actual[paso.nombre] = paso.reusoComun;
+		writeFileSync(pasadosComunesRuta(), JSON.stringify(actual, null, '\t'));
 	}
 }
 
@@ -586,6 +686,7 @@ export async function main(args: string[]): Promise<number> {
 }
 
 async function correrGate(rol: string): Promise<number> {
+	cache = nuevaCache();
 	const paquete = paqueteActual();
 	const chequeos = (config.gate.roles[rol].checks ?? []).map((c) => VERIFICACIONES_DEL_PAQUETE[c]);
 	if (chequeos.length > 0 && !paquete) {
@@ -631,6 +732,7 @@ async function correrGate(rol: string): Promise<number> {
 		console.log(`✓ ${paso.nombre}`);
 		return 0;
 	};
+	let corrioAlgunPaso = false;
 	try {
 		for (const grupo of gruposDePasos(rol)) {
 			const activos: Paso[] = [];
@@ -665,6 +767,7 @@ async function correrGate(rol: string): Promise<number> {
 				activos.push(paso);
 			}
 			if (activos.length === 0) continue;
+			corrioAlgunPaso = true;
 			if (activos.length === 1) {
 				const [paso] = activos;
 				anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
@@ -672,26 +775,71 @@ async function correrGate(rol: string): Promise<number> {
 				const rc = revisarResultado(paso, correr(paso.comando), restaurar);
 				if (rc !== 0) return rc;
 			} else {
+				// Fail-fast parallel group: each step runs in its own process group so the first failure cancels its siblings immediately.
+				let primerFallo: { paso: Paso; restaurar?: () => void; res: { ok: boolean; salida: string; codigo: number | null } } | undefined;
+				const vivos = new Set<number>();
+				const abortarHermanos = () => {
+					for (const pid of vivos) {
+						try {
+							process.kill(-pid, 'SIGTERM');
+						} catch {
+							// Already exited.
+						}
+					}
+				};
 				const lanzados = activos.map((paso) => {
 					anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 					const restaurar = paso.crap ? guardarSnapshot() : undefined;
-					return { paso, restaurar, promesa: correrAsync(paso.comando) };
+					const promesa = new Promise<{ ok: boolean; salida: string; codigo: number | null }>((resolver) => {
+						const hijo = spawn('bash', ['-c', paso.comando], { detached: true });
+						if (hijo.pid !== undefined) vivos.add(hijo.pid);
+						let salida = '';
+						hijo.stdout.on('data', (d) => (salida += String(d)));
+						hijo.stderr.on('data', (d) => (salida += String(d)));
+						const terminar = (codigo: number | null) => {
+							if (hijo.pid !== undefined) vivos.delete(hijo.pid);
+							const res = { ok: codigo === 0, salida, codigo };
+							const fallo = !res.ok || (paso.verificar !== undefined && paso.verificar(salida) !== undefined);
+							if (fallo && !primerFallo) {
+								primerFallo = { paso, restaurar, res };
+								abortarHermanos();
+							}
+							resolver(res);
+						};
+						hijo.on('error', (err) => {
+							salida += `${err.message}\n`;
+							terminar(127);
+						});
+						hijo.on('close', terminar);
+					});
+					return { paso, restaurar, promesa };
 				});
 				const resultados = await Promise.all(lanzados.map(async ({ paso, restaurar, promesa }) => ({ paso, restaurar, res: await promesa })));
-				let fallo = 0;
+				if (primerFallo) {
+					for (const item of resultados) {
+						if (item.paso !== primerFallo.paso) item.restaurar?.();
+					}
+					return revisarResultado(primerFallo.paso, primerFallo.res, primerFallo.restaurar);
+				}
 				for (const { paso, restaurar, res } of resultados) {
 					const rc = revisarResultado(paso, res, restaurar);
-					if (rc !== 0 && fallo === 0) fallo = rc;
+					if (rc !== 0) return rc;
 				}
-				if (fallo !== 0) return fallo;
 			}
 		}
 	} finally {
 		// The tools rewrite their manifests when they run, and generate rewrites the acceptance files of a .feature
 		// that changed without them; the gate only measures, so whoever owns them regenerates and commits them.
-		correr(`git checkout -- ${config.gate.manifests.join(' ')}`);
-		correr(`git checkout -- ${config.acceptance.generatedDir}`);
-		correr(`git clean -fdq -- ${config.acceptance.generatedDir}`);
+		if (corrioAlgunPaso) {
+			const rutasRestaurables = [...config.gate.manifests, config.acceptance.generatedDir].filter(Boolean);
+			if (rutasRestaurables.length > 0 && git('status', '--porcelain', '--', ...rutasRestaurables).salida.trim() !== '') {
+				if (config.gate.manifests.length > 0) git('checkout', '--', ...config.gate.manifests);
+				if (config.acceptance.generatedDir) {
+					git('checkout', '--', config.acceptance.generatedDir);
+					git('clean', '-fdq', '--', config.acceptance.generatedDir);
+				}
+			}
+		}
 	}
 	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
 	anotarCubierto();

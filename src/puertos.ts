@@ -33,6 +33,25 @@ function existeProceso(pid: number): boolean {
 	}
 }
 
+const ESPERA_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+/** Single batched `ss` query for multiple TCP ports; returns undefined if `ss` is unavailable so caller falls back. */
+function escuchandoVarios(puertos: number[]): Map<number, number[]> | undefined {
+	const filtro = `( ${puertos.map((p) => `sport = :${p}`).join(' or ')} )`;
+	const ss = spawnSync('ss', ['-ltnpH', filtro], { encoding: 'utf8' });
+	if (ss.status !== 0) return undefined;
+	const porPuerto = new Map<number, Set<number>>(puertos.map((p) => [p, new Set()]));
+	for (const linea of ss.stdout.split('\n')) {
+		if (!linea.trim()) continue;
+		const cols = linea.trim().split(/\s+/);
+		const puerto = Number(/:(\d+)$/.exec(cols[3] ?? '')?.[1]);
+		const conjunto = porPuerto.get(puerto);
+		if (!conjunto) continue;
+		for (const pid of pidsDe(linea, /pid=(\d+)/g)) conjunto.add(pid);
+	}
+	return new Map([...porPuerto.entries()].map(([p, set]) => [p, [...set]]));
+}
+
 export const SISTEMA: Sistema = {
 	escuchando(puerto) {
 		const ss = spawnSync('ss', ['-ltnpH', `sport = :${puerto}`], { encoding: 'utf8' });
@@ -58,8 +77,14 @@ export const SISTEMA: Sistema = {
 	},
 	matar(pid) {
 		process.kill(pid, 'SIGTERM');
-		// The port is free once the process is gone: wait for it (up to 3 s) so the step that follows can bind it.
-		for (let i = 0; i < 30 && existeProceso(pid); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+		// The port is free once the process is gone: wait for it (up to 3 s) with adaptive backoff so fast exits return in ~20 ms.
+		let total = 0;
+		let paso = 20;
+		while (total < 3000 && existeProceso(pid)) {
+			Atomics.wait(ESPERA_BUF, 0, 0, paso);
+			total += paso;
+			paso = Math.min(100, paso * 2);
+		}
 	}
 };
 
@@ -76,8 +101,10 @@ export type Revision = { ok: true; matados: number[] } | { ok: false; mensaje: s
  */
 export function liberarPuertos(servidores: Servidor[], sistema: Sistema = SISTEMA): Revision {
 	const matados: number[] = [];
+	const lote = sistema === SISTEMA && servidores.length > 1 ? escuchandoVarios(servidores.map((s) => s.port)) : undefined;
 	for (const { port, command } of servidores) {
-		for (const pid of sistema.escuchando(port)) {
+		const pids = lote ? (lote.get(port) ?? []) : sistema.escuchando(port);
+		for (const pid of pids) {
 			const linea = sistema.comando(pid);
 			if (!linea.includes(normalizar(command)) || sistema.padre(pid) !== 1) {
 				return { ok: false, mensaje: `el puerto ${port} está ocupado por el pid ${pid} (${linea || 'comando desconocido'}); no es un preview huérfano del proyecto, no lo toco` };

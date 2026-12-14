@@ -1099,6 +1099,30 @@ if (fs.readFileSync(p, 'utf8').trim().split('\\n').length < 2) process.exit(1);
 		expect(r.codigo).toBe(1);
 		expect(r.salida).toContain('parallel tiene que ser booleano');
 	});
+
+	it('cancels slow sibling steps immediately when a step in a parallel group fails', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(
+			config,
+			configEjemplo({
+				gate: {
+					...gate,
+					steps: {
+						rapido: { command: 'echo fallo_rapido >&2; exit 1' },
+						lento: { command: 'sleep 10' }
+					},
+					roles: { ...gate.roles, qa: { steps: [['rapido', 'lento']] } }
+				}
+			})
+		);
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `failfast\n\nBy qa.\n\n${FIRMA}`);
+		const inicio = Date.now();
+		const r = correrGate('qa');
+		const duracion = Date.now() - inicio;
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('FALLA en rapido');
+		expect(duracion).toBeLessThan(3_000);
+	});
 });
 
 

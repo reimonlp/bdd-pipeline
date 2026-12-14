@@ -129,6 +129,11 @@ describe('roles.parallel: next, hook, merge and status', () => {
 			join(wtUi, 'tmp/tiempos.jsonl'),
 			`${JSON.stringify({ tipo: 'parada', rol: 'ui', paquete: PAQUETE, agente: 'u1', inicio: 1000, fin: 121000, estado: 'DONE', minutos: 2 })}\n`
 		);
+		writeFileSync(join(wtAcc, 'tmp/gate-pasos-comunes.json'), JSON.stringify({ check: 'hash-check' }));
+		writeFileSync(join(wtUi, 'tmp/gate-pasos-comunes.json'), JSON.stringify({ lint: 'hash-lint' }));
+		writeFileSync(join(wtAcc, 'tmp/mutantes-muertos.json'), JSON.stringify(['m1', 'm2']));
+		writeFileSync(join(wtUi, 'tmp/mutantes-muertos.json'), JSON.stringify(['m2', 'm3']));
+		writeFileSync(join(wtAcc, 'tmp/mutantes-asesinos.json'), JSON.stringify({ b1: { archivo: 'tests/a.test.ts' } }));
 
 		const st = correr(['status']);
 		expect(st.codigo).toBe(0);
@@ -148,6 +153,14 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		const tiempos = readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8');
 		expect(tiempos).toContain('"rol":"acceptance"');
 		expect(tiempos).toContain('"rol":"ui"');
+		expect(JSON.parse(readFileSync(join(worktree, 'tmp/gate-pasos-comunes.json'), 'utf8'))).toEqual({
+			check: 'hash-check',
+			lint: 'hash-lint'
+		});
+		expect(JSON.parse(readFileSync(join(worktree, 'tmp/mutantes-muertos.json'), 'utf8'))).toEqual(['m1', 'm2', 'm3']);
+		expect(JSON.parse(readFileSync(join(worktree, 'tmp/mutantes-asesinos.json'), 'utf8'))).toEqual({
+			b1: { archivo: 'tests/a.test.ts' }
+		});
 
 		// After merge, next advances to cleaner.
 		const despues = correr(['next']);
