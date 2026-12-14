@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=2bbc83bbb298212887e9a3d750894f5c38298d1209f42a00fa6357357509c80c
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-14T11:29:39.423309984Z","feature_name":"eta-desglose-registro","feature_path":"features/eta-desglose-registro.feature","background_hash":"524caf83466ffd0ccdb990b1373e728f84c30305cf2e3b3c69ff924d3e0fc607","implementation_hash":"sha256:54a99c6cbaba820530902ff58cb478a551ce50735dda223988f96003131b47c5","scenarios":[]}
+# acceptance-mutation-manifest-end
+
 Feature: eta-desglose-registro
   What the gate and the hook leave recorded while a role works, seen through
   the split eta shows for that role's run: which gate executions count in

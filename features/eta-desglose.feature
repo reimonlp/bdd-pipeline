@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=e7ddf8a2b7f03b8362a6b765c141fd1eca008387846dbb4ad26b2b51a10de21c
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-14T11:29:39.091487837Z","feature_name":"eta-desglose","feature_path":"features/eta-desglose.feature","background_hash":"2a4a285b543ec090a743aea0d0a8c8edefeca1f53002699cac6d7d43df74b342","implementation_hash":"sha256:00e939cdc01608707df94585b2449ffee7994aae812f896ad6e0ca6ff5e7016f","scenarios":[{"index":1,"name":"eta-desglose 2","scenario_hash":"e69d2427a671c97ec32047db51b6a351f55f9057bcaca5aca459fce4275dc128","mutation_count":12,"result":{"Total":12,"Killed":12,"Survived":0,"Errors":0},"tested_at":"2026-12-14T11:29:39.091487837Z"},{"index":2,"name":"eta-desglose 3","scenario_hash":"afa710d6845011942632a2e23632d386a11a6d22de5a96fa227915d40f6f0e49","mutation_count":18,"result":{"Total":18,"Killed":18,"Survived":0,"Errors":0},"tested_at":"2026-12-14T11:29:39.091487837Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: eta-desglose
   eta splits each run it shows in the time the role's gate took and the time
   the model worked, and sums both up per role, so the slow part is the one
