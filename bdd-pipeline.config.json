@@ -214,8 +214,8 @@
 			},
 			"core": {
 				"steps": [
-					"check",
 					[
+						"check",
 						"test:clj",
 						"test:unit:related"
 					],
@@ -224,8 +224,8 @@
 			},
 			"acceptance": {
 				"steps": [
-					"check",
 					[
+						"check",
 						"test:clj",
 						"test:unit:related"
 					],
@@ -234,8 +234,8 @@
 			},
 			"cleaner": {
 				"steps": [
-					"check",
 					[
+						"check",
 						"dryer",
 						"test:clj",
 						"test:unit:related"
@@ -245,8 +245,8 @@
 			},
 			"architect": {
 				"steps": [
-					"check",
 					[
+						"check",
 						"test:clj",
 						"test:unit:related"
 					],
@@ -255,8 +255,8 @@
 			},
 			"hardener": {
 				"steps": [
-					"check",
 					[
+						"check",
 						"test:clj",
 						"test:unit"
 					],
