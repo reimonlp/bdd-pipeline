@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoRelacionados, copiasDelProyecto, descubrirLcovFresco, parsearOpcionesVitest } from '../src/mutate.ts';
+import { comandoRelacionados, copiasDelProyecto, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -950,6 +950,102 @@ describe('suite', () => {
 			expect(descubrirLcovFresco(proyecto, proyecto, [src])).toBeUndefined();
 		});
 	});
+
+	describe('TypeScript type-level filtering', () => {
+		it('ignores TS imports, type aliases, interfaces, and generic arguments while keeping runtime comparisons', () => {
+			const codigo = [
+				"import type { Foo } from './foo.ts';",
+				'type Estado = "ok" | "error" | "pendiente";',
+				'interface Mapa<K, V> {',
+				'\tvalor: Map<K, Array<V>>;',
+				'}',
+				'export function filtrar<T extends number>(items: ReadonlyArray<T>, limite: number): Set<T> {',
+				'\tconst salida = new Set<T>();',
+				'\tfor (const x of items) {',
+				'\t\tif (x > limite && x < 100) salida.add(x);',
+				'\t}',
+				'\treturn salida;',
+				'}',
+				''
+			].join('\n');
+
+			const mutantes = generarMutantes(codigo);
+			// Lines 1-5 (import, type, interface) and generic <T>/<K,V>/<T extends number>/Set<T> must produce 0 mutants.
+			expect(mutantes.every((m) => m.linea >= 9)).toBe(true);
+			// Runtime comparisons `>`, `&&`, `<`, and `return` are still mutated.
+			const descripciones = mutantes.map((m) => `'${m.original}' -> '${m.reemplazo}'`);
+			expect(descripciones).toContain("'>' -> '>='");
+			expect(descripciones).toContain("'&&' -> '||'");
+			expect(descripciones).toContain("'<' -> '<='");
+			expect(descripciones).toContain("'return salida;' -> 'return undefined;'");
+		});
+	});
+
+	describe('per-block killer persistence and Phase 1.5 related fallback', () => {
+		it('persists discovered killer per top-level block in tmp/mutantes-asesinos.json and reuses it on --fresh runs', () => {
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/calc.js'), 'function calc(a, b) {\n\treturn a + b;\n}\nmodule.exports = { calc };\n');
+			writeFileSync(join(proyecto, 'tests/real.test.js'), '// real killer');
+			writeFileSync(
+				join(proyecto, 'bin/vitest'),
+				`#!/bin/bash
+echo "ARGS:$*" >> corridas.log
+if [[ "$*" == *"tests/real.test.js"* ]]; then
+  node -e "const { calc } = require('./src/calc.js'); if (calc(2, 3) !== 5) { console.log('FAIL tests/real.test.js'); process.exit(1); }"
+  exit $?
+fi
+node -e "const { calc } = require('./src/calc.js'); if (calc(2, 3) !== 5) { console.log('FAIL tests/real.test.js'); process.exit(1); }"
+`
+			);
+			chmodSync(join(proyecto, 'bin/vitest'), 0o755);
+
+			const env = { PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` };
+			const r1 = runMutateCon(env, 'src/calc.js', '--skip-baseline', '--test-command', 'vitest run');
+			expect(r1.codigo).toBe(0);
+			const asesinos = JSON.parse(readFileSync(join(proyecto, 'tmp/mutantes-asesinos.json'), 'utf8')) as Record<string, { archivo: string }>;
+			expect(Object.values(asesinos).map((a) => a.archivo)).toContain('tests/real.test.js');
+
+			// Second --fresh run must use the persisted killer right from mutant 1 (zero full-suite fallback).
+			rmSync(join(proyecto, 'corridas.log'));
+			const r2 = runMutateCon(env, 'src/calc.js', '--fresh', '--skip-baseline', '--test-command', 'vitest run');
+			expect(r2.codigo).toBe(0);
+			const corridas = readFileSync(join(proyecto, 'corridas.log'), 'utf8').trimEnd().split('\n');
+			expect(corridas.length).toBeGreaterThan(0);
+			expect(corridas.every((l) => l.includes('tests/real.test.js'))).toBe(true);
+		});
+
+		it('probes remaining related test files in Phase 1.5 before falling back to the full suite', () => {
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/calc.js'), 'function calc(a, b) {\n\treturn a + b;\n}\nmodule.exports = { calc };\n');
+			writeFileSync(join(proyecto, 'tests/calc.spec.js'), '// decoy stem test (sorted before calc.test.js)');
+			writeFileSync(join(proyecto, 'tests/calc.test.js'), '// real related test');
+			writeFileSync(
+				join(proyecto, 'bin/vitest'),
+				`#!/bin/bash
+echo "ARGS:$*" >> corridas.log
+if [[ "$*" == *"tests/calc.test.js"* ]]; then
+  node -e "const { calc } = require('./src/calc.js'); if (calc(2, 3) !== 5) { console.log('FAIL tests/calc.test.js'); process.exit(1); }"
+  exit $?
+fi
+if [[ "$*" == *"tests/calc.spec.js"* ]]; then
+  exit 0
+fi
+echo "FULL_SUITE" >> corridas.log
+exit 1
+`
+			);
+			chmodSync(join(proyecto, 'bin/vitest'), 0o755);
+
+			const env = { PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` };
+			const r = runMutateCon(env, 'src/calc.js', '--skip-baseline', '--test-command', 'vitest run');
+			expect(r.codigo).toBe(0);
+			const log = readFileSync(join(proyecto, 'corridas.log'), 'utf8');
+			expect(log).toContain('tests/calc.test.js');
+			expect(log).not.toContain('FULL_SUITE');
+		});
+	});
 });
+
 
 

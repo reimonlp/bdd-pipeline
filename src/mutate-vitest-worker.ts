@@ -11,6 +11,8 @@ import { pathToFileURL } from 'node:url';
 export interface OpcionesVitestWorker {
 	project?: string[];
 	config?: string;
+	/** When parent spawns multiple mutate workers, cap each Vitest pool to 1 worker to avoid N×M CPU oversubscription. */
+	singleWorker?: boolean;
 }
 
 export type MensajeAlWorker =
@@ -87,6 +89,10 @@ async function iniciar(opciones: OpcionesVitestWorker, objetivos: string[]): Pro
 	};
 	if (opciones.project && opciones.project.length > 0) cliOptions.project = opciones.project;
 	if (opciones.config) cliOptions.config = opciones.config;
+	if (opciones.singleWorker) {
+		cliOptions.maxWorkers = 1;
+		cliOptions.fileParallelism = false;
+	}
 
 	vitest = await createVitest('test', cliOptions);
 	await vitest.standalone();
