@@ -1,8 +1,8 @@
 // bdd-pipeline doctor — healthcheck and environment diagnostics.
 // Validates config, git branches, worktree link, paths, external tools, and hooks.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
 import { restaurarMutacionHuerfana } from './bloqueo.ts';
 import { PROPIO } from './install.ts';
@@ -19,8 +19,17 @@ function correrGit(cwd: string, ...args: string[]): { ok: boolean; salida: strin
 }
 
 function hayComando(cmd: string): boolean {
-	const r = spawnSync('which', [cmd], { encoding: 'utf8' });
-	return r.status === 0;
+	for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+		if (!dir) continue;
+		const ruta = join(dir, cmd);
+		try {
+			accessSync(ruta, constants.X_OK);
+			if (statSync(ruta).isFile()) return true;
+		} catch {
+			// Continue searching PATH.
+		}
+	}
+	return false;
 }
 
 /** The gate.trailer the buggy init wrote (the dot before `com` escaped twice): the only value doctor repairs. */
@@ -77,8 +86,8 @@ export function main(): number {
 	}
 
 	// 1. Git y ramas
-	const gitCheck = correrGit(cwd, 'rev-parse', '--is-inside-work-tree');
-	if (!gitCheck.ok) {
+	const wtList = correrGit(cwd, 'worktree', 'list', '--porcelain');
+	if (!wtList.ok) {
 		items.push({ tipo: 'error', mensaje: 'Git: el directorio actual no es un repositorio Git' });
 	} else {
 		// Rama de integración
@@ -92,7 +101,6 @@ export function main(): number {
 
 		// Worktree
 		const rutaWorktree = rutaDeCheckout(config, config.paths.worktree);
-		const wtList = correrGit(cwd, 'worktree', 'list', '--porcelain');
 		const lineasWt = wtList.salida.split('\n');
 		const worktrees: { ruta: string; rama?: string }[] = [];
 		let actual: { ruta: string; rama?: string } | undefined;

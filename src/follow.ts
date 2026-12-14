@@ -78,12 +78,16 @@ export function main(args: string[]): number | void {
 
 	const estado = estadoInicial();
 
+	let ultimaEscritura = 0;
+	const CADA_VISTO_MS = MINUTO_MS;
+
 	function anotar(): void {
 		mkdirSync(carpeta, { recursive: true });
 		// A Monitor can die mid-write: the rename leaves the record whole or as it was. The temporary carries the pid because two followers can overlap when re-armed.
 		const temporal = `${anotado}.${process.pid}`;
 		writeFileSync(temporal, JSON.stringify(estado));
 		renameSync(temporal, anotado);
+		ultimaEscritura = Date.now();
 	}
 
 	function estaVivo(pid: number): boolean {
@@ -115,37 +119,43 @@ export function main(args: string[]): number | void {
 		return texto.toString('utf8');
 	}
 
+	let cacheSuite: { mtimeMs: number; size: number; texto: string } | undefined;
+
 	/** The tests the role's suite already passed; only a log written during this role counts. */
 	function testsPasados(): string {
 		const relativa = config.follow.suiteLogs[rol];
 		if (!relativa) return '';
 		const suite = join(directorio, relativa);
-		if (!existsSync(suite) || statSync(suite).mtimeMs < estado.start) return '';
-		return `; la suite lleva ${readFileSync(suite, 'utf8').split('✓').length - 1} tests pasados`;
+		if (!existsSync(suite)) return '';
+		const info = statSync(suite);
+		if (info.mtimeMs < estado.start) return '';
+		if (cacheSuite && cacheSuite.mtimeMs === info.mtimeMs && cacheSuite.size === info.size) return cacheSuite.texto;
+		const texto = `; la suite lleva ${readFileSync(suite, 'utf8').split('✓').length - 1} tests pasados`;
+		cacheSuite = { mtimeMs: info.mtimeMs, size: info.size, texto };
+		return texto;
 	}
 
 	let saliendo = false;
 	let observador: FSWatcher | undefined;
+	const patronLiberado = new RegExp(`^\\d\\d:\\d\\d ${rol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: hook SubagentStop: gate OK, permitiendo cierre del rol$`, 'm');
 
 	function mostrarNovedades(): void {
 		if (saliendo) return;
 		const texto = novedades();
-		estado.visto = Date.now();
+		const ahora = Date.now();
+		estado.visto = ahora;
 		if (texto !== '') {
-			estado.lastUpdate = Date.now();
+			estado.lastUpdate = ahora;
 			process.stdout.write(texto);
+			anotar();
+			if (patronLiberado.test(texto)) {
+				saliendo = true;
+				observador?.close();
+				process.stdout.write('', () => process.exit(0));
+			}
+		} else if (ahora - ultimaEscritura >= CADA_VISTO_MS) {
+			anotar();
 		}
-		anotar();
-		if (texto !== '' && liberado(texto)) {
-			saliendo = true;
-			observador?.close();
-			process.stdout.write('', () => process.exit(0));
-		}
-	}
-
-	/** The hook logs this line when the role's gate passed and the role may stop: only a line read after the follow started gets here. */
-	function liberado(texto: string): boolean {
-		return texto.split('\n').some((linea) => new RegExp(`^\\d\\d:\\d\\d ${rol}: hook SubagentStop: gate OK, permitiendo cierre del rol$`).test(linea));
 	}
 
 	/** The newest modification among the other logs written since this follow started (an active role writes to its own logs). */
@@ -172,7 +182,7 @@ export function main(args: string[]): number | void {
 	/** «; le faltan unos N min; lo que falta de la cadena: ...», by the role's active time; empty without its history. */
 	function eta(ahora: number): string {
 		const eventos = registro();
-		const porRol = muestrasPorRol(worktree, eventos);
+		const porRol = muestrasPorRol(worktree, eventos, [rol, ...siguen]);
 		const muestras = (r: string) => porRol.get(r) ?? [];
 		const activo = minutos(avanceDelRol(corridas(eventos), [], rol, paquete, 0, ahora, estado.start).activoMs);
 		const falta = restante(muestras(rol), activo);

@@ -1,4 +1,12 @@
 // bdd-pipeline <command> [args...] — the single entry point (see docs/commands.md).
+import { enableCompileCache } from 'node:module';
+
+try {
+	enableCompileCache();
+} catch {
+	// Read-only or unsupported cache directory: continue without compile cache.
+}
+
 const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number | void | Promise<number | void> }>> = {
 	gate: () => import('./gate.ts'),
 	next: () => import('./next.ts'),

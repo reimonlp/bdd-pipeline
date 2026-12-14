@@ -13,7 +13,7 @@
 // waits for the user, kept apart. History older than the record still counts
 // through the gaps between commits.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, rutaDeCheckout } from './config.ts';
 import { MARCA_DE_SALTO } from './salto.ts';
@@ -154,8 +154,14 @@ function git(dir: string, ...args: string[]): string {
 	return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout?.trim() ?? '';
 }
 
+const cacheCommits = new Map<string, { head: string; muestras: Muestra[] }>();
+
 /** History before the record: the minutes each commit of each role took, since the previous commit; long gaps are pauses, not work. */
 function muestrasDeCommits(worktree: string): Muestra[] {
+	const head = git(worktree, 'rev-parse', 'HEAD');
+	if (!head) return [];
+	const previo = cacheCommits.get(worktree);
+	if (previo && previo.head === head) return previo.muestras;
 	const historia = git(worktree, 'log', '--reverse', '-n', '500', '--format=%ct%x09%B%x00', 'HEAD').split('\0');
 	const muestras: Muestra[] = [];
 	let anterior: number | undefined;
@@ -169,17 +175,23 @@ function muestrasDeCommits(worktree: string): Muestra[] {
 		if (rol && anterior !== undefined && momento - anterior < PAUSA_S) muestras.push({ rol, momento: momento * 1000, minutos: (momento - anterior) / 60 });
 		anterior = momento;
 	}
+	cacheCommits.set(worktree, { head, muestras });
 	return muestras;
 }
 
 /** The minutes each role took, oldest first: measured runs from the record, and commit gaps for what the record does not cover. */
-export function muestrasPorRol(worktree: string, eventos: Evento[]): Map<string, number[]> {
+export function muestrasPorRol(worktree: string, eventos: Evento[], roles?: string[]): Map<string, number[]> {
 	const medidas = corridas(eventos).filter((c) => c.paradas.some((p) => p.inicio !== null));
+	const cerradas = medidas.filter((c) => c.cerrada && c.completa);
+	const conteoMedidas = new Map<string, number>();
+	for (const c of cerradas) conteoMedidas.set(c.rol, (conteoMedidas.get(c.rol) ?? 0) + 1);
+	const suficientes = roles !== undefined && roles.length > 0 && roles.every((r) => (conteoMedidas.get(r) ?? 0) >= MUESTRAS);
 	const cubierto = (rol: string, momento: number) =>
 		medidas.some((c) => c.rol === rol && Math.min(...c.paradas.flatMap((p) => (p.inicio === null ? [] : [p.inicio]))) - HOLGURA_MS <= momento && momento <= c.paradas.at(-1)!.fin + HOLGURA_MS);
+	const deCommits = suficientes ? [] : muestrasDeCommits(worktree).filter((m) => !cubierto(m.rol, m.momento));
 	const muestras: Muestra[] = [
-		...muestrasDeCommits(worktree).filter((m) => !cubierto(m.rol, m.momento)),
-		...medidas.filter((c) => c.cerrada && c.completa).map((c) => ({ rol: c.rol, momento: c.paradas.at(-1)!.fin, minutos: minutos(c.activoMs) }))
+		...deCommits,
+		...cerradas.map((c) => ({ rol: c.rol, momento: c.paradas.at(-1)!.fin, minutos: minutos(c.activoMs) }))
 	].sort((a, b) => a.momento - b.momento);
 	const porRol = new Map<string, number[]>();
 	for (const { rol, minutos } of muestras) porRol.set(rol, [...(porRol.get(rol) ?? []), minutos]);
@@ -195,13 +207,35 @@ export function percentil(valores: number[], p: number): number | undefined {
 /** The first entry of a subagent's transcript after `despues`: when that working interval started. */
 export function inicioDelTranscript(ruta: string | undefined, despues: number): number | null {
 	if (!ruta) return null;
+	let fd: number | undefined;
 	try {
-		for (const linea of readFileSync(ruta, 'utf8').split('\n')) {
-			const momento = Date.parse(/"timestamp":"([^"]+)"/.exec(linea)?.[1] ?? '');
+		fd = openSync(ruta, 'r');
+		const buf = Buffer.allocUnsafe(64 * 1024);
+		let resto = '';
+		let leidos: number;
+		while ((leidos = readSync(fd, buf, 0, buf.length, null)) > 0) {
+			const bloque = resto + buf.toString('utf8', 0, leidos);
+			const lineas = bloque.split('\n');
+			resto = lineas.pop() ?? '';
+			for (const linea of lineas) {
+				const momento = Date.parse(/"timestamp":"([^"]+)"/.exec(linea)?.[1] ?? '');
+				if (!Number.isNaN(momento) && momento > despues) return momento;
+			}
+		}
+		if (resto) {
+			const momento = Date.parse(/"timestamp":"([^"]+)"/.exec(resto)?.[1] ?? '');
 			if (!Number.isNaN(momento) && momento > despues) return momento;
 		}
 	} catch {
 		// No transcript: the interval has no known start.
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// Ignore close error.
+			}
+		}
 	}
 	return null;
 }

@@ -24,7 +24,7 @@ function etas(config: Config, principal: string, worktree: string, paquete: stri
 	const ahora = Date.now();
 	const eventos = leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp), ...tmpsParalelos(config, worktree));
 	const todas = corridas(eventos);
-	const porMuestras = muestrasPorRol(worktree, eventos);
+	const porMuestras = muestrasPorRol(worktree, eventos, pendientes);
 	const muestras = (rol: string) => porMuestras.get(rol) ?? [];
 	const estimado = (rol: string) => {
 		const tipico = percentil(muestras(rol), 0.5);
@@ -119,17 +119,22 @@ export function main(): number {
 	const featuresDirEscaped = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const tieneGherkin = new RegExp(`\`${featuresDirEscaped}\\/[^\`]+\\.feature\``).test(textoPaquete);
 
-	// Implementation commits are needed for the ETA of the spec lines: gather them first.
+	// Implementation commits are needed for the ETA of the spec lines: gather them in one git log call.
 	const commitsPorRol = new Map<string, { sha: string; mensaje: string }>();
 	const baseSha = baseInfo?.split('\n')[1]?.trim();
 	const desde = baseSha || config.branches.integration;
 	if (existsSync(worktree)) {
-		const shas = git(worktree, 'rev-list', '--reverse', `${desde}..HEAD`).split('\n').filter(Boolean);
-		for (const sha of shas) {
-			const msg = git(worktree, 'log', '-1', '--format=%s%n%b', sha);
+		const registro = git(worktree, 'log', '--reverse', '--format=%h%x09%s%n%b%x00', `${desde}..HEAD`);
+		for (const crudo of registro.split('\0')) {
+			const entrada = crudo.trim();
+			if (!entrada) continue;
+			const tab = entrada.indexOf('\t');
+			if (tab < 0) continue;
+			const sha = entrada.slice(0, tab);
+			const msg = entrada.slice(tab + 1);
 			const matchRol = /^By ([\w-]+)\.$/m.exec(msg);
 			if (matchRol) {
-				commitsPorRol.set(matchRol[1], { sha: sha.slice(0, 7), mensaje: msg.split('\n')[0] });
+				commitsPorRol.set(matchRol[1], { sha, mensaje: msg.split('\n')[0] });
 			}
 		}
 	}

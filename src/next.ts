@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
-import { comandoDeSalto, contarLineasDeNumstat, evaluarSalto } from './salto.ts';
+import { comandoDeSalto, evaluarSalto } from './salto.ts';
 import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 import { REABIERTO } from './reopen.ts';
@@ -109,6 +109,17 @@ function lineaDeProgreso(rol: string, directorio: string): string {
 	return `Progreso: antes de cada paso de tu rol, anotalo con \`echo "$(date +%H:%M) ${rol}: <paso>" >> ${directorio}/${config.paths.tmp}/progreso.log\`.`;
 }
 
+/** Caps huge diff --stat outputs in launch prompts to keep subagent context lean. */
+function recortarDiffStat(diffStat: string, limite = 40): string {
+	const lineas = diffStat.split('\n');
+	if (lineas.length <= limite + 1) return diffStat;
+	const resumen = lineas.at(-1) ?? '';
+	const archivos = lineas.slice(0, -1);
+	const visibles = archivos.slice(0, limite - 5);
+	const omitidos = archivos.length - visibles.length;
+	return [...visibles, `... (+${omitidos} archivos más)`, resumen].join('\n');
+}
+
 function prompt(rol: string, feature: string, paquete: string, traspaso: string[], diffStat: string, directorio = WORKTREE, rama?: string): string {
 	const merge = rol === config.roles.mergesIntegration ? ` y \`git merge --no-edit ${config.branches.integration}\`` : '';
 	const tmp = config.paths.tmp;
@@ -123,7 +134,7 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 		lineaDeProgreso(rol, directorio)
 	].filter((linea) => linea !== '');
 	if (traspaso.length > 0) lineas.push('', 'Traspaso de los roles anteriores (sus mensajes de commit):', ...traspaso);
-	if (diffStat) lineas.push('', 'Archivos cambiados en esta feature:', diffStat);
+	if (diffStat) lineas.push('', 'Archivos cambiados en esta feature:', recortarDiffStat(diffStat));
 	return lineas.join('\n');
 }
 
@@ -134,7 +145,7 @@ const checkoutDelRol = (rol: string) => (config.roles.specification.includes(rol
 function estimacion(rol: string, siguen: string[], paquete: string): string {
 	const tmp = join(checkoutDelRol(rol), config.paths.tmp);
 	const eventos = leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp), ...tmpsParalelos(config, WORKTREE));
-	const minutos = muestrasPorRol(WORKTREE, eventos);
+	const minutos = muestrasPorRol(WORKTREE, eventos, [rol, ...siguen]);
 	const muestras = (r: string) => minutos.get(r) ?? [];
 	const mediana = (r: string) => percentil(muestras(r), 0.5);
 	const tipico = mediana(rol);
@@ -192,6 +203,31 @@ function siguienteDelPrincipal(anotado: string, enImplementacion: string | undef
 	return 0;
 }
 
+/** Parses `git diff --numstat -z` into total changed lines and exact destination paths (handles renames & spaces). */
+function analizarNumstatZ(salida: string): { lineas: number; archivos: string[] } {
+	let lineas = 0;
+	const archivos: string[] = [];
+	const partes = salida.split('\0');
+	for (let i = 0; i < partes.length; i++) {
+		const parte = partes[i];
+		if (!parte) continue;
+		const [agregadas, borradas, ruta] = parte.split('\t');
+		const a = Number.parseInt(agregadas ?? '', 10);
+		const b = Number.parseInt(borradas ?? '', 10);
+		if (!Number.isNaN(a)) lineas += a;
+		if (!Number.isNaN(b)) lineas += b;
+		if (ruta === '') {
+			// Rename/copy entry in -z mode: next two NUL-separated tokens are old path and new path.
+			const destino = partes[i + 2];
+			if (destino) archivos.push(destino);
+			i += 2;
+		} else if (ruta) {
+			archivos.push(ruta);
+		}
+	}
+	return { lineas, archivos };
+}
+
 export function main(args: string[]): number {
 	config = cargarConfig();
 	PRINCIPAL = rutaDeCheckout(config, config.paths.mainCheckout);
@@ -220,9 +256,12 @@ export function main(args: string[]): number {
 	let rehechos = reabiertos(paquete, IMPLEMENTACION);
 	let pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
 	let siguiente = IMPLEMENTACION.find(pendiente);
-	let numstat = contarLineasDeNumstat(git(WORKTREE, 'diff', '--numstat', base, 'HEAD'));
-	let diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
-	let archivosCambiados = git(WORKTREE, 'diff', '--name-only', base, 'HEAD').split('\n').filter(Boolean);
+	const numstatCrudo = spawnSync('git', ['-C', WORKTREE, 'diff', '--numstat', '-z', base, 'HEAD'], {
+		encoding: 'utf8',
+		maxBuffer: 64 * 1024 * 1024
+	}).stdout ?? '';
+	const { lineas: numstat, archivos: archivosCambiados } = analizarNumstatZ(numstatCrudo);
+	const diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
 	const saltosFallidos = new Set<string>();
 
 	if (autoSkip) {
@@ -244,13 +283,11 @@ export function main(args: string[]): number {
 				break;
 			}
 			console.log(`SALTEADO: ${siguiente} — ${salto.motivo}\n`);
+			// Skip leaves an empty commit, so diff stats and changed files are unchanged.
 			hechos = commitsPorRol(base);
 			rehechos = reabiertos(paquete, IMPLEMENTACION);
 			pendiente = (r2: string) => !hechos.has(r2) || (rehechos !== undefined && !rehechos(r2));
 			siguiente = IMPLEMENTACION.find(pendiente);
-			numstat = contarLineasDeNumstat(git(WORKTREE, 'diff', '--numstat', base, 'HEAD'));
-			diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
-			archivosCambiados = git(WORKTREE, 'diff', '--name-only', base, 'HEAD').split('\n').filter(Boolean);
 		}
 	}
 
