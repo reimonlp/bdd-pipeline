@@ -11,6 +11,7 @@ Most of a feature's wall time goes to the gate's mutation steps and to the roles
 - **Only what the feature changed.** `mutate` mutates only the lines changed since the feature base, also when the hardener runs it by hand.
 - **Killed mutants are not run again.** `mutate` records the mutants it killed in `<tmp>/mutantes-muertos.json` and skips them while the function around them and the test command are unchanged; surviving mutants always run again. `mutate --fresh` measures everything once more.
 - **One gate per commit.** A gate that already passed on HEAD says `ya pasó en este commit, no se repite`.
+- **Compiled once.** The `bdd-pipeline` launcher keeps V8's compile cache in the tool's `node_modules/.cache/bdd-pipeline-compile`, which halves the start of every command. Set `NODE_COMPILE_CACHE` to keep it elsewhere.
 
 ## 1. Let `mutate` see the test runner: `gate.vars.testCommand`
 
@@ -21,12 +22,14 @@ Most of a feature's wall time goes to the gate's mutation steps and to the roles
 **How:** call the runner directly, with the same filters the script uses:
 
 ```json
-"gate": { "vars": { "testCommand": "npx vitest run --project unit" } }
+"gate": { "vars": { "testCommand": "./node_modules/.bin/vitest run --project unit" } }
 ```
 
-A compound command works when the runner is visible in one of its parts (`npm run generate --silent && npx vitest run src/`). Keep the full script, if it does more than the tests (lint, build), in the gate's own `test` step and in `agents.vars.unitCommand`, the command the roles use to check they are still green.
+A compound command works when the runner is visible in one of its parts (`npm run generate --silent && ./node_modules/.bin/vitest run src/`). Keep the full script, if it does more than the tests (lint, build), in the gate's own `test` step and in `agents.vars.unitCommand`, the command the roles use to check they are still green.
 
 **Check:** the `Comando de test:` line of `mutate` shows the flag (for example `--bail 1`), and the `no sé cortar` line is gone.
+
+Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every run, and `mutate` runs the command once per mutant.
 
 ## 2. Skip the roles that have nothing to do: `roles.skippable`
 
@@ -187,7 +190,7 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 
 **Saves:** gate runs that end before they finish. Past this many minutes (default 8) the hook lets the role stop and you, or the orchestrator, run the gate by hand.
 
-**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 10.
+**Set it when:** the roles' gates usually take longer than 8 minutes, even after the other points.
 
 **How:** raise it, but keep it below the agent's own stream watchdog (about 10 minutes):
 
@@ -196,6 +199,77 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 ```
 
 **Check:** `progreso.log` no longer shows `el gate no terminó en N min`.
+
+## 12. Reuse a command step across roles: `inputs`
+
+**Saves:** the whole step, in every role whose commits did not touch what the step reads (for example `acceptance` touching only `acceptance/`, then `test:unit` on `src/` and `tests/`).
+
+**Set it when:** a command step reads a known set of paths and nothing else.
+
+**How:** list those paths; the gate stamps the step with their git tree hash and the next role with the same hash reuses the pass:
+
+```json
+"test:unit": { "command": "./node_modules/.bin/vitest run --project unit", "inputs": ["src", "tests", "vitest.config.ts", "package.json"] }
+```
+
+**Check:** the next role's gate says `paso test:unit reusado: inputs sin cambios desde un gate anterior`.
+
+**Watch out:** a path the step reads but `inputs` misses (a config file, a fixture outside the list) makes the gate reuse a pass that no longer holds.
+
+## 13. Test only what the feature changed in the middle roles: `{{changedFiles}}`
+
+**Saves:** most of the suite in `core`, `acceptance`, `cleaner` and `architect`, when the runner can pick the tests that import a file.
+
+**Set it when:** the runner has a related-tests mode (`vitest related`, `jest --findRelatedTests`) and the last role (usually `hardener`) still runs the whole suite.
+
+**How:** a second step with `{{changedFiles}}` (the existing files changed since the feature base; the step is skipped when there are none), used by every role but the last:
+
+```json
+"test:unit:related": { "command": "./node_modules/.bin/vitest related {{changedFiles}} --run --project unit --passWithNoTests", "inputs": ["src", "tests"] }
+```
+
+**Watch out:** tests that reach a file through a subprocess or a dynamic import are not "related" to it; the full suite in the last role catches them.
+
+## 14. One run for many files: `batch` and `parallel` on per-file steps
+
+**Saves:** one start-up, one baseline and one set of worker copies per changed file (`batch`), or the wait between independent files (`parallel`).
+
+**Set it when:** a `perChangedFile` step's command accepts several files at once (`bdd-pipeline mutate` does), or its runs per file do not share state.
+
+**How:** `batch: true` with `{{files}}` in the command, or `parallel: true` (up to 3 at a time) with `{{file}}`:
+
+```json
+"mutate": { "kind": "perChangedFile", "batch": true, "match": "^src/.+\\.ts$", "command": "bdd-pipeline mutate {{files}} --workers 3 --test-command '{{testCommand}}'" },
+"acceptance:mutate": { "kind": "perChangedFile", "parallel": true, "match": "^features/[^/]+\\.feature$", "command": "bdd-pipeline acceptance-mutate {{file}} --level soft" }
+```
+
+**Watch out:** with `parallel: true`, give every run its own output path (for example `tmp/gate-$(basename {{file}}).json`).
+
+## 15. Keep the test runner warm: `mutate --runner vitest`
+
+**Saves:** Vitest's cold start on every mutant: each worker keeps one Vitest instance alive and first re-runs the single test that killed the previous mutant.
+
+**Set it when:** the project tests with Vitest.
+
+**How:** add `--runner vitest` to the `mutate` step; the test command still gives the filters (`--project`, a config file).
+
+**Check:** time one `mutate --fresh` with and without it; the surviving mutants must be the same.
+
+## 16. Skip the lines no test reaches: coverage
+
+**Saves:** every mutant on an uncovered line: it is reported as surviving (`[sin cobertura]`) without running the suite.
+
+**Set it when:** the project writes an LCOV report (`@vitest/coverage-v8`, `jest --coverage`, `pytest-cov`).
+
+**How:** nothing, if the report is `coverage/lcov.info` and newer than the mutated files: `mutate` reads it on its own. Otherwise `--lcov <ruta>`; `--no-lcov` turns it off.
+
+**Watch out:** a stale report marks a line uncovered that a new test reaches; regenerate it before the hardener's run.
+
+## 17. Typecheck incrementally: `tsc --incremental`
+
+**Saves:** most of the `check` step after the first run (in this repo, 2.1 s to 1.0 s).
+
+**How:** in `tsconfig.json`, `"incremental": true` and `"tsBuildInfoFile": "tmp/tsconfig.tsbuildinfo"` (an ignored path, so each worktree keeps its own).
 
 ## Checklist for a new project
 
@@ -206,4 +280,7 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 5. Check `match`, `exclude` and `skipPending` on the per-file steps (point 4).
 6. TypeScript with synchronous handlers: `mutationRunner: "in-process"` (point 5). Size `mutationWorkers` to the machine (point 6).
 7. Watch the CPU while the suite runs: with idle cores, try `mutate --workers` (point 8).
-8. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
+8. Give each command step its `inputs` (point 12), and use `{{changedFiles}}` for the middle roles' tests (point 13).
+9. `batch: true` on the `mutate` step; Vitest projects add `--runner vitest` (points 14 and 15).
+10. With an LCOV report, check that `mutate` reads it (point 16); TypeScript: `tsc --incremental` (point 17).
+11. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
