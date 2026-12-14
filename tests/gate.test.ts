@@ -846,3 +846,71 @@ describe('gate: the generated acceptance files are restored after the steps', ()
 		expect(arbol()).toBe('');
 	});
 });
+
+describe('gate: parallel step groups', () => {
+	it('runs steps in an array group concurrently before moving to the next step', () => {
+		const log = join(repo, 'tmp/par.log');
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(
+			config,
+			configEjemplo({
+				gate: {
+					...gate,
+					manifests: [],
+					steps: {
+						a: { command: `echo "inicio a" >> ${log}; sleep 0.3; echo "fin a" >> ${log}` },
+						b: { command: `echo "inicio b" >> ${log}; sleep 0.3; echo "fin b" >> ${log}` },
+						c: { command: `echo "inicio c" >> ${log}` }
+					},
+					roles: { ...gate.roles, qa: { steps: [['a', 'b'], 'c'] } }
+				}
+			})
+		);
+		commitDeQa('src/a.ts');
+		const r = correrGate();
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('✓ a');
+		expect(r.salida).toContain('✓ b');
+		expect(r.salida).toContain('✓ c');
+		const lineas = readFileSync(log, 'utf8').trim().split('\n');
+		// Both a and b start before either finishes; c starts after both finish.
+		expect(lineas.slice(0, 2).sort()).toEqual(['inicio a', 'inicio b']);
+		expect(lineas[4]).toBe('inicio c');
+	});
+
+	it('fails the gate when any step in a parallel group fails and does not run later steps', () => {
+		const marca = join(repo, 'tmp/c-corrio');
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(
+			config,
+			configEjemplo({
+				gate: {
+					...gate,
+					manifests: [],
+					steps: {
+						ok: { command: 'true' },
+						malo: { command: 'echo boom >&2; exit 1' },
+						despues: { command: `touch ${marca}` }
+					},
+					roles: { ...gate.roles, qa: { steps: [['ok', 'malo'], 'despues'] } }
+				}
+			})
+		);
+		commitDeQa('src/a.ts');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE qa: FALLA en malo');
+		expect(r.salida).toContain('boom');
+		expect(existsSync(marca)).toBe(false);
+	});
+
+	it('rejects an empty parallel step group in config', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, roles: { ...gate.roles, qa: { steps: [[]] } } } }));
+		commitDeQa('src/a.ts');
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('grupo paralelo');
+	});
+});
+

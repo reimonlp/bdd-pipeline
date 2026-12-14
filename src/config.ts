@@ -99,7 +99,7 @@ export interface Config {
 		steps: Record<string, DefinicionDePaso>;
 		/** Optional. Ports the steps that start servers need, each with the preview command that may be killed there if it is an orphan. */
 		servers?: { port: number; command: string }[];
-		roles: Record<string, { checks?: Chequeo[]; steps: string[] }>;
+		roles: Record<string, { checks?: Chequeo[]; steps: (string | string[])[] }>;
 	};
 	models: { default: string; escalated: string; claudeNames: Record<string, string>; geminiNames: Record<string, string> };
 	commands: { gate: string; hookGate: string; follow: string; acceptanceMutate: string; skip?: string };
@@ -167,7 +167,21 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 		}
 	}
 	validarWhen(datos.gate as Record<string, unknown>);
+	validarGruposDePasos(datos.gate as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** Each parallel group inside gate.roles.<rol>.steps must be a non-empty list of non-empty step names. */
+function validarGruposDePasos(gate: Record<string, unknown>): void {
+	const roles = (gate.roles ?? {}) as Record<string, { steps?: unknown[] }>;
+	for (const [rol, def] of Object.entries(roles)) {
+		for (const entrada of def?.steps ?? []) {
+			if (!Array.isArray(entrada)) continue;
+			if (entrada.length === 0 || entrada.some((p) => typeof p !== 'string' || p === '')) {
+				throw new Error(`bdd-pipeline: el rol ${rol} tiene un grupo paralelo vacío o inválido en gate.roles.${rol}.steps`);
+			}
+		}
+	}
 }
 
 /** Each step's `when.paths` is a non-empty list of non-empty strings. */

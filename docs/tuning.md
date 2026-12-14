@@ -147,11 +147,29 @@ A compound command works when the runner is visible in one of its parts (`npm ru
 
 **Watch out:** more workers than the machine can hold slow every run down, and a test that times out under load kills a mutant that should survive. Each worker copies the project's working tree once per run.
 
-## 9. Give the hook's gate enough time: `hook.gateMinutes`
+## 9. Run independent gate steps concurrently: step groups
+
+**Saves:** wall time on gates that run several independent read-only checks (for example `check`, `dryer`, `crapper` and `test:unit`).
+
+**Set it when:** a role's gate has steps that do not mutate the same files or bind the same port.
+
+**How:** group independent step names in an inner array inside `gate.roles.<rol>.steps`. Steps in the same array run in parallel; the gate moves to the next entry only after every step in the group passes:
+
+```json
+"roles": {
+	"cleaner": {
+		"steps": [["check", "dryer", "test:unit"], "acceptance", "build"]
+	}
+}
+```
+
+**Watch out:** keep steps that mutate working-tree files (`mutate`, `acceptance-mutate`, `generate`) or bind the same server port in separate sequential entries.
+
+## 10. Give the hook's gate enough time: `hook.gateMinutes`
 
 **Saves:** gate runs that end before they finish. Past this many minutes (default 8) the hook lets the role stop and you, or the orchestrator, run the gate by hand.
 
-**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 8.
+**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 9.
 
 **How:** raise it, but keep it below the agent's own stream watchdog (about 10 minutes):
 

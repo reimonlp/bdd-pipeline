@@ -17,7 +17,7 @@ function git(...args: string[]): { ok: boolean; salida: string } {
 	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
 }
 
-export function main(args: string[]): number {
+export async function main(args: string[]): Promise<number> {
 	const config = cargarConfig();
 	usar(config);
 	const rol = args[0];
@@ -41,7 +41,7 @@ export function main(args: string[]): number {
 	if (!salto.saltear) return no(salto.motivo);
 	const commit = git('commit', '-q', '--allow-empty', '-m', `Saltear ${rol}: ${salto.motivo}\n\nBy ${rol}.\n\n${MARCA_DE_SALTO}`);
 	if (!commit.ok) return no(`no se pudo crear el commit: ${commit.salida}`);
-	if (gate([rol]) !== 0) {
+	if ((await gate([rol])) !== 0) {
 		// Only the empty commit just created is undone; a merge made above stays (the role would make it anyway).
 		git('reset', '-q', '--soft', 'HEAD~1');
 		return no('su gate no pasa: lanzar el rol');
