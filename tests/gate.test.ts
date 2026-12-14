@@ -1028,4 +1028,77 @@ describe('gate: cross-role input-hashed step caching (inputs)', () => {
 	});
 });
 
+describe('perChangedFile with parallel: true', () => {
+	it('runs uncached matched files concurrently and stamps each file for reuse', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const barrera = join(raiz, 'barrera');
+		const script = join(raiz, 'barrera.cjs');
+		writeFileSync(
+			script,
+			`const fs = require('node:fs');
+const p = ${JSON.stringify(barrera)};
+fs.appendFileSync(p, process.argv[2] + '\\n');
+const fin = Date.now() + 2000;
+while (Date.now() < fin && fs.readFileSync(p, 'utf8').trim().split('\\n').length < 2) {}
+if (fs.readFileSync(p, 'utf8').trim().split('\\n').length < 2) process.exit(1);
+`
+		);
+		escribirConfig(
+			config,
+			configEjemplo({
+				gate: {
+					...gate,
+					steps: {
+						par: {
+							kind: 'perChangedFile',
+							parallel: true,
+							match: '^src/.+\\.ts$',
+							name: 'par {{file}}',
+							command: `node ${script} {{file}}`
+						}
+					},
+					roles: { ...gate.roles, qa: { steps: ['par'] } }
+				}
+			})
+		);
+		mkdirSync(join(repo, 'src'), { recursive: true });
+		writeFileSync(join(repo, 'src/a.ts'), 'export const a = 1;\n');
+		writeFileSync(join(repo, 'src/b.ts'), 'export const b = 2;\n');
+		git(repo, 'add', 'src/a.ts', 'src/b.ts');
+		git(repo, 'commit', '-q', '-m', `dos\n\nBy qa.\n\n${FIRMA}`);
+
+		// Both files must overlap in execution to pass the 2-process barrier.
+		const r1 = correrGate('qa');
+		expect(r1.codigo).toBe(0);
+		expect(r1.salida).toContain('✓ par src/a.ts');
+		expect(r1.salida).toContain('✓ par src/b.ts');
+
+		// A new commit without touching src/ reuses both files without running the barrier command again.
+		rmSync(barrera);
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `otro\n\nBy qa.\n\n${FIRMA}`);
+		const r2 = correrGate('qa');
+		expect(r2.codigo).toBe(0);
+		expect(r2.salida).toContain('✓ par src/a.ts (already passed with this file)');
+		expect(r2.salida).toContain('✓ par src/b.ts (already passed with this file)');
+		expect(existsSync(barrera)).toBe(false);
+	});
+
+	it('rejects non-boolean parallel in config', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(
+			config,
+			configEjemplo({
+				gate: {
+					...gate,
+					steps: { par: { kind: 'perChangedFile', parallel: 'yes', match: '^src/', name: 'par {{file}}', command: 'true' } },
+					roles: { ...gate.roles, qa: { steps: ['par'] } }
+				}
+			})
+		);
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('parallel tiene que ser booleano');
+	});
+});
+
 

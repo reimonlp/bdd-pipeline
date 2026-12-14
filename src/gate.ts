@@ -316,17 +316,30 @@ function expandirPaso(rol: string, nombre: string, paquete: string | undefined):
 	return pasosDe(rol, nombre, definicion, paquete);
 }
 
-/** Step groups in order: a string entry runs each expanded step sequentially; an array entry runs its steps concurrently. */
+const MAX_PARALELOS_POR_ARCHIVO = 3;
+
+/** Step groups in order: a string entry runs sequentially unless the step declares `parallel: true`; an array entry runs concurrently. */
 function gruposDePasos(rol: string): Paso[][] {
 	const paquete = paqueteActual();
 	const grupos: Paso[][] = [];
 	const configurados = config.gate.roles[rol].steps;
 	const yaEnGate = new Set(configurados.flatMap((e) => (Array.isArray(e) ? e : [e])));
+	const agregar = (nombre: string) => {
+		const definicion = config.gate.steps[nombre];
+		const expandidos = expandirPaso(rol, nombre, paquete);
+		const esParalelo = (definicion?.kind === 'perChangedFile' || definicion?.kind === 'perPackageFeature') && definicion.parallel === true;
+		if (esParalelo && expandidos.length > 1) {
+			for (let i = 0; i < expandidos.length; i += MAX_PARALELOS_POR_ARCHIVO) {
+				grupos.push(expandidos.slice(i, i + MAX_PARALELOS_POR_ARCHIVO));
+			}
+		} else {
+			for (const paso of expandidos) grupos.push([paso]);
+		}
+	};
 	const extrasDeSalto = config.roles.skippable?.[rol]?.whenStepsPass ?? [];
 	if (extrasDeSalto.length > 0 && correr('git log -1 --format=%B').salida.split('\n').includes(MARCA_DE_SALTO)) {
 		for (const nombre of extrasDeSalto) {
-			if (yaEnGate.has(nombre)) continue;
-			for (const paso of expandirPaso(rol, nombre, paquete)) grupos.push([paso]);
+			if (!yaEnGate.has(nombre)) agregar(nombre);
 		}
 	}
 	for (const entrada of configurados) {
@@ -334,7 +347,7 @@ function gruposDePasos(rol: string): Paso[][] {
 			const paralelo = entrada.flatMap((nombre) => expandirPaso(rol, nombre, paquete));
 			if (paralelo.length > 0) grupos.push(paralelo);
 		} else {
-			for (const paso of expandirPaso(rol, entrada, paquete)) grupos.push([paso]);
+			agregar(entrada);
 		}
 	}
 	return grupos;

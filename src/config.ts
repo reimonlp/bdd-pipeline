@@ -32,6 +32,8 @@ export interface PasoPorArchivo {
 	skipPending?: boolean;
 	/** When true, runs one command with all uncached matched files in `{{files}}` instead of one process per file. */
 	batch?: boolean;
+	/** When true, runs uncached matched files concurrently (bounded batches) instead of sequentially. */
+	parallel?: boolean;
 	name: string;
 	command: string;
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
@@ -39,6 +41,8 @@ export interface PasoPorArchivo {
 
 export interface PasoPorFeatureDelPaquete {
 	kind: 'perPackageFeature';
+	/** When true, runs uncached features concurrently (bounded batches) instead of sequentially. */
+	parallel?: boolean;
 	name: string;
 	command: string;
 	/** `nothingLeftToMutate`: the run's summary says `total=0`, so the feature's committed manifest covers it. */
@@ -235,9 +239,9 @@ function validarGruposDePasos(gate: Record<string, unknown>): void {
 	}
 }
 
-/** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` is a boolean. */
+/** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` and `parallel` are booleans. */
 function validarWhen(gate: Record<string, unknown>): void {
-	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown }; inputs?: unknown; batch?: unknown }>;
+	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown }; inputs?: unknown; batch?: unknown; parallel?: unknown }>;
 	for (const [nombre, paso] of Object.entries(pasos)) {
 		if (paso.when !== undefined) {
 			const rutas = paso.when.paths;
@@ -253,6 +257,9 @@ function validarWhen(gate: Record<string, unknown>): void {
 		}
 		if (paso.batch !== undefined && typeof paso.batch !== 'boolean') {
 			throw new Error(`bdd-pipeline: el paso ${nombre}: batch tiene que ser booleano`);
+		}
+		if (paso.parallel !== undefined && typeof paso.parallel !== 'boolean') {
+			throw new Error(`bdd-pipeline: el paso ${nombre}: parallel tiene que ser booleano`);
 		}
 	}
 }
