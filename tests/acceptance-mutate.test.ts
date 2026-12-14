@@ -1,10 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { ejecutarPaso } from '../src/acceptance/dispatch.ts';
+import { generate } from '../src/acceptance/generator.ts';
 import { renderEntradaRuntime } from '../src/acceptance/mutation-runtime.ts';
+import { crearRuntime } from '../src/acceptance/runtime.ts';
 import { proyectoDeAceptacion } from './proyecto-de-aceptacion.ts';
 
 const FILTRO = resolve('clj/mutation-filter.clj');
@@ -57,7 +60,10 @@ describe('acceptance-mutate', () => {
 	it('genera, empaqueta el filtro del proyecto y corre gherkin-mutator con el filtro y el worker de bdd-pipeline', () => {
 		expect(correr(['una.feature', '--level', 'soft']).codigo).toBe(0);
 		expect(registro('npm')).toEqual(['run', '--silent', 'acceptance:generate']);
-		expect(registro('npx')).toEqual(['esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs']);
+		expect(registro('npx')).toEqual([
+			'esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning',
+			expect.stringMatching(/^--outfile=tmp\/mutation-equivalence\.mjs\.\d+\.mjs$/)
+		]);
 		expect(registro('bb')).toEqual([
 			'--config', join(raiz, 'Work/vendor/Acceptance-Pipeline-Specification/bb.edn'),
 			'-f', FILTRO,
@@ -130,8 +136,10 @@ describe('acceptance-mutate', () => {
 		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'in-process' } }));
 		expect(correr(['una.feature']).codigo).toBe(0);
 		expect(registro('npx')).toEqual([
-			'esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs',
-			'esbuild', 'tmp/mutation-runtime-entry.ts', '--bundle', '--platform=node', '--format=esm', '--packages=external', '--log-level=warning', '--outfile=tmp/mutation-runtime.mjs'
+			'esbuild', 'tmp/mutation-equivalence-entry.ts', '--bundle', '--platform=node', '--format=esm', '--log-level=warning',
+			expect.stringMatching(/^--outfile=tmp\/mutation-equivalence\.mjs\.\d+\.mjs$/),
+			'esbuild', 'tmp/mutation-runtime-entry.ts', '--bundle', '--platform=node', '--format=esm', '--packages=external', '--log-level=warning',
+			expect.stringMatching(/^--outfile=tmp\/mutation-runtime\.mjs\.\d+\.mjs$/)
 		]);
 		expect(readFileSync(join(proyecto, 'tmp/mutation-runtime-entry.ts'), 'utf8')).toBe(
 			[
@@ -230,14 +238,15 @@ exit 0
 
 		expect(correr(['una.feature']).codigo).toBe(0);
 		expect(registro('npx')).toEqual([]);
-		expect(readFileSync(esbuildLog, 'utf8').trim().split('\n')).toEqual([
+		const argsEsbuild = readFileSync(esbuildLog, 'utf8').trim().split('\n');
+		expect(argsEsbuild.slice(0, -1)).toEqual([
 			'tmp/mutation-equivalence-entry.ts',
 			'--bundle',
 			'--platform=node',
 			'--format=esm',
-			'--log-level=warning',
-			'--outfile=tmp/mutation-equivalence.mjs'
+			'--log-level=warning'
 		]);
+		expect(argsEsbuild.at(-1)).toMatch(/^--outfile=tmp\/mutation-equivalence\.mjs\.\d+\.mjs$/);
 	});
 
 	it('ejecuta generate en proceso cuando generateCommand es ["bdd-pipeline", "generate"]', () => {
@@ -393,5 +402,59 @@ export const steps = [
 	it('lo que imprime un handler va al output del job, no al stdout del protocolo', async () => {
 		const r = await jobs([mutante('m1')]);
 		expect(r.m1.output).toContain('el handler imprime');
+	});
+
+	it('ejecuta primero el escenario/ejemplo mutado antes que los sin cambios para cortar rápido', async () => {
+		const ejecutados: string[] = [];
+		const rt = crearRuntime({
+			describe: () => {},
+			it: () => {},
+			createWorld: () => ({}),
+			steps: [
+				{
+					pattern: /^paso (.+)$/,
+					run: (_w, nombre) => {
+						ejecutados.push(nombre);
+						if (nombre === 'mutado') throw new Error('boom');
+					}
+				}
+			]
+		});
+		const base = {
+			name: 'Demo',
+			background: [],
+			scenarios: [
+				{ name: 'Uno', steps: [{ keyword: 'Then', text: 'paso uno' }], examples: [] },
+				{ name: 'Dos', steps: [{ keyword: 'Then', text: 'paso dos' }], examples: [] }
+			]
+		};
+		const mutado = {
+			name: 'Demo',
+			background: [],
+			scenarios: [
+				{ name: 'Uno', steps: [{ keyword: 'Then', text: 'paso uno' }], examples: [] },
+				{ name: 'Dos', steps: [{ keyword: 'Then', text: 'paso mutado' }], examples: [] }
+			]
+		};
+		expect(() => rt.runFeature(base, mutado)).toThrow('boom');
+		// Scenario 1 ('Dos') was mutated so it ran first and aborted before scenario 0 ('Uno').
+		expect(ejecutados).toEqual(['mutado']);
+	});
+
+	it('memoriza la búsqueda de steps repetidos en dispatch y preserva mtime cuando generate no cambia nada', () => {
+		let llamadas = 0;
+		const pasos = [{ pattern: /^valor (.+)$/, run: (_w: object, n: string) => void (llamadas += Number(n)) }];
+		ejecutarPaso(pasos, {}, { keyword: 'Then', text: 'valor <n>' }, { n: '3' });
+		ejecutarPaso(pasos, {}, { keyword: 'Then', text: 'valor <n>' }, { n: '3' });
+		expect(llamadas).toBe(6);
+
+		const irPath = join(proyecto, 'acceptance/generated/ir/saludo.json');
+		const outDir = join(proyecto, 'acceptance/generated');
+		const [testFile] = generate(irPath, outDir, { featuresDir: 'features', generatedSuffix: '.acceptance.test.ts' });
+		const viejo = Date.now() / 1000 - 120;
+		utimesSync(testFile, viejo, viejo);
+		const mtimeAntes = statSync(testFile).mtimeMs;
+		generate(irPath, outDir, { featuresDir: 'features', generatedSuffix: '.acceptance.test.ts' });
+		expect(statSync(testFile).mtimeMs).toBe(mtimeAntes);
 	});
 });

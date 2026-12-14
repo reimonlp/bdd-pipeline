@@ -41,14 +41,26 @@ export function crearRuntime<World>({ describe, it, createWorld, steps }: Proyec
 	/**
 	 * Runs `feature` the way the entrypoint generated from `entrypoint` runs it, without a
 	 * test runner: the entrypoint's scenarios by index and name. Throws the first failure.
+	 * Scenarios/examples whose IR differs from `entrypoint` run first so killed mutants fail
+	 * immediately instead of re-running untouched scenarios ahead of them.
 	 */
 	function runFeature(entrypoint: Feature, feature: Feature): void {
-		entrypoint.scenarios.forEach(({ name }, index) => {
+		const ejecuciones: { pasos: Step[]; ejemplo: Example }[] = [];
+		const primero: { pasos: Step[]; ejemplo: Example }[] = [];
+		const bgCambio = JSON.stringify(feature.background ?? []) !== JSON.stringify(entrypoint.background ?? []);
+		entrypoint.scenarios.forEach((baseScenario, index) => {
 			const current = feature.scenarios[index];
-			if (current?.name !== name) throw faltaEscenario(index, name);
+			if (current?.name !== baseScenario.name) throw faltaEscenario(index, baseScenario.name);
 			const allSteps = stepsOf(feature, current);
-			for (const example of examplesOf(current)) runExecution(allSteps, example);
+			const stepsCambiaron = bgCambio || JSON.stringify(current.steps) !== JSON.stringify(baseScenario.steps);
+			const baseExamples = examplesOf(baseScenario);
+			examplesOf(current).forEach((example, j) => {
+				const cambio = stepsCambiaron || j >= baseExamples.length || JSON.stringify(example) !== JSON.stringify(baseExamples[j]);
+				(cambio ? primero : ejecuciones).push({ pasos: allSteps, ejemplo: example });
+			});
 		});
+		for (const { pasos, ejemplo } of primero) runExecution(pasos, ejemplo);
+		for (const { pasos, ejemplo } of ejecuciones) runExecution(pasos, ejemplo);
 	}
 
 	function runExecution(executionSteps: Step[], example: Example): void {

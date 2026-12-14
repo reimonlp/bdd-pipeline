@@ -19,13 +19,31 @@ export function ejecutarPaso<World>(steps: readonly StepDefinition<World>[], wor
 	definition.run(world, ...(values as string[]));
 }
 
-function matchStep<World>(steps: readonly StepDefinition<World>[], text: string): { definition: StepDefinition<World>; captures: (string | undefined)[] } {
+interface Coincidencia<World> {
+	definition: StepDefinition<World>;
+	captures: (string | undefined)[];
+}
+
+const cacheDePasos = new WeakMap<readonly StepDefinition<never>[], Map<string, Coincidencia<unknown>>>();
+
+function matchStep<World>(steps: readonly StepDefinition<World>[], text: string): Coincidencia<World> {
+	const clave = steps as unknown as readonly StepDefinition<never>[];
+	let porTexto = cacheDePasos.get(clave);
+	if (porTexto) {
+		const guardado = porTexto.get(text);
+		if (guardado) return guardado as Coincidencia<World>;
+	}
 	const matches = steps.flatMap((definition) => {
 		const match = definition.pattern.exec(text);
 		return match ? [{ definition, captures: match.slice(1) }] : [];
 	});
 	if (matches.length === 0) throw new Error(`Paso no soportado: "${text}"`);
 	if (matches.length > 1) throw new Error(`Paso ambiguo (${matches.length} handlers): "${text}"`);
+	if (!porTexto) {
+		porTexto = new Map();
+		cacheDePasos.set(clave, porTexto);
+	}
+	porTexto.set(text, matches[0] as Coincidencia<unknown>);
 	return matches[0];
 }
 

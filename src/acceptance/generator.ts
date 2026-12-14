@@ -3,7 +3,7 @@
 // and runs the IR it receives at run time, so a value mutation runs without
 // regenerating.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Feature } from './ir.ts';
@@ -68,23 +68,29 @@ export function generate(irPath: string, outputDir: string, { featuresDir, gener
 	const feature = JSON.parse(readFileSync(irPath, 'utf8')) as Feature;
 	const stem = stemOf(irPath);
 	const testFile = join(outputDir, `${stem}${generatedSuffix}`);
+	const contenidoTest = renderEntrypoint(feature, `./${relative(outputDir, irPath)}`);
 	mkdirSync(outputDir, { recursive: true });
-	writeFileSync(testFile, renderEntrypoint(feature, `./${relative(outputDir, irPath)}`));
+	if (!existsSync(testFile) || readFileSync(testFile, 'utf8') !== contenidoTest) {
+		writeFileSync(testFile, contenidoTest);
+	}
 
 	const featurePath = `${featuresDir}/${stem}.feature`;
 	const generatedFiles = [testFile];
-	const hash = createHash('sha256');
-	for (const file of generatedFiles) hash.update(readFileSync(file));
+	const hash = createHash('sha256').update(contenidoTest).digest('hex');
 	const metadata = {
 		schema_version: 1,
 		feature_path: featurePath,
 		ir_path: irPath,
-		implementation_hash: `sha256:${hash.digest('hex')}`,
+		implementation_hash: `sha256:${hash}`,
 		hash_scope: 'generated_files',
 		generated_files: generatedFiles
 	};
 	const metadataDir = join(outputDir, 'metadata');
+	const metadataFile = join(metadataDir, metadataNameOf(featurePath));
+	const contenidoMetadata = JSON.stringify(metadata, null, 2) + '\n';
 	mkdirSync(metadataDir, { recursive: true });
-	writeFileSync(join(metadataDir, metadataNameOf(featurePath)), JSON.stringify(metadata, null, 2) + '\n');
+	if (!existsSync(metadataFile) || readFileSync(metadataFile, 'utf8') !== contenidoMetadata) {
+		writeFileSync(metadataFile, contenidoMetadata);
+	}
 	return generatedFiles;
 }

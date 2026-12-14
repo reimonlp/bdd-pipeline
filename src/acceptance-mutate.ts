@@ -3,7 +3,7 @@
 // (src/acceptance-runner-worker.ts) and the project's equivalence filter.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main as generarEnProceso } from './acceptance/build.ts';
@@ -21,9 +21,17 @@ const WORKER = fileURLToPath(new URL('./acceptance-runner-worker.ts', import.met
 const SHIM_EQ = fileURLToPath(new URL('./acceptance/mutation-equivalence.ts', import.meta.url));
 const RUNTIME_SRC = fileURLToPath(new URL('./acceptance/runtime.ts', import.meta.url));
 
-function leerCacheBundles(): Record<string, string> {
+interface EntradaCacheBundle {
+	huella: string;
+	entradaHash?: string;
+	archivos?: Record<string, { mtimeMs: number; size: number }>;
+}
+
+const sha256Texto = (texto: string) => createHash('sha256').update(texto).digest('hex');
+
+function leerCacheBundles(): Record<string, EntradaCacheBundle | string> {
 	try {
-		return JSON.parse(readFileSync(CACHE_BUNDLES, 'utf8')) as Record<string, string>;
+		return JSON.parse(readFileSync(CACHE_BUNDLES, 'utf8')) as Record<string, EntradaCacheBundle | string>;
 	} catch {
 		return {};
 	}
@@ -39,12 +47,33 @@ function resolverRelativo(desde: string, especificador: string): string | undefi
 	return undefined;
 }
 
+/** Fast check: every previously hashed file still has the exact same mtimeMs and size. */
+function statsSinCambios(entrada: EntradaCacheBundle | string | undefined, entradaHash: string): boolean {
+	if (!entrada || typeof entrada === 'string' || entrada.entradaHash !== entradaHash || !entrada.archivos) return false;
+	const rutas = Object.keys(entrada.archivos);
+	if (rutas.length === 0) return false;
+	for (const ruta of rutas) {
+		try {
+			const info = statSync(ruta);
+			const prev = entrada.archivos[ruta];
+			if (info.mtimeMs !== prev.mtimeMs || info.size !== prev.size) return false;
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
 /** Hashes the entry text, the internal bdd-pipeline module and every transitive local import of the project module. */
-function huellaDeBundle(entradaTexto: string, moduloProyecto: string, moduloInterno: string): string {
+function huellaDeBundle(
+	entradaTexto: string,
+	moduloProyecto: string,
+	moduloInterno: string
+): { huella: string; archivos: Record<string, { mtimeMs: number; size: number }> } {
 	const entradaReal = existsSync(moduloProyecto)
 		? moduloProyecto
 		: ['.ts', '.mts', '.js', '.mjs'].map((ext) => `${moduloProyecto}${ext}`).find((p) => existsSync(p));
-	if (!entradaReal) return '';
+	if (!entradaReal) return { huella: '', archivos: {} };
 	const visitados = new Set<string>();
 	const cola = [entradaReal, moduloInterno];
 	while (cola.length > 0) {
@@ -58,8 +87,13 @@ function huellaDeBundle(entradaTexto: string, moduloProyecto: string, moduloInte
 		}
 	}
 	const hash = createHash('sha256').update(entradaTexto);
-	for (const ruta of [...visitados].sort()) hash.update(ruta).update('\0').update(readFileSync(ruta));
-	return hash.digest('hex');
+	const archivos: Record<string, { mtimeMs: number; size: number }> = {};
+	for (const ruta of [...visitados].sort()) {
+		const info = statSync(ruta);
+		archivos[ruta] = { mtimeMs: info.mtimeMs, size: info.size };
+		hash.update(ruta).update('\0').update(readFileSync(ruta));
+	}
+	return { huella: hash.digest('hex'), archivos };
 }
 
 function comandoEsbuild(): { cmd: string; prefix: string[] } {
@@ -74,24 +108,41 @@ function empaquetarSiCambio(
 	moduloProyecto: string,
 	moduloInterno: string,
 	extraArgs: string[],
-	cache: Record<string, string>
+	cache: Record<string, EntradaCacheBundle | string>
 ): number {
+	const entradaHash = sha256Texto(entradaTexto);
+	const previo = cache[salidaRuta];
+	if (existsSync(salidaRuta) && statsSinCambios(previo, entradaHash)) return 0;
+
 	if (!existsSync(entradaRuta) || readFileSync(entradaRuta, 'utf8') !== entradaTexto) {
-		writeFileSync(entradaRuta, entradaTexto);
+		writeFileSync(`${entradaRuta}.${process.pid}.tmp`, entradaTexto);
+		renameSync(`${entradaRuta}.${process.pid}.tmp`, entradaRuta);
 	}
-	const huella = huellaDeBundle(entradaTexto, moduloProyecto, moduloInterno);
-	if (huella !== '' && existsSync(salidaRuta) && cache[salidaRuta] === huella) return 0;
+	const { huella, archivos } = huellaDeBundle(entradaTexto, moduloProyecto, moduloInterno);
+	const huellaPrevia = typeof previo === 'string' ? previo : previo?.huella;
+	if (huella !== '' && existsSync(salidaRuta) && huellaPrevia === huella) {
+		// Refresh stat metadata so subsequent invocations hit the fast stat path.
+		const actualizado = { ...leerCacheBundles(), [salidaRuta]: { huella, entradaHash, archivos } };
+		cache[salidaRuta] = actualizado[salidaRuta];
+		const tmpCache = `${CACHE_BUNDLES}.${process.pid}.tmp`;
+		writeFileSync(tmpCache, JSON.stringify(actualizado, null, '\t'));
+		renameSync(tmpCache, CACHE_BUNDLES);
+		return 0;
+	}
 	const { cmd, prefix } = comandoEsbuild();
+	const tmpSalida = `${salidaRuta}.${process.pid}.mjs`;
 	const r = spawnSync(
 		cmd,
-		[...prefix, entradaRuta, '--bundle', '--platform=node', '--format=esm', ...extraArgs, '--log-level=warning', `--outfile=${salidaRuta}`],
+		[...prefix, entradaRuta, '--bundle', '--platform=node', '--format=esm', ...extraArgs, '--log-level=warning', `--outfile=${tmpSalida}`],
 		{ stdio: 'inherit' }
 	);
 	if (r.status !== 0) return r.status ?? 1;
+	if (existsSync(tmpSalida)) renameSync(tmpSalida, salidaRuta);
 	if (huella !== '' && existsSync(salidaRuta)) {
-		cache[salidaRuta] = huella;
+		const actualizado = { ...leerCacheBundles(), [salidaRuta]: { huella, entradaHash, archivos } };
+		cache[salidaRuta] = actualizado[salidaRuta];
 		const tmpCache = `${CACHE_BUNDLES}.${process.pid}.tmp`;
-		writeFileSync(tmpCache, JSON.stringify(cache, null, '\t'));
+		writeFileSync(tmpCache, JSON.stringify(actualizado, null, '\t'));
 		renameSync(tmpCache, CACHE_BUNDLES);
 	}
 	return 0;
