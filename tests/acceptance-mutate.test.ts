@@ -219,6 +219,40 @@ exit 0
 		expect(nuevas).toContain('tmp/mutation-equivalence-entry.ts');
 		expect(nuevas).not.toContain('tmp/mutation-runtime-entry.ts');
 	});
+
+	it('invoca node_modules/.bin/esbuild directo sin pasar por npx cuando existe', () => {
+		const binDir = join(proyecto, 'node_modules', '.bin');
+		mkdirSync(binDir, { recursive: true });
+		const esbuildLog = join(raiz, 'esbuild-direct.log');
+		const esbuildBin = join(binDir, 'esbuild');
+		writeFileSync(esbuildBin, `#!/bin/bash\nprintf '%s\\n' "$@" >> "${esbuildLog}"\nexit 0\n`);
+		chmodSync(esbuildBin, 0o755);
+
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(registro('npx')).toEqual([]);
+		expect(readFileSync(esbuildLog, 'utf8').trim().split('\n')).toEqual([
+			'tmp/mutation-equivalence-entry.ts',
+			'--bundle',
+			'--platform=node',
+			'--format=esm',
+			'--log-level=warning',
+			'--outfile=tmp/mutation-equivalence.mjs'
+		]);
+	});
+
+	it('ejecuta generate en proceso cuando generateCommand es ["bdd-pipeline", "generate"]', () => {
+		mkdirSync(join(proyecto, 'features'), { recursive: true });
+		falso('bdd-pipeline', 1);
+		config = escribirConfig(
+			config,
+			configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), generateCommand: ['bdd-pipeline', 'generate'] } })
+		);
+
+		const r = correr(['una.feature']);
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('acceptance: 0 features generados');
+		expect(registro('bdd-pipeline')).toEqual([]);
+	});
 });
 
 describe('el runner worker', () => {

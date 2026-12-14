@@ -3,9 +3,10 @@
 // (src/acceptance-runner-worker.ts) and the project's equivalence filter.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { main as generarEnProceso } from './acceptance/build.ts';
 import { renderEntrada } from './acceptance/mutation-equivalence.ts';
 import { BUNDLE_RUNTIME, ENTRADA_RUNTIME, renderEntradaRuntime } from './acceptance/mutation-runtime.ts';
 import { cargarConfig, sinTilde } from './config.ts';
@@ -61,6 +62,11 @@ function huellaDeBundle(entradaTexto: string, moduloProyecto: string, moduloInte
 	return hash.digest('hex');
 }
 
+function comandoEsbuild(): { cmd: string; prefix: string[] } {
+	const local = resolve('node_modules/.bin/esbuild');
+	return existsSync(local) ? { cmd: local, prefix: [] } : { cmd: 'npx', prefix: ['esbuild'] };
+}
+
 function empaquetarSiCambio(
 	entradaRuta: string,
 	entradaTexto: string,
@@ -70,18 +76,23 @@ function empaquetarSiCambio(
 	extraArgs: string[],
 	cache: Record<string, string>
 ): number {
-	writeFileSync(entradaRuta, entradaTexto);
+	if (!existsSync(entradaRuta) || readFileSync(entradaRuta, 'utf8') !== entradaTexto) {
+		writeFileSync(entradaRuta, entradaTexto);
+	}
 	const huella = huellaDeBundle(entradaTexto, moduloProyecto, moduloInterno);
 	if (huella !== '' && existsSync(salidaRuta) && cache[salidaRuta] === huella) return 0;
+	const { cmd, prefix } = comandoEsbuild();
 	const r = spawnSync(
-		'npx',
-		['esbuild', entradaRuta, '--bundle', '--platform=node', '--format=esm', ...extraArgs, '--log-level=warning', `--outfile=${salidaRuta}`],
+		cmd,
+		[...prefix, entradaRuta, '--bundle', '--platform=node', '--format=esm', ...extraArgs, '--log-level=warning', `--outfile=${salidaRuta}`],
 		{ stdio: 'inherit' }
 	);
 	if (r.status !== 0) return r.status ?? 1;
 	if (huella !== '' && existsSync(salidaRuta)) {
 		cache[salidaRuta] = huella;
-		writeFileSync(CACHE_BUNDLES, JSON.stringify(cache, null, '\t'));
+		const tmpCache = `${CACHE_BUNDLES}.${process.pid}.tmp`;
+		writeFileSync(tmpCache, JSON.stringify(cache, null, '\t'));
+		renameSync(tmpCache, CACHE_BUNDLES);
 	}
 	return 0;
 }
@@ -100,8 +111,13 @@ export function main(args: string[]): number {
 	const withDefault = (flag: string, value: string) => (rest.includes(flag) ? [] : [flag, value]);
 
 	const [generar, ...generarArgs] = acceptance.generateCommand;
-	const build = spawnSync(generar, generarArgs, { stdio: 'inherit' });
-	if (build.status !== 0) return build.status ?? 1;
+	if (generar === 'bdd-pipeline' && generarArgs.length === 1 && generarArgs[0] === 'generate') {
+		const code = generarEnProceso();
+		if (code !== 0) return code;
+	} else {
+		const build = spawnSync(generar, generarArgs, { stdio: 'inherit' });
+		if (build.status !== 0) return build.status ?? 1;
+	}
 
 	// The filter is bdd-pipeline's shim bound to the project's equivalence module (TypeScript
 	// that may import without extensions): bundle both once. The bundle path is the seam
