@@ -914,3 +914,118 @@ describe('gate: parallel step groups', () => {
 	});
 });
 
+describe('gate: batched perChangedFile steps (batch: true)', () => {
+	function conBatch(): string {
+		const log = join(raiz, 'batch.log');
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = {
+			kind: 'perChangedFile',
+			match: '^src/[^/]+\\.ts$',
+			batch: true,
+			name: 'mutate {{files}}',
+			command: `echo "{{files}}" >> ${log}`
+		};
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { ...gate.steps, mutar: paso }, roles: { ...gate.roles, qa: { steps: ['mutar'] } } } }));
+		return log;
+	}
+
+	it('runs all uncached changed files in one invocation and reuses unchanged files individually on later runs', () => {
+		const log = conBatch();
+		commitDeQa('src/a.ts');
+		commitDeQa('src/b.ts');
+
+		const r1 = correrGate();
+		expect(r1.codigo).toBe(0);
+		expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['src/a.ts src/b.ts']);
+
+		// Edit only src/b.ts in a new commit: src/a.ts is reused, only src/b.ts runs.
+		commitDeQa('src/b.ts');
+		const r2 = correrGate();
+		expect(r2.codigo).toBe(0);
+		expect(r2.salida).toContain('✓ mutate src/a.ts (already passed with this file)');
+		expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['src/a.ts src/b.ts', 'src/b.ts']);
+
+		// Commit touching a non-matching file: both src/a.ts and src/b.ts are reused, command never runs again.
+		commitDeQa('docs/nota.md');
+		const r3 = correrGate();
+		expect(r3.codigo).toBe(0);
+		expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['src/a.ts src/b.ts', 'src/b.ts']);
+	});
+
+	it('rejects non-boolean batch in config', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = { kind: 'perChangedFile', match: '^src/', batch: 'yes', name: 'm', command: 'true' };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { ...gate.steps, m: paso }, roles: { ...gate.roles, qa: { steps: ['m'] } } } }));
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('batch tiene que ser booleano');
+	});
+});
+
+describe('gate: {{changedFiles}} template variable', () => {
+	it('expands changed existing files since feature base and skips when empty', () => {
+		const log = join(raiz, 'changed.log');
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const paso = { command: `echo "{{changedFiles}}" >> ${log}` };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { rel: paso }, roles: { ...gate.roles, qa: { steps: ['rel'] } } } }));
+		// Reset feature base to current HEAD so next commit is clean, then test empty commit.
+		git(repo, 'branch', '-f', 'v2', 'HEAD');
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `vacio\n\nBy qa.\n\n${FIRMA}`);
+		const rVacio = correrGate();
+		expect(rVacio.codigo).toBe(0);
+		expect(rVacio.salida).toContain('{{changedFiles}} no tiene archivos');
+		expect(existsSync(log)).toBe(false);
+
+		commitDeQa('src/a.ts');
+		commitDeQa('src/b.ts');
+		const rCon = correrGate();
+		expect(rCon.codigo).toBe(0);
+		expect(readFileSync(log, 'utf8').trim()).toBe('src/a.ts src/b.ts');
+	});
+});
+
+describe('gate: cross-role input-hashed step caching (inputs)', () => {
+	it('reuses a command step across consecutive roles when its declared inputs did not change, and re-runs when they do', () => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const steps = {
+			unit: { command: 'npm run unit --silent', inputs: ['src/', 'package.json'] }
+		};
+		const roles = {
+			...gate.roles,
+			core: { steps: ['unit'] },
+			acceptance: { steps: ['unit'] },
+			cleaner: { steps: ['unit'] }
+		};
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps, roles } }));
+
+		// core edits src/app.ts -> runs unit.
+		commitDe('core', 'src/app.ts');
+		const rCore = correrGate('core');
+		expect(rCore.codigo).toBe(0);
+		expect(llamadas()).toEqual(['npm run unit --silent']);
+
+		// acceptance edits docs/other.md (outside inputs) -> unit is reused without running!
+		commitDe('acceptance', 'docs/other.md');
+		const rAcc = correrGate('acceptance');
+		expect(rAcc.codigo).toBe(0);
+		expect(rAcc.salida).toContain('✓ unit (cached: inputs unchanged)');
+		expect(llamadas()).toEqual(['npm run unit --silent']);
+
+		// cleaner edits src/app.ts (inside inputs) -> cache invalidates and unit runs again!
+		commitDe('cleaner', 'src/app.ts');
+		const rClean = correrGate('cleaner');
+		expect(rClean.codigo).toBe(0);
+		expect(rClean.salida).not.toContain('cached: inputs unchanged');
+		expect(llamadas()).toEqual(['npm run unit --silent', 'npm run unit --silent']);
+	});
+
+	it.each([[[]], [['']], ['src/']])('rejects invalid inputs %j in config', (inputs) => {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { u: { command: 'true', inputs } }, roles: { ...gate.roles, qa: { steps: ['u'] } } } }));
+		const r = correrGate();
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('inputs tiene que ser una lista no vacía');
+	});
+});
+
+

@@ -19,6 +19,8 @@ export interface PasoDeComando {
 	startsServer?: boolean;
 	/** `crap`: the command is crapper; when it fails the gate names the worst functions and puts `.metrics/crap.edn` back as it found it. */
 	diagnose?: 'crap';
+	/** Optional repo paths (files or dirs) whose git tree/blob hashes decide whether this step can be reused across commits/roles. */
+	inputs?: string[];
 }
 
 export interface PasoPorArchivo {
@@ -28,6 +30,8 @@ export interface PasoPorArchivo {
 	exclude?: string;
 	/** Skip features listed in the pending file. */
 	skipPending?: boolean;
+	/** When true, runs one command with all uncached matched files in `{{files}}` instead of one process per file. */
+	batch?: boolean;
 	name: string;
 	command: string;
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
@@ -231,14 +235,24 @@ function validarGruposDePasos(gate: Record<string, unknown>): void {
 	}
 }
 
-/** Each step's `when.paths` is a non-empty list of non-empty strings. */
+/** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` is a boolean. */
 function validarWhen(gate: Record<string, unknown>): void {
-	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown } }>;
+	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown }; inputs?: unknown; batch?: unknown }>;
 	for (const [nombre, paso] of Object.entries(pasos)) {
-		if (paso.when === undefined) continue;
-		const rutas = paso.when.paths;
-		if (!Array.isArray(rutas) || rutas.length === 0 || rutas.some((r) => typeof r !== 'string' || r === '')) {
-			throw new Error(`bdd-pipeline: el paso ${nombre}: when.paths tiene que ser una lista no vacía de rutas no vacías`);
+		if (paso.when !== undefined) {
+			const rutas = paso.when.paths;
+			if (!Array.isArray(rutas) || rutas.length === 0 || rutas.some((r) => typeof r !== 'string' || r === '')) {
+				throw new Error(`bdd-pipeline: el paso ${nombre}: when.paths tiene que ser una lista no vacía de rutas no vacías`);
+			}
+		}
+		if (paso.inputs !== undefined) {
+			const entradas = paso.inputs;
+			if (!Array.isArray(entradas) || entradas.length === 0 || entradas.some((r) => typeof r !== 'string' || r === '')) {
+				throw new Error(`bdd-pipeline: el paso ${nombre}: inputs tiene que ser una lista no vacía de rutas no vacías`);
+			}
+		}
+		if (paso.batch !== undefined && typeof paso.batch !== 'boolean') {
+			throw new Error(`bdd-pipeline: el paso ${nombre}: batch tiene que ser booleano`);
 		}
 	}
 }

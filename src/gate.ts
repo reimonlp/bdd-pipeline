@@ -29,6 +29,10 @@ interface Paso {
 	verificar?: (salida: string) => string | undefined;
 	/** Per-file and per-feature steps: the fingerprint under which a pass of this step is recorded and reused. */
 	reuso?: string;
+	/** Batched perChangedFile steps: per-file fingerprints recorded individually once the batch passes. */
+	reusosPorArchivo?: { nombre: string; huella: string }[];
+	/** Command steps with `inputs`: fingerprint of the step's inputs, shared across roles in this worktree. */
+	reusoComun?: string;
 	/** The step starts servers: their ports are checked before it runs. */
 	servidores?: Servidor[];
 	/** A crapper step: on failure, the worst functions come from a second run on the existing coverage. */
@@ -130,17 +134,19 @@ function generadosDelPaquete(): string[] {
 	return generadosDe([...new Set([...delPaquete, ...cambiadas])].map((f) => f.slice(featuresDir.length)));
 }
 
-/** The values a step template can use: tools.*, the config vars, the implemented tests and the package tests (computed only when used). */
+/** The values a step template can use: tools.*, the config vars, the implemented tests, package tests and changed files (computed only when used). */
 function valores(extra: Record<string, string> = {}) {
 	let implementados: string | undefined;
 	let delPaquete: string | undefined;
+	let archivosCambiados: string | undefined;
 	return {
 		...extra,
 		tools: config.tools,
 		vars: config.gate.vars,
 		featureBase: baseDeLaFeature,
 		implementedTests: () => (implementados ??= generadosImplementados().join(' ')),
-		packageTests: () => (delPaquete ??= generadosDelPaquete().join(' '))
+		packageTests: () => (delPaquete ??= generadosDelPaquete().join(' ')),
+		changedFiles: () => (archivosCambiados ??= cambiados().filter((f) => existsSync(f)).join(' '))
 	};
 }
 
@@ -153,7 +159,10 @@ const LISTAS_DE_TESTS = ['implementedTests', 'packageTests'] as const;
 function comandoDelPaso(plantilla: string, extra: Record<string, string> = {}): { comando: string; omitido?: string } {
 	const valoresDelPaso = valores(extra);
 	const vacias = LISTAS_DE_TESTS.filter((lista) => new RegExp(`\\{\\{\\s*${lista}\\s*\\}\\}`).test(plantilla) && valoresDelPaso[lista]() === '');
-	const omitido = vacias.length > 0 ? `${vacias.map((v) => `{{${v}}}`).join(', ')} no tiene tests` : undefined;
+	let omitido = vacias.length > 0 ? `${vacias.map((v) => `{{${v}}}`).join(', ')} no tiene tests` : undefined;
+	if (!omitido && /\{\{\s*changedFiles\s*\}\}/.test(plantilla) && valoresDelPaso.changedFiles() === '') {
+		omitido = '{{changedFiles}} no tiene archivos';
+	}
 	return { comando: expandir(plantilla, valoresDelPaso), omitido };
 }
 
@@ -221,13 +230,13 @@ function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, fi
 	};
 }
 
-function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string | undefined): Paso[] {
+function pasosDe(rol: string, nombre: string, definicion: DefinicionDePaso, paquete: string | undefined): Paso[] {
 	switch (definicion.kind) {
 		case undefined:
-		case 'command':
-		{
+		case 'command': {
 			const { comando, omitido } = comandoDelPaso(definicion.command);
-			return [{ nombre, comando, omitido, servidores: definicion.startsServer ? servidoresDelPaso(comando) : undefined, crap: definicion.diagnose === 'crap' }];
+			const reusoComun = !omitido && definicion.inputs ? huellaDeInputs(comando, definicion.inputs) : undefined;
+			return [{ nombre, comando, omitido, reusoComun, servidores: definicion.startsServer ? servidoresDelPaso(comando) : undefined, crap: definicion.diagnose === 'crap' }];
 		}
 		case 'perChangedFile': {
 			const patron = new RegExp(definicion.match);
@@ -235,14 +244,35 @@ function pasosDe(nombre: string, definicion: DefinicionDePaso, paquete: string |
 			const fuera = definicion.skipPending ? pendientes() : new Set<string>();
 			const featuresDir = `${config.acceptance.featuresDir}/`;
 			const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
-			return cambiados()
-				.filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f))
-				.map((file) => pasoDeArchivo(definicion, file));
+			const archivos = cambiados().filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f));
+			if (!definicion.batch) return archivos.map((file) => pasoDeArchivo(definicion, file));
+			if (archivos.length === 0) return [];
+			const registrados = pasados(rol);
+			const reutilizados: Paso[] = [];
+			const porCorrer: { file: string; nombre: string; huella: string }[] = [];
+			for (const file of archivos) {
+				const nombreArchivo = expandir(definicion.name, valores({ file, files: file }));
+				const huellaArchivo = huellaDeArchivo(definicion.command, file);
+				if (registrados[nombreArchivo] === huellaArchivo) {
+					reutilizados.push({ nombre: nombreArchivo, comando: '', reuso: huellaArchivo });
+				} else {
+					porCorrer.push({ file, nombre: nombreArchivo, huella: huellaArchivo });
+				}
+			}
+			if (porCorrer.length === 0) return reutilizados;
+			const lista = porCorrer.map((p) => p.file).join(' ');
+			const { comando, omitido } = comandoDelPaso(definicion.command, { files: lista, file: lista });
+			const pasoBatch: Paso = {
+				nombre: expandir(definicion.name, valores({ files: lista, file: lista })),
+				comando,
+				omitido,
+				verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
+				reusosPorArchivo: porCorrer.map((p) => ({ nombre: p.nombre, huella: p.huella }))
+			};
+			return [...reutilizados, pasoBatch];
 		}
 		case 'perPackageFeature':
-			return paquete
-				? artefactos(paquete).map(({ feature: file }) => pasoDeArchivo(definicion, file))
-				: [];
+			return paquete ? artefactos(paquete).map(({ feature: file }) => pasoDeArchivo(definicion, file)) : [];
 		case 'playwright':
 			return suitePlaywright(definicion);
 	}
@@ -283,7 +313,7 @@ function expandirPaso(rol: string, nombre: string, paquete: string | undefined):
 		anotar(rol, `paso ${nombre} omitido: el commit no toca ${definicion.when.paths.join(', ')}`);
 		return [];
 	}
-	return pasosDe(nombre, definicion, paquete);
+	return pasosDe(rol, nombre, definicion, paquete);
 }
 
 /** Step groups in order: a string entry runs each expanded step sequentially; an array entry runs its steps concurrently. */
@@ -464,7 +494,25 @@ function huellaDeArchivo(comando: string, archivo: string): string {
 	return hash.update(comando).update(readFileSync(archivo)).digest('hex');
 }
 
+/**
+ * What decides a command step's result across commits and roles when `inputs` is declared: the engine, the config, the
+ * expanded command and the git tree/blob hashes of every input path at HEAD (clean tree is already verified).
+ */
+function huellaDeInputs(comando: string, inputs: string[]): string {
+	const hash = createHash('sha256');
+	for (const modulo of ['./gate.ts', './config.ts', './marcadores.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	hash.update(config.texto).update(comando).update(JSON.stringify(inputs));
+	const limpias = inputs.map((r) => r.replace(/\/+$/, '') || '.');
+	if (limpias.includes('.')) {
+		hash.update(spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).stdout ?? '');
+	} else {
+		hash.update(spawnSync('git', ['ls-tree', 'HEAD', '--', ...limpias], { encoding: 'utf8' }).stdout ?? '');
+	}
+	return hash.digest('hex');
+}
+
 const pasadosRuta = (rol: string) => tmp(`gate-pasos-${rol}.json`);
+const pasadosComunesRuta = () => tmp('gate-pasos-comunes.json');
 
 /** The fingerprints of the per-file steps that passed, by step name. */
 function pasados(rol: string): Record<string, string> {
@@ -475,9 +523,28 @@ function pasados(rol: string): Record<string, string> {
 	}
 }
 
+/** The fingerprints of input-cached command steps that passed across roles in this worktree. */
+function pasadosComunes(): Record<string, string> {
+	try {
+		return JSON.parse(readFileSync(pasadosComunesRuta(), 'utf8')) as Record<string, string>;
+	} catch {
+		return {};
+	}
+}
+
 function anotarPasado(rol: string, paso: Paso): void {
-	if (!paso.reuso || !existsSync(config.paths.tmp)) return;
-	writeFileSync(pasadosRuta(rol), JSON.stringify({ ...pasados(rol), [paso.nombre]: paso.reuso }, null, '\t'));
+	if (!existsSync(config.paths.tmp)) return;
+	if (paso.reuso) {
+		writeFileSync(pasadosRuta(rol), JSON.stringify({ ...pasados(rol), [paso.nombre]: paso.reuso }, null, '\t'));
+	}
+	if (paso.reusosPorArchivo && paso.reusosPorArchivo.length > 0) {
+		const actual = { ...pasados(rol) };
+		for (const item of paso.reusosPorArchivo) actual[item.nombre] = item.huella;
+		writeFileSync(pasadosRuta(rol), JSON.stringify(actual, null, '\t'));
+	}
+	if (paso.reusoComun) {
+		writeFileSync(pasadosComunesRuta(), JSON.stringify({ ...pasadosComunes(), [paso.nombre]: paso.reusoComun }, null, '\t'));
+	}
 }
 
 /** One line for the orchestrator's Monitor (bdd-pipeline follow). */
@@ -568,6 +635,11 @@ async function correrGate(rol: string): Promise<number> {
 				if (paso.reuso && pasados(rol)[paso.nombre] === paso.reuso) {
 					anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} con este archivo`);
 					console.log(`✓ ${paso.nombre} (already passed with this file)`);
+					continue;
+				}
+				if (paso.reusoComun && pasadosComunes()[paso.nombre] === paso.reusoComun) {
+					anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} sin cambios en sus inputs`);
+					console.log(`✓ ${paso.nombre} (cached: inputs unchanged)`);
 					continue;
 				}
 				const ocupado = paso.servidores ? liberarPuertos(paso.servidores) : undefined;
