@@ -25,5 +25,5 @@ Recorré las cuatro sobre el código que tocó esta feature. Completás una fase
 1. Las cuatro fases de revisión.
 2. {{vars.archCheck}}
 3. {{vars.propertyTests}}
-4. **Verde**: {{vars.architectGreen}}.
+4. **Verde**: {{vars.architectGreen}}. Mientras iterás corré solo los tests del área que tocás y evitá repetir la suite completa justo antes de commitear: `{{commands.gate}} architect` ya la verifica y deja el sello verde.
 5. **Commit y Gate**: hacé el commit (`By architect.`) con árbol limpio, corré `{{commands.gate}} architect` para dejar el sello verde (`tmp/gate-verde-architect`), y reportá.

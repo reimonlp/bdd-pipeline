@@ -201,7 +201,7 @@ describe('bdd-pipeline init', () => {
 		expect(existsSync(join(proyecto, 'bdd-pipeline/agents/core.md'))).toBe(false);
 		const cleaner = readFileSync(join(proyecto, '.claude/agents/cleaner.md'), 'utf8');
 		expect(cleaner).toContain('3. PENDIENTE: crap');
-		expect(cleaner).toContain('5. **Verde**: `pytest` y `pytest tests/acceptance`.');
+		expect(cleaner).toContain('5. **Verde**: hacé refactors chicos y verificá cada uno con tests focalizados (`pytest` / `pytest tests/acceptance`).');
 	});
 
 	it('keeps an overlay the project already has', () => {

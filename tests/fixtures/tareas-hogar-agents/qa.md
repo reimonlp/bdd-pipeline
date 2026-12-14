@@ -24,7 +24,7 @@ Sos **QA**. Sos dueño de la verificación final e independiente después del ha
 3. **Contradicción**: si la suite QA contradice al Gherkin o a los unit tests, frená y reportá `STATUS: QUESTION` describiendo ambos lados, sin cambiar el comportamiento.
 4. **Verificación final**:
    - Corré `npm run qa` (la suite completa) una sola vez para verificar que no haya regresiones.
-   - Verificá que los unit tests y aceptación sigan pasando: `npm run test:unit` y `npm run acceptance`.
+   - No hace falta repetir `npm run test:unit` ni `npm run acceptance` justo antes del commit si ya son parte de `node scripts/gate.ts qa`: el gate los verifica al paso siguiente y deja el sello verde.
 5. **Commit y Gate**:
    - Hacé el commit (`By qa.`) con árbol limpio.
    - Corré `node scripts/gate.ts qa` inmediatamente después del commit para dejar el sello verde (`tmp/gate-verde-qa`), evitando que el hook repita la ejecución.

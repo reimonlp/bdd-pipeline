@@ -18,7 +18,7 @@ Sos **QA**. Sos dueño de la verificación final e independiente después del ha
 3. **Contradicción**: si la suite QA contradice al Gherkin o a los unit tests, frená y reportá `STATUS: QUESTION` describiendo ambos lados, sin cambiar el comportamiento.
 4. **Verificación final**:
    - Corré `{{vars.qaSuiteCommand}}` (la suite completa) una sola vez para verificar que no haya regresiones.
-   - Verificá que los unit tests y aceptación sigan pasando: `{{vars.unitCommand}}` y `{{vars.acceptanceCommand}}`.
+   - No hace falta repetir `{{vars.unitCommand}}` ni `{{vars.acceptanceCommand}}` justo antes del commit si ya son parte de `{{commands.gate}} qa`: el gate los verifica al paso siguiente y deja el sello verde.
 5. **Commit y Gate**:
    - Hacé el commit (`By qa.`) con árbol limpio.
    - Corré `{{commands.gate}} qa` inmediatamente después del commit para dejar el sello verde (`tmp/gate-verde-qa`), evitando que el hook repita la ejecución.

@@ -368,6 +368,18 @@ describe('next: a role that can be skipped', () => {
 		git(worktree, 'commit', '-q', '-m', `mas lineas\n\nBy ui.\n\n${FIRMA}`);
 		expect(correrPipeline(ESPECIFICADO)).not.toContain('SALTEAR');
 	});
+
+	it('includes a compact git diff --stat handoff when the feature already changed files', () => {
+		const ejemplo = configEjemplo();
+		config = escribirConfig(join(home, 'bdd-pipeline.config.json'), ejemplo);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		historia(HASTA_UI);
+		expect(correrPipeline(ESPECIFICADO)).not.toContain('Archivos cambiados en esta feature:');
+		tocar('src/lib/core/regla.ts');
+		const salida = correrPipeline(ESPECIFICADO);
+		expect(salida).toContain('Archivos cambiados en esta feature:');
+		expect(salida).toContain('src/lib/core/regla.ts');
+	});
 });
 
 describe('next --especificacion: the next feature is specified while the current one is implemented', () => {

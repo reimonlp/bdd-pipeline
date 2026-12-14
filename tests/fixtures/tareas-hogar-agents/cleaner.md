@@ -17,7 +17,7 @@ Sos el **cleaner**. Sos dueño de la limpieza estructural después de core, acce
 2. **Cobertura**: corré `npm run coverage` y subila donde tenga sentido.
 3. **CRAP**: corré `crapper` sobre **todo** `src/lib/core` y bajá cada función a 10 o menos, aplicando las reglas de CRAP de `CLAUDE.md`. Listo cuando el exit es 0.
 4. **DRY**: corré `dryer` y reducí la duplicación donde sea razonable.
-5. **Verde**: `npm run test:unit` y `npm run acceptance`. Hacé refactors chicos y verificá cada uno.
+5. **Verde**: hacé refactors chicos y verificá cada uno con tests focalizados (`npm run test:unit` / `npm run acceptance`). No repitas la suite completa justo antes de commitear: el paso siguiente (`node scripts/gate.ts cleaner`) ya la corre entera y deja el sello verde.
 6. **Commit y Gate**: hacé el commit (`By cleaner.`) con árbol limpio, corré `node scripts/gate.ts cleaner` para dejar el sello verde (`tmp/gate-verde-cleaner`), y reportá con el peor CRAP final.
 
 ## Alcance

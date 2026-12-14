@@ -25,5 +25,5 @@ Recorré las cuatro sobre el código que tocó esta feature. Completás una fase
 1. Las cuatro fases de revisión.
 2. **Checks automáticos**: mantené `npm run check:arch` (dirección de dependencias, imports prohibidos en `core/`, ciclos). La lista de dependencias permitidas describe la estructura deseada: si la corrección correcta es una llamada hacia adentro, actualizá la lista.
 3. **Property tests** con fast-check en `npm run test:props`: invariantes, rangos amplios de entrada, idempotencia, orden. Los candidatos naturales son las reglas de estado, la cobertura de ocurrencias y el ordenamiento. Listo cuando cada regla del core con una propiedad expresable tiene la suya.
-4. **Verde**: `npm run test:unit`, `npm run acceptance`, `npm run test:props` y `npm run check:arch`.
+4. **Verde**: `npm run test:unit`, `npm run acceptance`, `npm run test:props` y `npm run check:arch`. Mientras iterás corré solo los tests del área que tocás y evitá repetir la suite completa justo antes de commitear: `node scripts/gate.ts architect` ya la verifica y deja el sello verde.
 5. **Commit y Gate**: hacé el commit (`By architect.`) con árbol limpio, corré `node scripts/gate.ts architect` para dejar el sello verde (`tmp/gate-verde-architect`), y reportá.

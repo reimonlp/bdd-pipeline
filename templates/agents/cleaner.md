@@ -17,7 +17,7 @@ Sos el **cleaner**. Sos dueño de la limpieza estructural después de core, acce
 2. {{vars.coverage}}
 3. {{vars.crap}}
 4. {{vars.dry}}
-5. **Verde**: `{{vars.unitCommand}}` y `{{vars.acceptanceCommand}}`. Hacé refactors chicos y verificá cada uno.
+5. **Verde**: hacé refactors chicos y verificá cada uno con tests focalizados (`{{vars.unitCommand}}` / `{{vars.acceptanceCommand}}`). No repitas la suite completa justo antes de commitear: el paso siguiente (`{{commands.gate}} cleaner`) ya la corre entera y deja el sello verde.
 6. **Commit y Gate**: hacé el commit (`By cleaner.`) con árbol limpio, corré `{{commands.gate}} cleaner` para dejar el sello verde (`tmp/gate-verde-cleaner`), y reportá con el peor CRAP final.
 
 ## Alcance

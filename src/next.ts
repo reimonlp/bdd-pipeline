@@ -102,7 +102,7 @@ function lineaDeProgreso(rol: string, directorio: string): string {
 	return `Progreso: antes de cada paso de tu rol, anotalo con \`echo "$(date +%H:%M) ${rol}: <paso>" >> ${directorio}/${config.paths.tmp}/progreso.log\`.`;
 }
 
-function prompt(rol: string, feature: string, paquete: string, traspaso: string[], directorio = WORKTREE, rama?: string): string {
+function prompt(rol: string, feature: string, paquete: string, traspaso: string[], diffStat: string, directorio = WORKTREE, rama?: string): string {
 	const merge = rol === config.roles.mergesIntegration ? ` y \`git merge --no-edit ${config.branches.integration}\`` : '';
 	const tmp = config.paths.tmp;
 	const lineaWorktree = rama
@@ -116,6 +116,7 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 		lineaDeProgreso(rol, directorio)
 	].filter((linea) => linea !== '');
 	if (traspaso.length > 0) lineas.push('', 'Traspaso de los roles anteriores (sus mensajes de commit):', ...traspaso);
+	if (diffStat) lineas.push('', 'Archivos cambiados en esta feature:', diffStat);
 	return lineas.join('\n');
 }
 
@@ -221,6 +222,7 @@ export function main(args: string[]): number {
 			.filter((r) => hechos.has(r))
 			.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
 	const numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
+	const diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
 	const archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
 	const textoPaquete = leer(join(PRINCIPAL, paquete));
 
@@ -242,7 +244,7 @@ export function main(args: string[]): number {
 			for (const rol of faltanEnParalelo) {
 				const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
 				if (salto.saltear) console.log(`SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
-				console.log(`SIGUIENTE: ${rol}\n\n${prompt(rol, feature, paquete, traspasoDe(rol), worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol))}\n`);
+				console.log(`SIGUIENTE: ${rol}\n\n${prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol))}\n`);
 			}
 			console.log(`Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`);
 			return 0;
@@ -252,6 +254,6 @@ export function main(args: string[]): number {
 	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
 	const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
 	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
-	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspasoDe(siguiente))}`);
+	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspasoDe(siguiente), diffStat)}`);
 	return 0;
 }
