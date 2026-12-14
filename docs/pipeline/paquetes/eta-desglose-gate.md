@@ -77,19 +77,99 @@
 - D25 (2026-12-14, analyst): a gate on the same commit that does not reuse the whole recorded result also counts as a run: after a config change, after deleting `<tmp>/gate-rojo-<rol>`, or after a failure that is not recorded (before the steps, out of time, busy port), so a repeated failure on uncommitted changes counts each time. Why: D21 excludes only the reuse of the whole result, and D23's «commit nuevo» is said against that reuse; such a gate evaluates the commit again, the case D23 counts.
 - D26 (2026-12-14, analyst): every run that exits without letting the role through counts in «M fallidas»: a failed step, a failed check before the steps (D23), a busy port and running out of time (D19). Only a passing run is not a failure. Why: D11's «fallidas» counts the runs that did not pass, and D23 makes the pre-step failures runs.
 - D27 (2026-12-14, analyst): each run with a split shows its gate part in the user's format (D11) even when it is zero, `gate 0 min (0 corridas, 0 fallidas)` included; only «esperando otro gate» is hidden at zero (D10). Why: D11's example is the format the user chose, and a zero gate is itself what tells a role whose time is all model work.
+- D28 (2026-12-14, usuario): gherkin-writer P1 «¿En qué orden van las dos líneas nuevas respecto de `error medio`?» → «corridas, `error medio…`, `pasos del gate…`, `desglose medio…`: `error medio` queda donde está hoy y las dos líneas del gate van juntas al final.»
+- D29 (2026-12-14, usuario): gherkin-writer P2 «¿Qué se muestra cuando, en las corridas con desglose, no corrió ningún paso del gate?» → «No se muestra la línea `pasos del gate…`; `desglose medio…` sí.»
+- D30 (2026-12-14, usuario): gherkin-writer P3 «¿«No es cero» en `esperando otro gate` se refiere a los minutos que se muestran o a la espera exacta?» → «Se oculta cuando los minutos que se muestran (redondeados) dan 0.»
 
 ## Artifacts
 
+- Gherkin: `features/eta-desglose.feature` (S1, S4, S5, S8, S13, S14, S15, S16, S17, S18, S19, S20, S21, S23), `features/eta-desglose-registro.feature` (S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S20, S22)
+- `eta-desglose`: `eta`'s output from runs given as recorded (seeded record, minute values under control): the split line, rounding, the third part, the step and summary lines, their order (D28), `--ultimas` and usage.
+- `eta-desglose-registro`: what the gate and the hook record while a role really works (real hook, real gate, shell steps of a few seconds), read back through `eta`: which executions count in «N corridas, M fallidas» (the «what counts as a gate run» table, one scenario per row) and which steps are listed. Every gate run lasts seconds, so the gate part is `0 min` and the model part is the 30 min the role worked; minute values are only checked in `eta-desglose`.
+- Readings the scenarios fix (no decision covers them):
+  - Count words are fixed, never singular: `(1 corridas, 0 fallidas)` and `en 1 corridas`, as `error medio … en 1 corridas` prints today (S19 says «as `error medio … en N corridas` does»).
+  - The summary's `, esperando otro gate N min` goes right after `modelo N min`, before `(P% gate)` (S21 «after the model mean»).
+  - D30 (hidden when the shown minutes round to 0) applies to the summary mean too (eta-desglose 11).
+  - Steps with the same mean (all `0 min` in `eta-desglose-registro`) have no fixed order: those scenarios check the step names only.
+- Not covered by a scenario: S23 (docs; core writes them in the same commit, CLAUDE.md); the busy-port failure of S12 and the config-change case of S9 (same rule as the cases that are covered: a failure not recorded, a re-evaluated commit); the minutes of a real wait for the lock (it would take 30 s of real waiting; the wait's minutes are checked in `eta-desglose` 3, 4, 10, 11).
+- QA: no `qa/` procedure. This repository is a CLI with no UI, `qa` is not in its chain and `qa/` is outside gherkin-writer's surface; the scenarios drive the CLI end to end.
+
 ### Traceability (@s ↔ test)
 
+- S1: eta-desglose «eta-desglose 1, eta-desglose 12, eta-desglose 13»
+- S2: eta-desglose-registro «eta-desglose-registro 10»
+- S3: eta-desglose-registro «eta-desglose-registro 1, eta-desglose-registro 2, eta-desglose-registro 10»
+- S4: eta-desglose «eta-desglose 3, eta-desglose 4»; eta-desglose-registro «eta-desglose-registro 8»
+- S5: eta-desglose «eta-desglose 1, eta-desglose 2, eta-desglose 3»; eta-desglose-registro «eta-desglose-registro 9»
+- S6: eta-desglose-registro «eta-desglose-registro 1»
+- S7: eta-desglose-registro «eta-desglose-registro 4»
+- S8: eta-desglose «eta-desglose 9»; eta-desglose-registro «eta-desglose-registro 2, eta-desglose-registro 3»
+- S9: eta-desglose-registro «eta-desglose-registro 5, eta-desglose-registro 6, eta-desglose-registro 7»
+- S10: eta-desglose-registro «eta-desglose-registro 7»
+- S11: eta-desglose-registro «eta-desglose-registro 8»
+- S12: eta-desglose-registro «eta-desglose-registro 1, eta-desglose-registro 3, eta-desglose-registro 4, eta-desglose-registro 5, eta-desglose-registro 6, eta-desglose-registro 7»
+- S13: eta-desglose «eta-desglose 1»
+- S14: eta-desglose «eta-desglose 3»
+- S15: eta-desglose «eta-desglose 5»
+- S16: eta-desglose «eta-desglose 6»
+- S17: eta-desglose «eta-desglose 4, eta-desglose 5, eta-desglose 6»
+- S18: eta-desglose «eta-desglose 2, eta-desglose 3»
+- S19: eta-desglose «eta-desglose 5, eta-desglose 6, eta-desglose 7, eta-desglose 12»
+- S20: eta-desglose «eta-desglose 7, eta-desglose 8»; eta-desglose-registro «eta-desglose-registro 1, eta-desglose-registro 7, eta-desglose-registro 11»
+- S21: eta-desglose «eta-desglose 7, eta-desglose 10, eta-desglose 11»
+- S22: eta-desglose-registro «eta-desglose-registro 12»
+- S23: eta-desglose «no scenario: the docs of `eta`, written by core in the same commit»
+
 ## core
-Allowed edits:
+**Allowed edits**: `src/eta.ts`, `src/gate.ts`, `src/hook.ts`, `src/merge.ts`, `tests/eta.test.ts`, `tests/gate.test.ts`, `tests/hook.test.ts`, `tests/merge.test.ts`, `docs/commands.md`, `docs/tuning.md`, `README.md`, `README.es.md`
+
+**Visible behavior**:
+- `eta [rol] [--ultimas N]`: each run line keeps today's text; right under it, one line indented four spaces: `gate G min (N corridas, M fallidas), modelo X min`, plus `, esperando otro gate W min` when W (rounded) is not 0; `sin desglose` for a run recorded without gate data (S13-S17).
+- After a role's run lines: `  error medio: …` where it is today, then `  pasos del gate, media por corrida: <paso> N min, … en K corridas` (only when some step ran in those runs, D29), then `  desglose medio: gate G min, modelo X min[, esperando otro gate W min] (P% gate) en K corridas` (D28, S19-S21). Both over the shown runs that have a split; neither when no shown run has one.
+- Rounding (S18): gate and wait rounded, model = shown real minus both, never below 0; means and the percentage computed before rounding (percentage = mean gate / mean real).
+
+**Rules**:
+- Recording (spec, «Recording»): the DONE stop's run carries each gate run's start, end and outcome, each step's time, and each hook wait for the lock. Every `bdd-pipeline gate <rol>` records its execution (whether the hook or the role launched it), so the role's own gates count (S3); the hook records its lock wait (S4). A gate run belongs to the run only when it falls inside one of the run's working intervals (eta-desglose-registro 10: a gate the orchestrator runs while the role waits for the user does not count).
+- What counts (S6-S12, the scenarios of `eta-desglose-registro`): whole-result reuse (`ya pasó` / `ya falló en este commit`) is gate time but not a run; a lock refusal (exit 3) is not gate at all; a run that fails before the steps, runs out of time, or re-evaluates the same commit (red stamp deleted, failure not recorded, uncommitted changes) counts. A cut by time counts only in a run that later ends in DONE.
+- Steps (S20): one entry per `gate.steps` name, a per-file step («`lint {{file}}`») under its key (`lint`); a step omitted by `when.paths` or never reached is not listed.
+- Keep the gate data in `<tmp>/tiempos.jsonl` (or make `merge` consolidate wherever it goes, S22): `merge` already carries that file line by line and `abort` keeps it.
+- S1: `next`, `status` and `follow` (their output and estimates) do not change: new record lines must not change what `corridas`, `muestrasPorRol` and `avanceDelRol` return. `eta`'s usage, exit codes and selection stay as they are.
+- Count words never singular (`1 corridas`, `1 fallidas`), as `error medio` today (see Artifacts).
+- Docs (S23, D8, CLAUDE.md): the `eta` entry in `docs/commands.md`, its row in `README.md` and `README.es.md` (same change in both), and `docs/tuning.md` lines 3 and 286 pointing to the gate part.
 
 ## acceptance
-Allowed edits:
+**Allowed edits**: `acceptance/steps/`, `acceptance/equivalence.ts`
+
+**Features to connect**: `features/eta-desglose.feature`, `features/eta-desglose-registro.feature`
+
+**New steps** (quoted values and numbers are captures; `<x>` comes from Examples; `<rol>` is a role name):
+- `eta-desglose` (seeds the record `eta` reads, in the format core defines; the run's gate runs, steps and waits fall inside its working interval):
+  - `Given <rol> finished a run of the package "<p>" at "<YYYY-MM-DD HH:MM>" with real <n> min, estimated <n> min`: a DONE run of `docs/pipeline/paquetes/<p>.md` that ended at that local time, with those active minutes (decimals allowed) and estimate, with gate data and no gate run yet.
+  - `Given <rol> finished a run … with real <n> min, estimated <n> min, recorded without gate data`: the same run as recorded before this feature.
+  - `Given in the run of "<p>" the gate ran <n> times, <m> of them failed, for <s> s in all`: n gate runs that count, m failed, lasting s seconds in all.
+  - `Given in the run of "<p>" the gate step "<name>" took <s> s`: that step's time over the run's gate runs.
+  - `Given in the run of "<p>" the gate reused the whole result of the same commit for <s> s`.
+  - `Given in the run of "<p>" the hook waited <s> s for another role's gate`.
+- `eta-desglose-registro` (drives the real hook and gate; the scenario's roles work in their checkout: the shared worktree, or their parallel worktree when it exists):
+  - `Given the current package lets <rol> edit "<paths>"`: comma-separated paths into the role's `**Allowed edits**` line of the current package (`<tmp>/paquete-actual` of the main checkout).
+  - `Given every role's gate runs the steps "tests" and "crap", which pass`: two quick shell steps, in that order, for every implementation role.
+  - `Given every role's gate steps only run when "<dir>" changes`: `when.paths` on both steps.
+  - `Given <rol>'s gate also has the step "<name>", which runs once per changed file under "<dir>"` (a per-file step named `<name> {{file}}`) and `…, which only runs when "<dir>" changes` (`when.paths`).
+  - `Given the gate step "<name>" fails`, `Given the gate step "<name>" takes longer than the hook gives the gate` (small `hook.gateMinutes`, slower step), `Given the gate step "<name>" passes again` (quick and passing, the hook's time restored).
+  - `Given <rol> has been working on the package for 30 min`: the role's agent transcript starts 30 min ago; the hook steps pass it (`agent_transcript_path`) with a fixed `agent_id` per role.
+  - `Given <rol> commits a change to "<path>"` (`By <rol>.` and the Firma trailer), `… without the Co-Authored-By trailer`, `Given <rol> leaves an uncommitted change to "<path>"`.
+  - `Given <rol> stops and the hook sends the gate failure back` (hook exits 2), `Given <rol> stops and the hook lets it stop` (gate OK, exit 0), `Given <rol> stops and the hook lets it stop because the gate ran out of time` (exit 0 after the gate's cut), `Given core stops, the hook waits for the other role's gate to release the lock, and then lets core stop` (the holder releases the lock a couple of seconds later; exit 0).
+  - `Given <rol> stops with STATUS: QUESTION` (the report written after HEAD; the hook does not run the gate) and `Given <rol> resumes` (a new transcript entry now; the report no longer applies).
+  - `Given <rol> runs "bdd-pipeline <args>" and it exits with code <n>` and `Given the orchestrator runs "bdd-pipeline <args>" and it exits with code <n>`: run in the role's checkout with the config the hook gives the gate, and the exit code checked.
+  - `Given core deletes "<path>" in its checkout`.
+  - `Given another role's gate holds the gate lock of core's checkout`: the lock the gate takes, held by a live process of another role.
+  - `Given acceptance and ui run in parallel, each in its own worktree`: `roles.parallel` `[["acceptance", "ui"]]` and their parallel worktrees and branches as `next` creates them.
+  - `Then the gate steps line names exactly the steps "<names>"`: the role's `  pasos del gate, media por corrida: …` line lists exactly those step names, in any order.
+
+**Reuses**: `Given a pipeline project that doctor finds healthy`, `When I run "bdd-pipeline <cmd>"` and `… with the options "<options>"`, `Then the command exits with code <n>`, `Then the output has the line "<line>"`, `Then the next output line is "<line>"`, `Then the output does not contain "<text>"`, `Given "bdd-pipeline merge" has already run once` (eta-desglose-registro 12 needs that merge to succeed).
 
 ## ui
-Allowed edits:
+**Allowed edits**: none (no UI in this repository; `ui` is not in its chain)
 
 ## Log
 
