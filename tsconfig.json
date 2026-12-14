@@ -5,6 +5,8 @@
 		"moduleResolution": "nodenext",
 		"strict": true,
 		"noEmit": true,
+		"incremental": true,
+		"tsBuildInfoFile": "tmp/tsconfig.tsbuildinfo",
 		"allowImportingTsExtensions": true,
 		"erasableSyntaxOnly": true,
 		"verbatimModuleSyntax": true,

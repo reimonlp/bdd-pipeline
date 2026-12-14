@@ -52,8 +52,8 @@ Step kinds:
 | `kind` | Fields | Runs |
 |---|---|---|
 | `command` (default) | `command`, `inputs` | Once. Command templates can use `{{tools.*}}`, `{{vars.*}}`, `{{featureBase}}`, `{{implementedTests}}`, `{{packageTests}}`, and `{{changedFiles}}` (existing files changed since the feature base; skips the step when empty). |
-| `perChangedFile` | `match`, `exclude`, `skipPending`, `batch`, `name`, `command` (`{{file}}` or `{{files}}`), `check` | Once per existing file changed since the feature base. With `batch: true`, runs a single command for all uncached matching files via `{{files}}` and stamps each file individually for reuse on success. |
-| `perPackageFeature` | `name`, `command` (`{{file}}`), `check` | Once per feature in the package's `## Artefactos` Gherkin line. |
+| `perChangedFile` | `match`, `exclude`, `skipPending`, `batch`, `parallel`, `name`, `command` (`{{file}}` or `{{files}}`), `check` | Once per existing file changed since the feature base. With `batch: true`, runs one command for all uncached files via `{{files}}`; with `parallel: true`, runs uncached files concurrently (up to 3 at a time). Both stamp each file individually for reuse. |
+| `perPackageFeature` | `parallel`, `name`, `command` (`{{file}}`), `check` | Once per feature in the package's `## Artefactos` Gherkin line (concurrently up to 3 at a time when `parallel: true`). |
 | `playwright` | `match`, `wrapper`, `projects` | The changed specs per project, skipping a project without them; fails if a spec ran no test. |
 
 `check` adds what an exit 0 does not guarantee: `mutantsMeasured` (the mutator ran at least one mutant of the file's sites) or `nothingLeftToMutate` (the run's summary says `total=0`: the feature's mutation manifest is committed and current, so the gate does not redo the whole mutation on every run).
