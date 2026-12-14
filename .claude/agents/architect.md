@@ -25,5 +25,5 @@ Recorré las cuatro sobre el código que tocó esta feature. Completás una fase
 1. Las cuatro fases de revisión.
 2. **Checks automáticos**: `npm run check` (tsc) en verde. No hay checker de dependencias: verificá a mano que los comandos de `src/` no se importen entre sí salvo por módulos compartidos (`config.ts`, `marcadores.ts`, etc.) y que no haya ciclos.
 3. **Property tests**: este repo no usa fast-check y no se agregan dependencias. Si una regla nueva tiene una propiedad expresable (idempotencia, orden, rangos), cubrila con un test de tabla en `tests/`.
-4. **Verde**: `npm test`, `npm run acceptance` y `npm run check`.
+4. **Verde**: `npm test`, `npm run acceptance` y `npm run check`. Mientras iterás corré solo los tests del área que tocás y evitá repetir la suite completa justo antes de commitear: `bdd-pipeline gate architect` ya la verifica y deja el sello verde.
 5. **Commit y Gate**: hacé el commit (`By architect.`) con árbol limpio, corré `bdd-pipeline gate architect` para dejar el sello verde (`tmp/gate-verde-architect`), y reportá.
