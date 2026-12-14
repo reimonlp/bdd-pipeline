@@ -178,6 +178,7 @@ bdd-pipeline <comando> [args...]
 |  | [`doctor`](docs/commands.md#cmd-doctor) | Valida configuración, ramas, worktree, herramientas y hooks; repara restos. |
 | **Conducir la cadena** | [`next`](docs/commands.md#cmd-next) | Imprime la estimación, el comando para seguirlo y el prompt del rol siguiente. |
 |  | [`skip`](docs/commands.md#cmd-skip) | Omite un rol sin nada que hacer, con un commit vacío verificado. |
+|  | [`merge`](docs/commands.md#cmd-merge) | Integra las ramas de roles en paralelo en el worktree compartido. |
 |  | [`reopen`](docs/commands.md#cmd-reopen) | Devuelve la cadena a un rol para retrabajo. |
 |  | [`abort`](docs/commands.md#cmd-abort) | Vuelve el worktree compartido a la base de integración. |
 | **Seguir el avance** | [`follow`](docs/commands.md#cmd-follow) | Muestra el avance de un rol para un Monitor; termina cuando pasa su gate. |

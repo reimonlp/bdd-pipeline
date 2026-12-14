@@ -285,6 +285,26 @@ export function plazo(minutosPorRol: (number | undefined)[], ahora: number): str
 	return `unos ${total} min, cerca de las ${hora(ahora + total * MINUTO_MS)}`;
 }
 
+/** Like `plazo`, taking the maximum within each parallel stage instead of summing. */
+export function plazoPorEtapas(etapas: (number | undefined)[][], ahora: number): string | undefined {
+	let total = 0;
+	let conAlgunDato = false;
+	let faltanDatos = false;
+	for (const etapa of etapas) {
+		const conocidos = etapa.filter((m): m is number => m !== undefined);
+		if (conocidos.length === 0) {
+			if (etapa.length > 0) faltanDatos = true;
+			continue;
+		}
+		conAlgunDato = true;
+		if (conocidos.length < etapa.length) faltanDatos = true;
+		total += Math.max(...conocidos);
+	}
+	if (!conAlgunDato) return undefined;
+	if (faltanDatos) return `al menos ${total} min`;
+	return `unos ${total} min, cerca de las ${hora(ahora + total * MINUTO_MS)}`;
+}
+
 /** What the role in progress has worked and what is left of it, after «Lleva»; undefined while it has worked under a minute. */
 export function textoDelAvance(muestras: number[], activo: number): string | undefined {
 	if (activo < 1) return undefined;

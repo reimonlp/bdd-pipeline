@@ -165,11 +165,29 @@ A compound command works when the runner is visible in one of its parts (`npm ru
 
 **Watch out:** keep steps that mutate working-tree files (`mutate`, `acceptance-mutate`, `generate`) or bind the same server port in separate sequential entries.
 
-## 10. Give the hook's gate enough time: `hook.gateMinutes`
+## 10. Run independent roles concurrently: `roles.parallel`
+
+**Saves:** the full wall time of the shorter role in every pair that edits disjoint surfaces (for example `acceptance` and `ui`, both reading `core`'s API).
+
+**Set it when:** two or more consecutive roles in `roles.implementation` touch disjoint files and neither needs the other's commit before starting.
+
+**How:** list each parallel group in `roles.parallel`:
+
+```json
+"roles": {
+	"parallel": [["acceptance", "ui"]]
+}
+```
+
+When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptance, ui` and one prompt per role targeting `<worktree>-<rol>` (with its own lock and progress log). Once all parallel roles finish, `next` says `SIGUIENTE: merge` and `bdd-pipeline merge` integrates both branches into the shared worktree and removes the temporary worktrees.
+
+**Watch out:** roles in a parallel group must be consecutive in `roles.implementation` and have disjoint edit surfaces so `merge` integrates cleanly without conflicts.
+
+## 11. Give the hook's gate enough time: `hook.gateMinutes`
 
 **Saves:** gate runs that end before they finish. Past this many minutes (default 8) the hook lets the role stop and you, or the orchestrator, run the gate by hand.
 
-**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 9.
+**Set it when:** the roles' gates usually take longer than 8 minutes, even after points 1 to 10.
 
 **How:** raise it, but keep it below the agent's own stream watchdog (about 10 minutes):
 

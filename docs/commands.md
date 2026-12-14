@@ -31,7 +31,7 @@ Validates configuration, git branches, worktree link, paths, tools, and hooks be
 <details id="cmd-next">
 <summary><code>next [--opus] [--especificacion]</code></summary>
 
-Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. It follows the worktree's feature (`<tmp>/paquete-actual` of the worktree, else of the main checkout); with `--especificacion`, only the main checkout's feature and its specification roles, so the next feature is specified while the worktree implements the current one: once specified, it says to get it approved and to start its chain after the current feature's sync. `ESTIMADO:` gives the role's median and p90 from its measured runs (active time, without the waits for the user), what it already worked when it resumes (`Lleva …`) and when the rest of the chain would end; `ESPERAS:` lists the waits for the user apart (questions, blocks, the specification approval). Each estimate is recorded in `<tmp>/tiempos.jsonl` for `eta`.
+Prints the estimate, the follow command and the next role's launch prompt (`SIGUIENTE: ...`). When the role can be skipped, it prints a `SALTEAR: ...` line with the command first. When the next role belongs to a `roles.parallel` group with more than one pending role, it prints `PARALELO: <r1>, <r2>` with one prompt per role targeting `<worktree>-<rol>` (branch `<branches.worktree>-<rol>`); once all parallel branches have commits, it prints `SIGUIENTE: merge`. It follows the worktree's feature (`<tmp>/paquete-actual` of the worktree, else of the main checkout); with `--especificacion`, only the main checkout's feature and its specification roles, so the next feature is specified while the worktree implements the current one: once specified, it says to get it approved and to start its chain after the current feature's sync. `ESTIMADO:` gives the role's median and p90 from its measured runs (active time, without the waits for the user), what it already worked when it resumes (`Lleva …`) and when the rest of the chain would end (taking the maximum within each parallel stage); `ESPERAS:` lists the waits for the user apart (questions, blocks, the specification approval). Each estimate is recorded in `<tmp>/tiempos.jsonl` for `eta`.
 
 </details>
 
@@ -39,6 +39,13 @@ Prints the estimate, the follow command and the next role's launch prompt (`SIGU
 <summary><code>skip &lt;rol&gt;</code></summary>
 
 Skips a role with nothing to do, without launching a model: if its `roles.skippable` rule holds, leaves an empty commit `By <rol>.` with the reason and runs the role's gate on it. Exit 1, with the branch as it was, when the rule does not hold or the gate fails.
+
+</details>
+
+<details id="cmd-merge">
+<summary><code>merge</code></summary>
+
+Integrates completed parallel role branches (`<branches.worktree>-<rol>`, configured in `roles.parallel`) into the shared worktree branch, consolidates each parallel worktree's `<tmp>/tiempos.jsonl` and green gate stamp, and removes the temporary worktrees and branches. On a merge conflict, aborts the merge, restores the shared worktree to its pre-merge commit, leaves the parallel worktrees intact and exits 1.
 
 </details>
 

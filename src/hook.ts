@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
 import { anotarEvento, corridas, type Estado, inicioDelTranscript, leerRegistro, minutos, type Parada } from './eta.ts';
+import { grupoParaleloDe, worktreeParalelo } from './paralelo.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
@@ -95,8 +96,11 @@ export function main(): number {
 	const agente = campo(datos, 'agent_id', 'session_id') ?? 'sin-id';
 	let worktree: string;
 	if (config.roles.specification.includes(rol)) worktree = proyecto;
-	else if (config.roles.implementation.includes(rol)) worktree = rutaDeCheckout(config, config.paths.worktree);
-	else return 0;
+	else if (config.roles.implementation.includes(rol)) {
+		const compartido = rutaDeCheckout(config, config.paths.worktree);
+		const paralelo = grupoParaleloDe(config, rol) ? worktreeParalelo(compartido, rol) : undefined;
+		worktree = paralelo && existsSync(paralelo) ? paralelo : compartido;
+	} else return 0;
 
 	const tmp = join(worktree, config.paths.tmp);
 	const contador = join(tmp, `gate-bloqueos-${agente}`);

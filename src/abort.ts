@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
+import { existeRamaParalela, ramaParalela, worktreeParalelo } from './paralelo.ts';
 
 function git(dir: string, ...args: string[]): { ok: boolean; salida: string } {
 	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -83,6 +84,12 @@ export function main(args: string[]): number {
 			}
 		} else {
 			console.log(`! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.`);
+		}
+		// Limpiar worktrees y ramas paralelas si quedaron activos
+		for (const rol of (config.roles.parallel ?? []).flat()) {
+			const wtRol = worktreeParalelo(worktree, rol);
+			if (existsSync(wtRol)) git(worktree, 'worktree', 'remove', '--force', wtRol);
+			if (existeRamaParalela(worktree, config, rol)) git(worktree, 'branch', '-D', ramaParalela(config, rol));
 		}
 	} else {
 		console.log(`! El worktree en ${worktree} no existe.`);

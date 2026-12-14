@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
-import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazo, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 
 function git(dir: string, ...args: string[]): string {
 	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -21,7 +22,7 @@ function leer(ruta: string): string | undefined {
 /** The ETA of each role (after « · » on its line) and the chain's and waits' lines, from the timing record and the history. */
 function etas(config: Config, principal: string, worktree: string, paquete: string, pendientes: string[]): { porRol: Map<string, string>; lineas: string[] } {
 	const ahora = Date.now();
-	const eventos = leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp));
+	const eventos = leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp), ...tmpsParalelos(config, worktree));
 	const todas = corridas(eventos);
 	const porMuestras = muestrasPorRol(worktree, eventos);
 	const muestras = (rol: string) => porMuestras.get(rol) ?? [];
@@ -42,7 +43,10 @@ function etas(config: Config, principal: string, worktree: string, paquete: stri
 	const activo = minutos(avance.activoMs);
 	if (avance.espera) porRol.set(actual, `esperando tu respuesta (${MOTIVOS[avance.espera.estado]}) desde las ${hora(avance.espera.desde)}; lleva ${Math.round(activo)} min de trabajo`);
 	else if (avance.trabajando && activo >= 1) porRol.set(actual, `lleva ${textoDelAvance(muestras(actual), activo)}`);
-	const cadena = plazo([restante(muestras(actual), activo), ...siguen.map((r) => percentil(muestras(r), 0.5))], ahora);
+	const etapas = agruparEnEtapas(config, pendientes).map((etapa) =>
+		etapa.map((r) => (r === actual ? restante(muestras(r), activo) : percentil(muestras(r), 0.5)))
+	);
+	const cadena = plazoPorEtapas(etapas, ahora);
 	const primero = config.roles.implementation[0];
 	const aprobacion = pendientes.includes(primero) && !todas.some((c) => c.rol === primero && c.paquete === paquete) && !(actual === primero && avance.trabajando);
 	const esperas = [
@@ -117,9 +121,9 @@ export function main(): number {
 
 	// Implementation commits are needed for the ETA of the spec lines: gather them first.
 	const commitsPorRol = new Map<string, { sha: string; mensaje: string }>();
+	const baseSha = baseInfo?.split('\n')[1]?.trim();
+	const desde = baseSha || config.branches.integration;
 	if (existsSync(worktree)) {
-		const baseSha = baseInfo?.split('\n')[1]?.trim();
-		const desde = baseSha || config.branches.integration;
 		const shas = git(worktree, 'rev-list', '--reverse', `${desde}..HEAD`).split('\n').filter(Boolean);
 		for (const sha of shas) {
 			const msg = git(worktree, 'log', '-1', '--format=%s%n%b', sha);
@@ -156,6 +160,15 @@ export function main(): number {
 		if (commit) {
 			const detalleGate = gateOk ? '(gate OK)' : '(sin gate verde)';
 			console.log(`  [✓] ${rol.padEnd(14)} - commit ${commit.sha} ${detalleGate}${conEta(rol)}`);
+		} else if (grupoParaleloDe(config, rol) && (existsSync(worktreeParalelo(worktree, rol)) || existeRamaParalela(worktree, config, rol))) {
+			const wtRol = worktreeParalelo(worktree, rol);
+			const commitParalelo = commitEnRamaParalela(worktree, config, rol, desde);
+			const gateParalelo = existsSync(join(wtRol, config.paths.tmp, `gate-verde-${rol}`));
+			const detalle = commitParalelo
+				? `commit ${commitParalelo.sha} en paralelo (${ramaParalela(config, rol)}, ${gateParalelo ? 'gate OK' : 'sin gate verde'}, pendiente de merge)`
+				: `en progreso en worktree paralelo (${ramaParalela(config, rol)})`;
+			primerPendiente = false;
+			console.log(`  [→] ${rol.padEnd(14)} - ${detalle}${conEta(rol)}`);
 		} else if (tieneGherkin && primerPendiente) {
 			primerPendiente = false;
 			console.log(`  [→] ${rol.padEnd(14)} - en progreso / siguiente rol${conEta(rol)}`);

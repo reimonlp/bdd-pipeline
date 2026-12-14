@@ -13,7 +13,8 @@ import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, contarLineasDeNumstat, evaluarSalto } from './salto.ts';
-import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazo, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 import { REABIERTO } from './reopen.ts';
 
 let config: Config;
@@ -101,14 +102,18 @@ function lineaDeProgreso(rol: string, directorio: string): string {
 	return `Progreso: antes de cada paso de tu rol, anotalo con \`echo "$(date +%H:%M) ${rol}: <paso>" >> ${directorio}/${config.paths.tmp}/progreso.log\`.`;
 }
 
-function prompt(rol: string, feature: string, paquete: string, traspaso: string[]): string {
+function prompt(rol: string, feature: string, paquete: string, traspaso: string[], directorio = WORKTREE, rama?: string): string {
 	const merge = rol === config.roles.mergesIntegration ? ` y \`git merge --no-edit ${config.branches.integration}\`` : '';
+	const tmp = config.paths.tmp;
+	const lineaWorktree = rama
+		? `Worktree: ${directorio} (rama ${rama}). Antes de empezar: si no existe, crear con \`git -C ${WORKTREE} worktree add -b ${rama} ${directorio} HEAD && mkdir -p ${directorio}/${tmp} && cp ${WORKTREE}/${tmp}/paquete-actual ${WORKTREE}/${tmp}/base-de-feature ${directorio}/${tmp}/\`; luego cd a esa ruta${merge}.`
+		: `Worktree: ${directorio}. Antes de empezar: cd a esa ruta${merge}.`;
 	const lineas = [
 		`Rol: ${rol}. Feature: ${feature}.`,
-		`Worktree: ${WORKTREE}. Antes de empezar: cd a esa ruta${merge}.`,
+		lineaWorktree,
 		`Paquete: ${paquete}`,
 		firma(rol),
-		lineaDeProgreso(rol, WORKTREE)
+		lineaDeProgreso(rol, directorio)
 	].filter((linea) => linea !== '');
 	if (traspaso.length > 0) lineas.push('', 'Traspaso de los roles anteriores (sus mensajes de commit):', ...traspaso);
 	return lineas.join('\n');
@@ -120,7 +125,7 @@ const checkoutDelRol = (rol: string) => (config.roles.specification.includes(rol
 /** To announce and follow the role: how long it usually takes, what it already worked if it is resuming, and when what is left would end. The estimate is recorded to compare it with the actual time. */
 function estimacion(rol: string, siguen: string[], paquete: string): string {
 	const tmp = join(checkoutDelRol(rol), config.paths.tmp);
-	const eventos = leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp));
+	const eventos = leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp), ...tmpsParalelos(config, WORKTREE));
 	const minutos = muestrasPorRol(WORKTREE, eventos);
 	const muestras = (r: string) => minutos.get(r) ?? [];
 	const mediana = (r: string) => percentil(muestras(r), 0.5);
@@ -133,7 +138,10 @@ function estimacion(rol: string, siguen: string[], paquete: string): string {
 	anotarEvento(tmp, { tipo: 'estimado', rol, paquete, momento: ahora, minutos: tipico ?? null, hasta: hasta ?? null });
 	const delRol = tipico === undefined ? 'sin historial.' : `unos ${tipico} min (hasta ${hasta}).`;
 	const lleva = textoDelAvance(muestras(rol), activo);
-	const cadena = plazo([restante(muestras(rol), activo), ...siguen.map(mediana)], ahora);
+	const etapas = agruparEnEtapas(config, [rol, ...siguen]).map((etapa) =>
+		etapa.map((r) => (r === rol ? restante(muestras(r), activo) : mediana(r)))
+	);
+	const cadena = plazoPorEtapas(etapas, ahora);
 	const medidas = textoDeEsperas(todas, paquete, ahora, new Map(avance.reanudado === undefined ? [] : [[rol, avance.reanudado]]));
 	const esperas = [
 		...(medidas.length > 0 ? [`esperas por vos: ${medidas.join('; ')}`] : []),
@@ -200,21 +208,50 @@ export function main(args: string[]): number {
 	const base = baseDeLaFeature(paquete);
 	const hechos = commitsPorRol(base);
 	const rehechos = reabiertos(paquete, IMPLEMENTACION);
-	const siguiente = IMPLEMENTACION.find((r) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r)));
+	const pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
+	const siguiente = IMPLEMENTACION.find(pendiente);
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
 		console.log(`SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.`);
 		return 0;
 	}
 	if (siguiente === IMPLEMENTACION[0] && !hechos.size) console.log(`(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al ${siguiente}.)\n`);
-	const rolesInteres = config.roles.handoff[siguiente] ?? [];
-	const traspaso = rolesInteres
-		.filter((r) => hechos.has(r))
-		.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
-	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
+	const traspasoDe = (rol: string) =>
+		(config.roles.handoff[rol] ?? [])
+			.filter((r) => hechos.has(r))
+			.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
 	const numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
-	const salto = evaluarSalto(config, siguiente, leer(join(PRINCIPAL, paquete)), git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean), numstat);
+	const archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
+	const textoPaquete = leer(join(PRINCIPAL, paquete));
+
+	const grupo = grupoParaleloDe(config, siguiente);
+	if (grupo) {
+		const pendientesDelGrupo = grupo.filter(pendiente);
+		const listosEnParalelo = pendientesDelGrupo.filter((r) => commitEnRamaParalela(WORKTREE, config, r, base) !== undefined);
+		const faltanEnParalelo = pendientesDelGrupo.filter((r) => !listosEnParalelo.includes(r));
+		const hayRama = pendientesDelGrupo.some((r) => existeRamaParalela(WORKTREE, config, r));
+		if (pendientesDelGrupo.length > 0 && faltanEnParalelo.length === 0) {
+			console.log(`SIGUIENTE: merge — terminaron ${pendientesDelGrupo.join(', ')} en paralelo. Correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE} (${config.branches.worktree}).`);
+			return 0;
+		}
+		if (pendientesDelGrupo.length > 1 || hayRama) {
+			const indiceUltimo = Math.max(...grupo.map((r) => IMPLEMENTACION.indexOf(r)));
+			const siguen = [...faltanEnParalelo.slice(1), ...IMPLEMENTACION.slice(indiceUltimo + 1)];
+			console.log(`PARALELO: ${faltanEnParalelo.join(', ')}\n`);
+			console.log(estimacion(faltanEnParalelo[0], siguen, paquete));
+			for (const rol of faltanEnParalelo) {
+				const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
+				if (salto.saltear) console.log(`SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
+				console.log(`SIGUIENTE: ${rol}\n\n${prompt(rol, feature, paquete, traspasoDe(rol), worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol))}\n`);
+			}
+			console.log(`Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`);
+			return 0;
+		}
+	}
+
+	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
+	const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
 	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
-	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspaso)}`);
+	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspasoDe(siguiente))}`);
 	return 0;
 }

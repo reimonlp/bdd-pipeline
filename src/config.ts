@@ -68,6 +68,8 @@ export interface Config {
 		handoff: Record<string, string[]>;
 		/** Roles `bdd-pipeline skip` may skip, each with its rule (see salto.ts). Without it, no role is skipped. */
 		skippable?: Record<string, ReglaDeSalto>;
+		/** Optional. Disjoint groups of consecutive implementation roles that can run in parallel worktrees and merge via `bdd-pipeline merge`. */
+		parallel?: string[][];
 	};
 	tools: Record<string, string>;
 	acceptance: {
@@ -169,7 +171,32 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	validarWhen(datos.gate as Record<string, unknown>);
 	validarGruposDePasos(datos.gate as Record<string, unknown>);
 	validarSkippable(datos.roles as Record<string, unknown>, datos.gate as Record<string, unknown>);
+	validarParalelos(datos.roles as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** Validates roles.parallel: groups of >=2 distinct, disjoint, consecutive implementation roles. */
+function validarParalelos(roles: Record<string, unknown>): void {
+	const paralelos = roles.parallel;
+	if (paralelos === undefined) return;
+	const implementacion = (roles.implementation ?? []) as string[];
+	if (!Array.isArray(paralelos)) throw new Error('bdd-pipeline: roles.parallel tiene que ser una lista de grupos');
+	const vistos = new Set<string>();
+	for (const grupo of paralelos) {
+		if (!Array.isArray(grupo) || grupo.length < 2 || grupo.some((r) => typeof r !== 'string' || !implementacion.includes(r))) {
+			throw new Error(`bdd-pipeline: cada grupo en roles.parallel debe tener al menos 2 roles de roles.implementation`);
+		}
+		for (const rol of grupo) {
+			if (vistos.has(rol)) throw new Error(`bdd-pipeline: el rol ${rol} aparece repetido en roles.parallel`);
+			vistos.add(rol);
+		}
+		const indices = grupo.map((r) => implementacion.indexOf(r)).sort((a, b) => a - b);
+		for (let i = 1; i < indices.length; i++) {
+			if (indices[i] !== indices[i - 1] + 1) {
+				throw new Error(`bdd-pipeline: los roles de un grupo en roles.parallel deben ser consecutivos en roles.implementation (${grupo.join(', ')})`);
+			}
+		}
+	}
 }
 
 /** Validates maxChangedLines and whenStepsPass on roles.skippable entries. */
