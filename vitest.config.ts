@@ -2,8 +2,9 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
 	test: {
-		// The tests spawn the CLI, git and fake tools: parallel files would compete for CPU and time out.
-		fileParallelism: false,
+		// Bounded file parallelism: keeps one core free so subprocess-heavy tests do not starve or time out.
+		fileParallelism: true,
+		maxWorkers: 3,
 		testTimeout: 30_000,
 		projects: [
 			{ extends: true, test: { name: 'unit', include: ['tests/**/*.test.ts'], setupFiles: ['tests/limpieza.ts'] } },

@@ -73,7 +73,8 @@
 			"acceptance"
 		],
 		"equivalenceModule": "acceptance/equivalence.ts",
-		"mutationWorkDir": "tmp/acceptance-mutation"
+		"mutationWorkDir": "tmp/acceptance-mutation",
+		"mutationRunner": "in-process"
 	},
 	"gate": {
 		"manifests": [
@@ -88,10 +89,19 @@
 		},
 		"steps": {
 			"test:clj": {
-				"command": "npm run --silent test:clj"
+				"command": "npm run --silent test:clj",
+				"when": {
+					"paths": [
+						"clj/",
+						"tests/date-mutation.test.clj"
+					]
+				}
 			},
 			"test:unit": {
 				"command": "npm run --silent test:unit"
+			},
+			"acceptance:package": {
+				"command": "npm run --silent acceptance:generate && npx vitest run --project acceptance --passWithNoTests {{packageTests}}"
 			},
 			"acceptance": {
 				"command": "npm run --silent acceptance:generate && npx vitest run --project acceptance --passWithNoTests {{implementedTests}}"
@@ -148,43 +158,43 @@
 			},
 			"core": {
 				"steps": [
+					"check",
 					"test:clj",
 					"test:unit",
-					"acceptance",
-					"check"
+					"acceptance:package"
 				]
 			},
 			"acceptance": {
 				"steps": [
+					"check",
 					"test:clj",
 					"test:unit",
-					"acceptance",
-					"check"
+					"acceptance:package"
 				]
 			},
 			"cleaner": {
 				"steps": [
+					"check",
+					"dryer",
 					"test:clj",
 					"test:unit",
-					"acceptance",
-					"check",
-					"dryer"
+					"acceptance:package"
 				]
 			},
 			"architect": {
 				"steps": [
+					"check",
 					"test:clj",
 					"test:unit",
-					"acceptance",
-					"check"
+					"acceptance:package"
 				]
 			},
 			"hardener": {
 				"steps": [
+					"check",
 					"test:clj",
 					"test:unit",
 					"acceptance",
-					"check",
 					"mutate",
 					"acceptance:mutate"
 				]
