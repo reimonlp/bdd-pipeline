@@ -1,11 +1,11 @@
-// bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>]
+// bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
 import { commitBaseDeLaFeature, usar } from './gate.ts';
@@ -181,13 +181,13 @@ function lineasCambiadas(archivo: string, ref: string, cwd: string): { lineas: S
 }
 
 /** Each known runner, the words that invoke it, its stop-at-the-first-failure flag and how that flag may already be written. */
-const CORTES: { runner: RegExp; flag: string; yaEsta: RegExp }[] = [
-	{ runner: /\bvitest(?:\s+run)?\b/, flag: '--bail 1', yaEsta: /(^|\s)--bail\b/ },
-	{ runner: /\bjest\b/, flag: '--bail', yaEsta: /(^|\s)--bail\b/ },
-	{ runner: /\bmocha\b/, flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/ },
-	{ runner: /\bpytest\b/, flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/ },
-	{ runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/ },
-	{ runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/ }
+const CORTES: { runner: RegExp; flag: string; yaEsta: RegExp; aceptaArchivos: boolean }[] = [
+	{ runner: /\bvitest(?:\s+run)?\b/, flag: '--bail 1', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
+	{ runner: /\bjest\b/, flag: '--bail', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
+	{ runner: /\bmocha\b/, flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
+	{ runner: /\bpytest\b/, flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/, aceptaArchivos: true },
+	{ runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/, aceptaArchivos: true },
+	{ runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false }
 ];
 
 /**
@@ -207,6 +207,111 @@ export function conCorteAlPrimerFallo(comando: string): { comando: string; recon
 		return `${parte.slice(0, fin)} ${corte.flag}${parte.slice(fin)}`;
 	});
 	return { comando: partes.join(''), reconocido };
+}
+
+/** Flags of known test runners that take a separate value argument (so the next token is not treated as a file path). */
+const FLAGS_CON_VALOR = new Set([
+	'--bail', '--project', '--config', '-c', '--root', '--reporter', '--pool', '--maxWorkers', '--max-workers',
+	'--testPathPattern', '--testNamePattern', '-t', '-k', '-m', '--timeout', '--maxfail', '--concurrency', '--shard'
+]);
+
+/**
+ * Builds a fast probe command targeting specific test files for a known single-command runner, stripping any trailing
+ * positional path filters from the full command. Returns undefined for compound commands or unsupported runners.
+ */
+export function comandoRapido(testCommand: string, archivosTest: string[]): string | undefined {
+	if (archivosTest.length === 0) return undefined;
+	if (/&&|\|\||[;|<>]/.test(testCommand)) return undefined;
+	const corte = CORTES.find(({ runner, aceptaArchivos }) => aceptaArchivos && runner.test(testCommand));
+	if (!corte) return undefined;
+	const match = corte.runner.exec(testCommand)!;
+	const prefijo = testCommand.slice(0, match.index + match[0].length).trimEnd();
+	const resto = testCommand.slice(match.index + match[0].length).trim();
+	const tokens = resto === '' ? [] : resto.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+	const flags: string[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (t.startsWith('-')) {
+			flags.push(t);
+			if (!t.includes('=') && FLAGS_CON_VALOR.has(t) && i + 1 < tokens.length) flags.push(tokens[++i]);
+		}
+	}
+	const citados = archivosTest.map((a) => (/[\s'"]/.test(a) ? JSON.stringify(a) : a));
+	return [prefijo, ...flags, ...citados].join(' ');
+}
+
+const DIRECTORIOS_IGNORADOS = new Set(['node_modules', '.git', 'tmp', 'dist', 'build', '.svelte-kit', '.next', 'coverage']);
+
+/** Test files in the project whose filename stem matches the source file's stem (e.g. `src/skip.ts` -> `tests/skip.test.ts`). */
+export function testsRelacionados(cwd: string, archivoRel: string): string[] {
+	const nombre = basename(archivoRel);
+	const ext = extname(nombre);
+	const stem = ext ? nombre.slice(0, -ext.length) : nombre;
+	if (!stem) return [];
+	const escapado = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const patron = new RegExp(`^(?:${escapado}\\.(?:test|spec)\\.[^.]+|${escapado}_test\\.[^.]+|test_${escapado}\\.[^.]+)$`);
+	const encontrados = new Set<string>();
+	const raices = [join(cwd, 'tests'), join(cwd, 'test'), resolve(cwd, dirname(archivoRel))];
+	const recorrer = (dir: string, profundidad: number) => {
+		if (profundidad > 4 || !existsSync(dir)) return;
+		for (const entrada of readdirSync(dir, { withFileTypes: true })) {
+			if (DIRECTORIOS_IGNORADOS.has(entrada.name)) continue;
+			const ruta = join(dir, entrada.name);
+			if (entrada.isDirectory()) recorrer(ruta, profundidad + 1);
+			else if (entrada.isFile() && patron.test(entrada.name)) encontrados.add(relative(cwd, ruta));
+		}
+	};
+	for (const raiz of new Set(raices)) recorrer(raiz, 0);
+	return [...encontrados].sort();
+}
+
+/** Extracts the first failing test file path reported by Vitest, Jest, Mocha, Pytest or Flutter/Dart, if it exists in `cwd`. */
+export function extraerTestFallido(salida: string, cwd: string): string | undefined {
+	const limpio = salida.replace(/\x1b\[[0-9;]*m/g, '');
+	const patrones = [
+		/^\s*(?:FAIL|❯)\s+(?:\|[^|]+\|\s+)?([^\s:]+\.(?:[cm]?[jt]sx?))/m,
+		/^FAILED\s+([^\s:]+\.py)/m,
+		/^\d+:\d+\s+\+\d+\s+-\d+:\s+([^\s:]+\.dart)/m
+	];
+	for (const patron of patrones) {
+		const m = patron.exec(limpio);
+		if (!m) continue;
+		const candidato = m[1];
+		const abs = resolve(cwd, candidato);
+		if (existsSync(abs)) return relative(cwd, abs);
+	}
+	return undefined;
+}
+
+/** Parses a positive duration string (`200ms`, `30s`, `2m`, or bare seconds) into milliseconds; undefined when invalid. */
+export function parsearDuracionMs(valor: string): number | undefined {
+	const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(valor.trim());
+	if (!m) return undefined;
+	const n = Number(m[1]);
+	if (!(n > 0)) return undefined;
+	const factor = { ms: 1, s: 1000, m: 60_000 }[m[2] ?? 's']!;
+	return Math.ceil(n * factor);
+}
+
+/** Lines with 0 hits in an LCOV report for `archivoAbs`, or undefined if the file is not in the report. */
+export function lineasSinCoberturaLcov(lcovContenido: string, archivoAbs: string, cwd: string): Set<number> | undefined {
+	let coincide = false;
+	let encontrado = false;
+	const sinCobertura = new Set<number>();
+	for (const linea of lcovContenido.split('\n')) {
+		const trimmed = linea.trim();
+		if (trimmed.startsWith('SF:')) {
+			const sf = trimmed.slice(3);
+			coincide = resolve(cwd, sf) === archivoAbs;
+			if (coincide) encontrado = true;
+		} else if (trimmed === 'end_of_record') {
+			coincide = false;
+		} else if (coincide && trimmed.startsWith('DA:')) {
+			const [num, hits] = trimmed.slice(3).split(',').map(Number);
+			if (Number.isInteger(num) && hits === 0) sinCobertura.add(num);
+		}
+	}
+	return encontrado ? sinCobertura : undefined;
 }
 
 export function aplicarMutante(codigo: string, mutante: Mutante): string {
@@ -287,22 +392,45 @@ function copiasDelProyecto(raiz: string, n: number, excluida: string | undefined
 interface Corrida {
 	status: number | null;
 	senal?: (typeof INTERRUPCIONES)[number];
+	timeout?: boolean;
 	salida: string;
+	duracionMs: number;
+}
+
+interface ObjetivoArchivo {
+	archivoRel: string;
+	rutaAbs: string;
+	original: string;
+	total: number;
+	reusados: number;
+	sinCobertura: { indice: number; mutante: Mutante }[];
+	porCorrer: { indice: number; mutante: Mutante }[];
+	huella: (m: Mutante) => string;
+	relacionados: string[];
+	ultimoAsesino?: string;
+	hechos: number;
+	muertos: number;
+	vivos: number;
 }
 
 export async function main(args: string[]): Promise<number> {
 	const cwd = process.cwd();
-	let archivoRel: string | undefined;
+	const archivosRel: string[] = [];
 	let maxMutantes: number | undefined;
 	let testCmdOverride: string | undefined;
 	let desde: string | undefined;
 	let fresca = false;
+	let skipBaseline = false;
 	let workers = 1;
+	let timeoutMs: number | undefined;
+	let lcovRuta: string | undefined;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		if (arg === '--fresh') {
 			fresca = true;
+		} else if (arg === '--skip-baseline') {
+			skipBaseline = true;
 		} else if (arg === '--workers') {
 			const valor = args[++i] ?? '';
 			if (!/^\d+$/.test(valor) || Number(valor) < 1) {
@@ -310,6 +438,16 @@ export async function main(args: string[]): Promise<number> {
 				return 1;
 			}
 			workers = Number(valor);
+		} else if (arg === '--timeout') {
+			const valor = args[++i] ?? '';
+			const parsed = parsearDuracionMs(valor);
+			if (parsed === undefined) {
+				console.error(`bdd-pipeline mutate: --timeout espera una duración positiva (ej. 30s, 500ms, 2m), no «${valor}»`);
+				return 1;
+			}
+			timeoutMs = parsed;
+		} else if (arg === '--lcov' && i + 1 < args.length) {
+			lcovRuta = args[++i];
 		} else if (arg === '--max' && i + 1 < args.length) {
 			maxMutantes = Number.parseInt(args[++i], 10);
 		} else if (arg === '--since' && i + 1 < args.length) {
@@ -317,19 +455,31 @@ export async function main(args: string[]): Promise<number> {
 		} else if (arg === '--test-command' && i + 1 < args.length) {
 			testCmdOverride = args[++i];
 		} else if (!arg.startsWith('--')) {
-			archivoRel = arg;
+			archivosRel.push(arg);
 		}
 	}
 
-	if (!archivoRel) {
-		console.error('uso: bdd-pipeline mutate <archivo> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>]');
+	if (archivosRel.length === 0) {
+		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>]');
 		return 1;
 	}
 
-	const rutaAbs = isAbsolute(archivoRel) ? archivoRel : resolve(cwd, archivoRel);
-	if (!existsSync(rutaAbs)) {
-		console.error(`bdd-pipeline mutate: el archivo ${archivoRel} no existe`);
-		return 1;
+	for (const rel of archivosRel) {
+		const abs = isAbsolute(rel) ? rel : resolve(cwd, rel);
+		if (!existsSync(abs)) {
+			console.error(`bdd-pipeline mutate: el archivo ${rel} no existe`);
+			return 1;
+		}
+	}
+
+	let lcovContenido: string | undefined;
+	if (lcovRuta !== undefined) {
+		const lcovAbs = isAbsolute(lcovRuta) ? lcovRuta : resolve(cwd, lcovRuta);
+		if (!existsSync(lcovAbs)) {
+			console.error(`bdd-pipeline mutate: el archivo lcov ${lcovRuta} no existe`);
+			return 1;
+		}
+		lcovContenido = readFileSync(lcovAbs, 'utf8');
 	}
 
 	const raiz = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
@@ -348,7 +498,7 @@ export async function main(args: string[]): Promise<number> {
 	const { comando: testCommand, reconocido } = conCorteAlPrimerFallo(comandoEscrito);
 	// One line per mutant for the orchestrator's Monitor (bdd-pipeline follow), only where the pipeline keeps its tmp dir.
 	const progreso = config ? join(cwd, config.paths.tmp, 'progreso.log') : undefined;
-	const anotar = (mensaje: string) => {
+	const anotarArchivo = (archivoRel: string, mensaje: string) => {
 		if (progreso && existsSync(dirname(progreso))) appendFileSync(progreso, `${new Date().toTimeString().slice(0, 5)} mutate ${archivoRel}: ${mensaje}\n`);
 	};
 
@@ -364,146 +514,261 @@ export async function main(args: string[]): Promise<number> {
 		if (restaurada) console.log(`bdd-pipeline mutate: restauré ${relative(cwd, restaurada.archivo)}, que quedó mutado por una corrida anterior (pid ${restaurada.pid})`);
 	}
 
-	const original = readFileSync(rutaAbs, 'utf8');
-	let candidatos = generarMutantes(original);
 	// In a pipeline project the gate measures what the feature changed: without --since, so does a manual run.
 	if (desde === undefined && config) {
 		usar(config);
 		desde = commitBaseDeLaFeature();
 		if (desde) console.log(`Líneas cambiadas desde ${desde.slice(0, 7)} (base de la feature)`);
 	}
-	if (desde !== undefined) {
-		const cambios = lineasCambiadas(rutaAbs, desde, cwd);
-		if ('error' in cambios) {
-			console.error(`bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${desde}: ${cambios.error}`);
-			return 1;
+
+	const muertosRuta = tmp ? join(tmp, 'mutantes-muertos.json') : undefined;
+	const muertosAntes = muertosRuta ? leerMuertos(muertosRuta) : new Set<string>();
+
+	const objetivos: ObjetivoArchivo[] = [];
+	for (const archivoRel of archivosRel) {
+		const rutaAbs = isAbsolute(archivoRel) ? archivoRel : resolve(cwd, archivoRel);
+		const original = readFileSync(rutaAbs, 'utf8');
+		let candidatos = generarMutantes(original);
+		if (desde !== undefined) {
+			const cambios = lineasCambiadas(rutaAbs, desde, cwd);
+			if ('error' in cambios) {
+				console.error(`bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${desde}: ${cambios.error}`);
+				return 1;
+			}
+			candidatos = candidatos.filter((m) => cambios.lineas.has(m.linea));
+			if (candidatos.length === 0) {
+				if (archivosRel.length === 1) {
+					console.log(`\nbdd-pipeline mutate: no hay sitios de mutación en las líneas de ${archivoRel} cambiadas desde ${desde}.\n`);
+					return 0;
+				}
+				continue;
+			}
 		}
-		candidatos = candidatos.filter((m) => cambios.lineas.has(m.linea));
+		if (maxMutantes !== undefined && maxMutantes > 0) {
+			candidatos = candidatos.slice(0, maxMutantes);
+		}
 		if (candidatos.length === 0) {
-			console.log(`\nbdd-pipeline mutate: no hay sitios de mutación en las líneas de ${archivoRel} cambiadas desde ${desde}.\n`);
-			return 0;
+			if (archivosRel.length === 1) {
+				console.log(`\nbdd-pipeline mutate: no se encontraron sitios de mutación en ${archivoRel}.\n`);
+				return 0;
+			}
+			continue;
 		}
-	}
-	if (maxMutantes !== undefined && maxMutantes > 0) {
-		candidatos = candidatos.slice(0, maxMutantes);
+		const huella = huellasDeMutantes(original, relative(cwd, rutaAbs), testCommand);
+		const reusados = fresca ? [] : candidatos.filter((m) => muertosAntes.has(huella(m)));
+		const restantes = candidatos.filter((m) => !reusados.includes(m));
+		const lineasNoCubiertas = lcovContenido !== undefined ? lineasSinCoberturaLcov(lcovContenido, rutaAbs, cwd) : undefined;
+		const sinCobertura: { indice: number; mutante: Mutante }[] = [];
+		const porCorrer: { indice: number; mutante: Mutante }[] = [];
+		restantes.forEach((mutante, indice) => {
+			if (lineasNoCubiertas?.has(mutante.linea)) sinCobertura.push({ indice, mutante });
+			else porCorrer.push({ indice, mutante });
+		});
+		objetivos.push({
+			archivoRel,
+			rutaAbs,
+			original,
+			total: candidatos.length,
+			reusados: reusados.length,
+			sinCobertura,
+			porCorrer,
+			huella,
+			relacionados: testsRelacionados(cwd, archivoRel),
+			hechos: sinCobertura.length,
+			muertos: reusados.length,
+			vivos: sinCobertura.length
+		});
 	}
 
-	if (candidatos.length === 0) {
-		console.log(`\nbdd-pipeline mutate: no se encontraron sitios de mutación en ${archivoRel}.\n`);
+	if (objetivos.length === 0) {
+		console.log(`\nbdd-pipeline mutate: no se encontraron sitios de mutación.\n`);
 		return 0;
 	}
 
-	// The kills of earlier runs, kept in the pipeline's tmp dir: a killed mutant whose block and test command are unchanged is not run again.
-	const muertosRuta = tmp ? join(tmp, 'mutantes-muertos.json') : undefined;
-	const muertosAntes = muertosRuta ? leerMuertos(muertosRuta) : new Set<string>();
-	const huella = huellasDeMutantes(original, relative(cwd, rutaAbs), testCommand);
-	const reusados = fresca ? [] : candidatos.filter((m) => muertosAntes.has(huella(m)));
-	const total = candidatos.length;
-	candidatos = candidatos.filter((m) => !reusados.includes(m));
+	const totalSitios = objetivos.reduce((s, o) => s + o.total, 0);
+	const totalReusados = objetivos.reduce((s, o) => s + o.reusados, 0);
+	const totalSinCobertura = objetivos.reduce((s, o) => s + o.sinCobertura.length, 0);
+	const etiquetaArchivos = archivosRel.length === 1 ? archivosRel[0] : `${objetivos.length} archivos (${objetivos.map((o) => o.archivoRel).join(', ')})`;
 
-	console.log(`\n--- Mutación Nativa bdd-pipeline (${archivoRel}) ---`);
-	console.log(`Sitios identificados: ${total}`);
-	if (reusados.length > 0) console.log(`Ya muertos en una corrida anterior: ${reusados.length} (no se repiten)`);
+	console.log(`\n--- Mutación Nativa bdd-pipeline (${etiquetaArchivos}) ---`);
+	console.log(`Sitios identificados: ${totalSitios}`);
+	if (totalReusados > 0) console.log(`Ya muertos en una corrida anterior: ${totalReusados} (no se repiten)`);
+	if (totalSinCobertura > 0) console.log(`Sin cobertura (lcov): ${totalSinCobertura} sobrevivientes sin correr la suite`);
 	console.log(`Comando de test: ${testCommand}\n`);
 	if (!reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${comandoEscrito}»: cada mutante corre la suite entera\n`);
 
-	let muertos = reusados.length;
-	const sobrevivientes: { indice: number; mutante: Mutante }[] = [];
-	let corte: { codigo: number; motivo: string } | undefined;
+	const trabajos: { objetivoIdx: number; objetivo: ObjetivoArchivo; indice: number; mutante: Mutante }[] = [];
+	objetivos.forEach((objetivo, objetivoIdx) => {
+		for (const item of objetivo.porCorrer) trabajos.push({ objetivoIdx, objetivo, indice: item.indice, mutante: item.mutante });
+	});
+
+	let muertos = totalReusados;
+	const sobrevivientes: { objetivoIdx: number; archivoRel: string; indice: number; mutante: Mutante; sinCobertura?: boolean }[] = [];
+	objetivos.forEach((objetivo, objetivoIdx) => {
+		for (const item of objetivo.sinCobertura) {
+			sobrevivientes.push({ objetivoIdx, archivoRel: objetivo.archivoRel, indice: item.indice, mutante: item.mutante, sinCobertura: true });
+		}
+	});
+	let corte: { codigo: number; motivo: string; archivoRel: string } | undefined;
 	const limite = plazo();
 	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
 	const ignorar = () => {};
 	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
 
-	const correrSuite = (dir: string) =>
+	const correrComando = (dir: string, cmd: string, limiteMs?: number) =>
 		new Promise<Corrida>((resolver) => {
-			const hijo = spawn('bash', ['-c', testCommand], { cwd: dir });
+			const inicio = Date.now();
+			const hijo = spawn('bash', ['-c', cmd], { cwd: dir, detached: true });
 			let salida = '';
+			let expiro = false;
 			hijo.stdout.on('data', (d) => (salida += d));
 			hijo.stderr.on('data', (d) => (salida += d));
-			hijo.on('close', (status, signal) => resolver({ status, senal: INTERRUPCIONES.find((s) => s === signal), salida }));
+			const temporizador =
+				limiteMs === undefined
+					? undefined
+					: setTimeout(() => {
+							expiro = true;
+							try {
+								if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
+							} catch {
+								hijo.kill('SIGKILL');
+							}
+						}, limiteMs);
+			hijo.on('close', (status, signal) => {
+				if (temporizador) clearTimeout(temporizador);
+				resolver({
+					status,
+					senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
+					timeout: expiro || undefined,
+					salida,
+					duracionMs: Date.now() - inicio
+				});
+			});
 		});
-	const interrumpido = (senal: string) => ({ codigo: 128 + constants.signals[senal as (typeof INTERRUPCIONES)[number]], motivo: `interrumpido por ${senal}` });
+	const interrumpido = (senal: string, archivoRel: string) => ({
+		codigo: 128 + constants.signals[senal as (typeof INTERRUPCIONES)[number]],
+		motivo: `interrumpido por ${senal}`,
+		archivoRel
+	});
 
-	const liberarRegistro = tmp ? registrarMutacion(tmp, rutaAbs, original) : () => {};
+	let liberarRegistro: () => void = () => {};
+	let registradoAbs: string | undefined;
+	const registrarSiCambia = (objetivo: ObjetivoArchivo) => {
+		if (!tmp || registradoAbs === objetivo.rutaAbs) return;
+		liberarRegistro();
+		liberarRegistro = registrarMutacion(tmp, objetivo.rutaAbs, objetivo.original);
+		registradoAbs = objetivo.rutaAbs;
+	};
+	if (objetivos.length === 1) registrarSiCambia(objetivos[0]);
+
 	let copias: { dirs: string[]; borrar: () => void } | undefined;
 	try {
 		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
 		// With every mutant already killed there is nothing to measure, so the suite does not run either.
-		const base = sinTiempo(limite) || candidatos.length === 0 ? undefined : await correrSuite(cwd);
-		if (base?.senal) corte = interrumpido(base.senal);
+		const base = skipBaseline || sinTiempo(limite) || trabajos.length === 0 ? undefined : await correrComando(cwd, testCommand);
+		if (base?.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
 		else if (base && base.status !== 0) {
 			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
 			console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
 			return 1;
 		}
+		const limiteMutanteMs = timeoutMs ?? (base ? Math.max(30_000, base.duracionMs * 5) : undefined);
 
 		// One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root.
-		const lugares = [{ cwd, archivo: rutaAbs }];
-		if (workers > 1 && !corte && !sinTiempo(limite) && candidatos.length > 1) {
-			const top = raiz.stdout.trim();
-			copias = copiasDelProyecto(top, Math.min(workers, candidatos.length), tmp ? resolve(tmp) : undefined);
-			lugares.splice(0, 1, ...copias.dirs.map((dir) => ({ cwd: join(dir, relative(top, cwd)), archivo: join(dir, relative(top, rutaAbs)) })));
+		const top = raiz.status === 0 ? raiz.stdout.trim() : cwd;
+		const lugares: { dir: string; raizCopia?: string }[] = [{ dir: cwd }];
+		if (workers > 1 && !corte && !sinTiempo(limite) && trabajos.length > 1) {
+			copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined);
+			lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
 		}
+
 		let siguiente = 0;
-		let hechos = 0;
-		const trabajar = async (lugar: { cwd: string; archivo: string }) => {
-			while (!corte && siguiente < candidatos.length) {
+		let hechosTotales = 0;
+		const trabajar = async (lugar: { dir: string; raizCopia?: string }) => {
+			while (!corte && siguiente < trabajos.length) {
 				if (sinTiempo(limite)) {
-					corte ??= { codigo: CODIGO_SIN_TIEMPO, motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${hechos} de ${candidatos.length} mutantes` };
+					const actual = trabajos[siguiente]?.objetivo ?? objetivos[0];
+					corte ??= {
+						codigo: CODIGO_SIN_TIEMPO,
+						motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${hechosTotales} de ${trabajos.length} mutantes`,
+						archivoRel: actual.archivoRel
+					};
 					return;
 				}
-				const indice = siguiente++;
-				const mutante = candidatos[indice];
-				writeFileSync(lugar.archivo, aplicarMutante(original, mutante));
-				const r = await correrSuite(lugar.cwd);
-				writeFileSync(lugar.archivo, original);
+				const trabajo = trabajos[siguiente++];
+				const { objetivo, indice, mutante } = trabajo;
+				const archivoEnLugar = lugar.raizCopia ? join(lugar.raizCopia, relative(top, objetivo.rutaAbs)) : objetivo.rutaAbs;
+				if (!lugar.raizCopia) registrarSiCambia(objetivo);
+
+				writeFileSync(archivoEnLugar, aplicarMutante(objetivo.original, mutante));
+
+				// Two-phase execution: try the last killer or stem-matching test file(s) first; fall back to the full suite on green.
+				const rapidos = objetivo.ultimoAsesino ? [objetivo.ultimoAsesino] : objetivo.relacionados;
+				const rapido = comandoRapido(testCommand, rapidos);
+				let r: Corrida | undefined;
+				if (rapido) {
+					const intento = await correrComando(lugar.dir, rapido, limiteMutanteMs);
+					if (intento.senal || intento.timeout || intento.status !== 0) r = intento;
+				}
+				if (!r) {
+					r = await correrComando(lugar.dir, testCommand, limiteMutanteMs);
+					if (!r.senal && !r.timeout && r.status !== 0) {
+						const asesino = extraerTestFallido(r.salida, lugar.dir);
+						if (asesino) objetivo.ultimoAsesino = asesino;
+					}
+				}
+
+				writeFileSync(archivoEnLugar, objetivo.original);
 				if (r.senal) {
-					corte ??= interrumpido(r.senal);
+					corte ??= interrumpido(r.senal, objetivo.archivoRel);
 					return;
 				}
-				hechos++;
-				if (r.status !== 0) {
+				hechosTotales++;
+				objetivo.hechos++;
+				if (r.timeout || r.status !== 0) {
 					muertos++;
-					process.stdout.write('.');
+					objetivo.muertos++;
+					process.stdout.write(r.timeout ? 'T' : '.');
 					if (muertosRuta) {
-						muertosAntes.add(huella(mutante));
+						muertosAntes.add(objetivo.huella(mutante));
 						writeFileSync(muertosRuta, JSON.stringify([...muertosAntes]));
 					}
 				} else {
-					sobrevivientes.push({ indice, mutante });
+					objetivo.vivos++;
+					sobrevivientes.push({ objetivoIdx: trabajo.objetivoIdx, archivoRel: objetivo.archivoRel, indice, mutante });
 					process.stdout.write('S');
 				}
-				anotar(`${reusados.length + hechos}/${total} mutantes (${muertos} muertos, ${sobrevivientes.length} vivos)`);
+				anotarArchivo(objetivo.archivoRel, `${objetivo.reusados + objetivo.hechos}/${objetivo.total} mutantes (${objetivo.muertos} muertos, ${objetivo.vivos} vivos)`);
 			}
 		};
 		await Promise.all(lugares.map(trabajar));
 		console.log('\n');
 	} finally {
-		// Restauración GARANTIZADA del archivo original
-		writeFileSync(rutaAbs, original);
+		// Restauración GARANTIZADA de todos los archivos originales
+		for (const objetivo of objetivos) writeFileSync(objetivo.rutaAbs, objetivo.original);
 		copias?.borrar();
 		liberarRegistro();
 		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
 	}
 	if (corte) {
-		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${archivoRel}`);
+		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${corte.archivoRel}`);
 		return corte.codigo;
 	}
-	sobrevivientes.sort((a, b) => a.indice - b.indice);
+	sobrevivientes.sort((a, b) => a.objetivoIdx - b.objetivoIdx || a.indice - b.indice);
 
-	const score = Math.round((muertos / total) * 100);
+	const score = Math.round((muertos / totalSitios) * 100);
 
 	console.log('--------------------------------------------------');
-	console.log(`Total mutantes:    ${total}`);
+	console.log(`Total mutantes:    ${totalSitios}`);
 	console.log(`Muertos (killed):  ${muertos}`);
 	console.log(`Vivos (survived):  ${sobrevivientes.length}`);
 	console.log(`Score de mutación: ${score}%\n`);
 
 	if (sobrevivientes.length > 0) {
 		console.log('Mutantes SOBREVIVIENTES (huecos en los tests):');
-		for (const { mutante } of sobrevivientes) {
-			console.log(`  ✗ ${archivoRel}:${mutante.linea}  ${mutante.etiqueta} ('${mutante.original}' -> '${mutante.reemplazo}')`);
+		for (const { archivoRel, mutante, sinCobertura } of sobrevivientes) {
+			const nota = sinCobertura ? ' [sin cobertura]' : '';
+			console.log(`  ✗ ${archivoRel}:${mutante.linea}  ${mutante.etiqueta} ('${mutante.original}' -> '${mutante.reemplazo}')${nota}`);
 		}
 		console.log('\nResultado: MUTACIÓN FALLA — cubrí los mutantes sobrevivientes con tests.\n');
 		return 1;

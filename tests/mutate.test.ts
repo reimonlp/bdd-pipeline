@@ -580,4 +580,185 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(r.stdout).toContain('Sitios identificados: 4');
 		});
 	});
+
+	describe('killer-first two-phase test selection', () => {
+		function runnerConLog(): void {
+			const ruta = join(proyecto, 'bin', 'vitest');
+			// Logs every invocation, runs the specific test file when passed, else runs all tests and prints FAIL <file>.
+			writeFileSync(
+				ruta,
+				`#!/bin/bash
+echo "$@" >> ${join(proyecto, 'args')}
+for arg in "$@"; do
+  if [ -f "$arg" ]; then
+    exec node "$arg"
+  fi
+done
+for t in tests/*.test.js; do
+  if ! node "$t"; then
+    echo " FAIL  $t"
+    exit 1
+  fi
+done
+exit 0
+`
+			);
+			chmodSync(ruta, 0o755);
+		}
+		const conRunner = (...args: string[]) => runMutateCon({ PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` }, ...args);
+		const llamadas = () => readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
+
+		it('runs the matching test file by stem first and skips the full suite when it kills the mutant', () => {
+			runnerConLog();
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			writeFileSync(join(proyecto, 'tests/math.test.js'), `const { sumar } = require('../src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+			writeFileSync(join(proyecto, 'tests/otro.test.js'), 'process.exit(0);\n');
+
+			const r = conRunner('src/math.js', '--test-command', 'vitest run --project unit');
+
+			expect(r.codigo).toBe(0);
+			// 1 baseline (full) + 2 mutants (each killed in phase 1 by tests/math.test.js, no fallback to full suite).
+			expect(llamadas()).toEqual([
+				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/math.test.js',
+				'run --bail 1 --project unit tests/math.test.js'
+			]);
+		});
+
+		it('falls back to the full suite when the fast test passes, and remembers the actual killer for later mutants', () => {
+			runnerConLog();
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			// No tests/math.test.js: killer has a different name (tests/integracion.test.js).
+			writeFileSync(join(proyecto, 'tests/integracion.test.js'), `const { sumar } = require('../src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+
+			const r = conRunner('src/math.js', '--test-command', 'vitest run --project unit');
+
+			expect(r.codigo).toBe(0);
+			// 1 baseline + mutant 1 full suite (discovers FAIL tests/integracion.test.js) + mutant 2 fast phase only!
+			expect(llamadas()).toEqual([
+				'run --bail 1 --project unit',
+				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/integracion.test.js'
+			]);
+		});
+
+		it('still catches surviving mutants via the full suite when the fast test does not kill them', () => {
+			runnerConLog();
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/compare.js'), 'function esMayor(a, b) {\n\treturn a > b;\n}\nmodule.exports = { esMayor };\n');
+			writeFileSync(join(proyecto, 'tests/compare.test.js'), `const { esMayor } = require('../src/compare.js');\nif (esMayor(10, 5) !== true) process.exit(1);\n`);
+
+			const r = conRunner('src/compare.js', '--test-command', 'vitest run --project unit');
+
+			expect(r.codigo).toBe(1);
+			// Mutant 1 (> -> >=): passes fast test, falls back to full suite, survives.
+			// Mutant 2 (return undefined): killed in fast test.
+			expect(llamadas()).toEqual([
+				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/compare.test.js',
+				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/compare.test.js'
+			]);
+		});
+	});
+
+	describe('--skip-baseline', () => {
+		it('skips the baseline suite run on the original file', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			writeFileSync(join(proyecto, 'test.js'), `require('node:fs').appendFileSync('corridas', 'x\\n');\nconst { sumar } = require('./src/math.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+
+			const r = runMutate('src/math.js', '--skip-baseline', '--test-command', 'node test.js');
+
+			expect(r.codigo).toBe(0);
+			// Only 2 mutant runs, no baseline run.
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(2);
+		});
+	});
+
+	describe('--timeout', () => {
+		it('kills a mutant that hangs past --timeout and counts it as killed', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			// Original passes fast; mutated '+' -> '-' hangs for 10s, which --timeout 200ms kills.
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`const src = require('node:fs').readFileSync('./src/math.js', 'utf8');
+if (src.includes('a - b')) { setTimeout(() => {}, 10_000); }
+else { const { sumar } = require('./src/math.js'); if (sumar(2, 2) !== 4) process.exit(1); }
+`
+			);
+
+			const inicio = Date.now();
+			const r = runMutate('src/math.js', '--timeout', '200ms', '--test-command', 'node test.js');
+			const elapsed = Date.now() - inicio;
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('Muertos (killed):  2');
+			expect(elapsed).toBeLessThan(5000);
+		});
+
+		it('refuses an invalid --timeout value', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'const x = 1 + 2;\n');
+
+			const r = runMutate('src/math.js', '--timeout', 'abc', '--test-command', 'true');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('--timeout');
+		});
+	});
+
+	describe('--lcov', () => {
+		it('marks mutants on uncovered lines as surviving immediately without running the suite', () => {
+			writeFileSync(
+				join(proyecto, 'src/calc.js'),
+				['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}', 'module.exports = { a, b };', ''].join('\n')
+			);
+			writeFileSync(join(proyecto, 'test.js'), `require('node:fs').appendFileSync('corridas', 'x\\n');\nconst { a } = require('./src/calc.js');\nif (a(1) !== 2) process.exit(1);\n`);
+			writeFileSync(
+				join(proyecto, 'lcov.info'),
+				['SF:src/calc.js', 'DA:2,1', 'DA:5,0', 'end_of_record', ''].join('\n')
+			);
+
+			const r = runMutate('src/calc.js', '--lcov', 'lcov.info', '--test-command', 'node test.js');
+
+			expect(r.codigo).toBe(1);
+			// 1 baseline + 2 mutants of line 2 only; line 5's 2 mutants skipped immediately as uncovered survivors.
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(3);
+			expect(r.stdout).toContain('Muertos (killed):  2');
+			expect(r.stdout).toContain('Vivos (survived):  2');
+			expect(r.stdout).toContain('sin cobertura');
+		});
+	});
+
+	describe('multiple files in one invocation', () => {
+		it('mutates several files with one baseline and one shared worker copy pool', () => {
+			const temporal = directorioTemporal();
+			git(proyecto, 'init', '-q');
+			writeFileSync(join(proyecto, '.gitignore'), 'tmp/\ncorridas\n');
+			writeFileSync(join(proyecto, 'src/a.js'), 'function a(x) {\n\treturn x + 1;\n}\nmodule.exports = { a };\n');
+			writeFileSync(join(proyecto, 'src/b.js'), 'function b(x) {\n\treturn x * 2;\n}\nmodule.exports = { b };\n');
+			git(proyecto, 'add', '.gitignore', 'src/a.js', 'src/b.js');
+			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`require('node:fs').appendFileSync(${JSON.stringify(join(proyecto, 'corridas'))}, 'x\\n');
+const { a } = require('./src/a.js');
+const { b } = require('./src/b.js');
+if (a(1) !== 2 || b(3) !== 6) process.exit(1);
+`
+			);
+
+			const r = runMutateCon({ TMPDIR: temporal }, 'src/a.js', 'src/b.js', '--workers', '2', '--test-command', 'node test.js');
+
+			expect(r.codigo).toBe(0);
+			// 1 shared baseline + 2 mutants of a.js + 2 mutants of b.js = 5 runs total.
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(5);
+			expect(r.stdout).toContain('Total mutantes:    4');
+			expect(r.stdout).toContain('Muertos (killed):  4');
+			expect(r.stdout).toContain('MUTACIÓN OK');
+			expect(readdirSync(temporal)).toEqual([]);
+		});
+	});
 });
+
