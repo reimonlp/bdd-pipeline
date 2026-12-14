@@ -6,7 +6,7 @@
 // Each stop that ends the subagent's turn (gate OK, a reported QUESTION or
 // BLOCKED, the block limit) is appended to <tmp>/tiempos.jsonl (see eta.ts).
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, type FSWatcher, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
@@ -35,11 +35,33 @@ function leerEntrada(texto: string): Record<string, unknown> {
 }
 
 const MINUTO_MS = 60_000;
-const CADA_SONDEO_MS = 10_000;
+const CADA_SONDEO_MS = 1_000;
 
-/** The hook is synchronous: sleep without spinning. */
-function dormir(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** Waits up to `ms` or wakes immediately if `gate.lock` changes in `tmp` (e.g. released by the other gate). */
+function esperarBloqueo(tmp: string, ms: number): Promise<void> {
+	return new Promise((resolver) => {
+		let resuelto = false;
+		let observador: FSWatcher | undefined;
+		const terminar = () => {
+			if (resuelto) return;
+			resuelto = true;
+			clearTimeout(temporizador);
+			observador?.close();
+			resolver();
+		};
+		const temporizador = setTimeout(terminar, ms);
+		try {
+			observador = watch(tmp, (_evento, archivo) => {
+				if (!archivo || archivo === 'gate.lock') terminar();
+			});
+			observador.on('error', () => {
+				observador?.close();
+				observador = undefined;
+			});
+		} catch {
+			observador = undefined;
+		}
+	});
 }
 
 const reloj = () => new Date().toTimeString().slice(0, 5);
@@ -85,7 +107,7 @@ function registrarParada(tmp: string, worktree: string, datos: Record<string, un
 	}
 }
 
-export function main(): number {
+export async function main(): Promise<number> {
 	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
 	const config = cargarConfig(archivo);
 	const proyecto = process.env.CLAUDE_PROJECT_DIR || rutaDeCheckout(config, config.paths.mainCheckout);
@@ -151,7 +173,7 @@ export function main(): number {
 				anotar(`esperando a otro gate (${dueno.role}, pid ${dueno.pid})`);
 				ultimoAviso = Date.now();
 			}
-			dormir(Number(process.env.BDD_PIPELINE_HOOK_POLL_MS) || CADA_SONDEO_MS);
+			await esperarBloqueo(tmp, Number(process.env.BDD_PIPELINE_HOOK_POLL_MS) || CADA_SONDEO_MS);
 			continue;
 		}
 		gate = correrGate();

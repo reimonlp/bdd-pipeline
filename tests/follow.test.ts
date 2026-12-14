@@ -234,4 +234,30 @@ describe('follow exits by itself when its role is released', () => {
 		expect(r.codigo).toBeNull();
 		expect(r.salida).toContain(lineas.join(''));
 	});
+
+	it('wakes immediately via fs.watch without waiting for the poll interval', async () => {
+		const pendiente = correr(['qa', '27'], 4000, { BDD_PIPELINE_FOLLOW_POLL_MS: '60000' });
+		await new Promise((r) => setTimeout(r, 300));
+		const t0 = Date.now();
+		appendFileSync(log, LIBERADO('qa'));
+		const r = await pendiente;
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain(LIBERADO('qa'));
+		expect(Date.now() - t0).toBeLessThan(2000);
+	});
+
+	it('follows a parallel role in its isolated worktree when it exists', async () => {
+		const ejemplo = configEjemplo();
+		const roles = ejemplo.roles as Record<string, unknown>;
+		config = escribirConfig(join(home, 'config-par.json'), configEjemplo({ roles: { ...roles, parallel: [['core', 'acceptance']] } }));
+		const tmpParalelo = join(home, 'Work/tareas-hogar-worktrees/pipeline-acceptance/tmp');
+		mkdirSync(tmpParalelo, { recursive: true });
+		const logParalelo = join(tmpParalelo, 'progreso.log');
+		writeFileSync(logParalelo, '10:00 acceptance: arrancando en paralelo\n');
+		writeFileSync(join(tmpParalelo, 'seguimiento-acceptance.json'), JSON.stringify({ start: Date.now(), lastUpdate: Date.now(), leido: 0 }));
+
+		const r = await correr(['acceptance', '--continuar'], 2000);
+		expect(r.salida).toContain('10:00 acceptance: arrancando en paralelo');
+	});
 });
+

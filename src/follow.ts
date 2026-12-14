@@ -20,10 +20,11 @@
 // time since the follow started), and of the chain after it. A role that stopped
 // with a QUESTION or BLOCKED after the follow started, with no news since, is
 // waiting for the user: that line replaces «sin actividad», also every 15 minutes.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, type FSWatcher, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, rutaDeCheckout } from './config.ts';
-import { avanceDelRol, corridas, type Espera, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, percentil, plazo, restante } from './eta.ts';
+import { avanceDelRol, corridas, type Espera, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, percentil, plazoPorEtapas, restante } from './eta.ts';
+import { agruparEnEtapas, grupoParaleloDe, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 
 const CADA_LECTURA_MS = 15_000;
 const CADA_RESUMEN_MS = 5 * 60_000;
@@ -55,7 +56,10 @@ export function main(args: string[]): number | void {
 		console.error(`uso: ${config.commands.follow} <rol> [minutos estimados] [--continuar]`);
 		return 1;
 	}
-	const directorio = rutaDeCheckout(config, config.roles.specification.includes(rol) ? config.paths.mainCheckout : config.paths.worktree);
+	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
+	const paralelo = !config.roles.specification.includes(rol) && grupoParaleloDe(config, rol) ? worktreeParalelo(worktree, rol) : undefined;
+	const directorio = config.roles.specification.includes(rol) ? principal : paralelo && existsSync(paralelo) ? paralelo : worktree;
 	const carpeta = join(directorio, config.paths.tmp);
 	const log = join(carpeta, 'progreso.log');
 	const anotado = join(carpeta, `seguimiento-${rol}.json`);
@@ -120,7 +124,11 @@ export function main(args: string[]): number | void {
 		return `; la suite lleva ${readFileSync(suite, 'utf8').split('✓').length - 1} tests pasados`;
 	}
 
+	let saliendo = false;
+	let observador: FSWatcher | undefined;
+
 	function mostrarNovedades(): void {
+		if (saliendo) return;
 		const texto = novedades();
 		estado.visto = Date.now();
 		if (texto !== '') {
@@ -128,7 +136,11 @@ export function main(args: string[]): number | void {
 			process.stdout.write(texto);
 		}
 		anotar();
-		if (texto !== '' && liberado(texto)) process.stdout.write('', () => process.exit(0));
+		if (texto !== '' && liberado(texto)) {
+			saliendo = true;
+			observador?.close();
+			process.stdout.write('', () => process.exit(0));
+		}
 	}
 
 	/** The hook logs this line when the role's gate passed and the role may stop: only a line read after the follow started gets here. */
@@ -152,12 +164,10 @@ export function main(args: string[]): number | void {
 		return Math.max(...momentos) || estado.lastUpdate;
 	}
 
-	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
-	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const paquete = existsSync(join(carpeta, 'paquete-actual')) ? readFileSync(join(carpeta, 'paquete-actual'), 'utf8').trim() : '';
 	const cadena = [...config.roles.specification, ...config.roles.implementation];
 	const siguen = cadena.slice(cadena.indexOf(rol) + 1);
-	const registro = () => leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp));
+	const registro = () => leerRegistro(join(principal, config.paths.tmp), join(worktree, config.paths.tmp), ...tmpsParalelos(config, worktree));
 
 	/** «; le faltan unos N min; lo que falta de la cadena: ...», by the role's active time; empty without its history. */
 	function eta(ahora: number): string {
@@ -168,7 +178,10 @@ export function main(args: string[]): number | void {
 		const falta = restante(muestras(rol), activo);
 		if (falta === undefined) return '';
 		const delRol = falta > 0 ? `le faltan unos ${falta} min` : `pasó su p90 (${percentil(muestras(rol), 0.9)} min)`;
-		return `; ${delRol}; lo que falta de la cadena: ${plazo([falta, ...siguen.map((r) => percentil(muestras(r), 0.5))], ahora)}`;
+		const etapas = agruparEnEtapas(config, [rol, ...siguen]).map((etapa) =>
+			etapa.map((r) => (r === rol ? falta : percentil(muestras(r), 0.5)))
+		);
+		return `; ${delRol}; lo que falta de la cadena: ${plazoPorEtapas(etapas, ahora)}`;
 	}
 
 	/** The role stopped for the user after the follow started, and nothing happened since. */
@@ -209,7 +222,20 @@ export function main(args: string[]): number | void {
 	borrarTemporalesHuerfanos();
 	if (continuar) {
 		mostrarNovedades();
+		if (saliendo) return;
 		resumir(true);
+	}
+	try {
+		observador = watch(carpeta, (_evento, archivo) => {
+			if (archivo && archivo !== 'progreso.log') return;
+			mostrarNovedades();
+		});
+		observador.on('error', () => {
+			observador?.close();
+			observador = undefined;
+		});
+	} catch {
+		observador = undefined;
 	}
 	setInterval(mostrarNovedades, Number(process.env.BDD_PIPELINE_FOLLOW_POLL_MS) || CADA_LECTURA_MS);
 	setInterval(resumir, CADA_RESUMEN_MS);

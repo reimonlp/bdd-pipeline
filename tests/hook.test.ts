@@ -160,6 +160,20 @@ describe('el hook con otro gate corriendo', () => {
 		expect(registro()).toContain('hook SubagentStop: gate OK, permitiendo cierre del rol');
 	});
 
+	it('wakes immediately via fs.watch when gate.lock is removed without waiting for the poll interval', async () => {
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: principal, BDD_PIPELINE_HOOK_POLL_MS: '60000' };
+		delete env.BDD_PIPELINE_CONFIG;
+		const proceso = spawn(process.execPath, [CLI, 'hook'], { cwd: principal, env });
+		proceso.stdin.end(JSON.stringify({ agent_type: 'core', agent_id: 'a1' }));
+		const salida = new Promise<number | null>((resolver) => proceso.on('close', resolver));
+		await new Promise((r) => setTimeout(r, 300));
+		const t0 = Date.now();
+		rmSync(join(worktree, 'tmp/gate.lock'), { force: true });
+		const codigo = await salida;
+		expect(codigo).toBe(0);
+		expect(Date.now() - t0).toBeLessThan(3000);
+	});
+
 	it('a real failure after the wait still counts as a block and returns the gate output', async () => {
 		writeFileSync(join(home, 'falla'), '');
 		soltarEn(300);
