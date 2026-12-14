@@ -123,7 +123,7 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		commitEn(wtUi, 'src/ui.ts', 'export const ui = 1;\n', 'ui');
 		writeFileSync(
 			join(wtAcc, 'tmp/tiempos.jsonl'),
-			`${JSON.stringify({ tipo: 'parada', rol: 'acceptance', paquete: PAQUETE, agente: 'a1', inicio: 1000, fin: 61000, estado: 'DONE', minutos: 1 })}\n`
+			`${JSON.stringify({ tipo: 'gate', rol: 'acceptance', inicio: 2000, fin: 3000, resultado: 'paso', pasos: { tests: 900 } })}\n${JSON.stringify({ tipo: 'parada', rol: 'acceptance', paquete: PAQUETE, agente: 'a1', inicio: 1000, fin: 61000, estado: 'DONE', minutos: 1, gate: { ejecuciones: [{ inicio: 2000, fin: 3000, resultado: 'paso', pasos: { tests: 900 } }], esperas: [] } })}\n`
 		);
 		writeFileSync(
 			join(wtUi, 'tmp/tiempos.jsonl'),
@@ -153,6 +153,8 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		const tiempos = readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8');
 		expect(tiempos).toContain('"rol":"acceptance"');
 		expect(tiempos).toContain('"rol":"ui"');
+		expect(tiempos).toContain(JSON.stringify({ tipo: 'gate', rol: 'acceptance', inicio: 2000, fin: 3000, resultado: 'paso', pasos: { tests: 900 } }));
+		expect(correr(['eta', 'acceptance']).salida).toContain('\n    gate 0 min (1 corridas, 0 fallidas), modelo 1 min\n');
 		expect(JSON.parse(readFileSync(join(worktree, 'tmp/gate-pasos-comunes.json'), 'utf8'))).toEqual({
 			check: 'hash-check',
 			lint: 'hash-lint'

@@ -1,6 +1,6 @@
 # Per-project tuning
 
-Most of a feature's wall time goes to the gate's mutation steps and to the roles themselves. Some savings are built in; the rest depend on the project's paths and tools, so `init` cannot guess them. Go through this section when you adopt the pipeline in a project, and again when a gate or a chain feels slow (`bdd-pipeline eta` shows which roles take longest).
+Most of a feature's wall time goes to the gate's mutation steps and to the roles themselves. Some savings are built in; the rest depend on the project's paths and tools, so `init` cannot guess them. Go through this section when you adopt the pipeline in a project, and again when a gate or a chain feels slow (`bdd-pipeline eta` shows which roles take longest and how much of each was gate, step by step).
 
 ## Built in: nothing to set
 
@@ -283,4 +283,4 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 8. Give each command step its `inputs` (point 12), and use `{{changedFiles}}` for the middle roles' tests (point 13).
 9. `batch: true` on the `mutate` step; Vitest projects add `--runner vitest` (points 14 and 15).
 10. With an LCOV report, check that `mutate` reads it (point 16); TypeScript: `tsc --incremental` (point 17).
-11. After a few features, `bdd-pipeline eta` shows the slowest roles; come back here for them.
+11. After a few features, `bdd-pipeline eta` shows the slowest roles and, in their `desglose medio` and `pasos del gate` lines, how much of their time was gate and which steps it went to; come back here for the roles whose gate share is high.

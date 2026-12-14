@@ -1191,3 +1191,71 @@ if (fs.readFileSync(p, 'utf8').trim().split('\\n').length < 2) process.exit(1);
 });
 
 
+
+describe('el gate anota cada ejecución en tmp/tiempos.jsonl, para el desglose de eta', () => {
+	const registro = () =>
+		existsSync(join(repo, 'tmp/tiempos.jsonl'))
+			? readFileSync(join(repo, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { tipo: string; rol: string; inicio: number; fin: number; resultado: string; pasos: Record<string, number> })
+			: [];
+
+	/** qa runs a slow step, a per-file step over src/*.ts, a step only for web/ and two concurrent steps. */
+	beforeEach(() => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { roles: Record<string, unknown> };
+		const steps = {
+			lento: { command: `sleep $(cat ${raiz}/espera 2>/dev/null || echo 0.3); [ ! -f ${raiz}/falla ]` },
+			'lint {{file}}': { kind: 'perChangedFile', match: '^src/.*\\.ts$', name: 'lint {{file}}', command: 'sleep 0.1 && test -f {{file}}' },
+			e2e: { command: 'true', when: { paths: ['web/'] } },
+			izq: { command: 'sleep 0.2' },
+			der: { command: 'true' }
+		};
+		config = escribirConfig(join(raiz, 'bdd-pipeline.config.json'), configEjemplo({ gate: { ...gate, steps, roles: { ...gate.roles, qa: { steps: ['lento', 'lint {{file}}', 'e2e', ['izq', 'der']] } } } }));
+		commitDeQa('src/a.ts');
+		commitDeQa('src/b.ts');
+	});
+
+	it('una ejecución que corre sus pasos: inicio, fin, resultado y el tiempo de cada paso que corrió, por su nombre en gate.steps', () => {
+		const antes = Date.now();
+		expect(correrGate().codigo).toBe(0);
+		const [ejecucion, ...resto] = registro();
+		expect(resto).toEqual([]);
+		expect(ejecucion).toMatchObject({ tipo: 'gate', rol: 'qa', resultado: 'paso' });
+		expect(Object.keys(ejecucion.pasos).sort()).toEqual(['der', 'izq', 'lento', 'lint {{file}}']);
+		expect(ejecucion.pasos.lento).toBeGreaterThanOrEqual(300);
+		expect(ejecucion.pasos['lint {{file}}']).toBeGreaterThanOrEqual(200);
+		expect(ejecucion.pasos.izq).toBeGreaterThanOrEqual(200);
+		expect(ejecucion.inicio).toBeGreaterThanOrEqual(antes);
+		expect(ejecucion.fin - ejecucion.inicio).toBeGreaterThanOrEqual(ejecucion.pasos.lento + ejecucion.pasos['lint {{file}}']);
+	});
+
+	it('el mismo commit reusa el resultado entero (reuso, sin pasos); una falla antes de los pasos o en un paso es fallo', () => {
+		expect(correrGate().codigo).toBe(0);
+		expect(correrGate().codigo).toBe(0);
+		writeFileSync(join(repo, 'src/a.ts'), 'sin commitear\n');
+		expect(correrGate().codigo).toBe(1);
+		git(repo, 'checkout', '--', 'src/a.ts');
+		writeFileSync(join(raiz, 'falla'), '');
+		commitDeQa('src/c.ts');
+		expect(correrGate().codigo).toBe(1);
+		expect(correrGate().codigo).toBe(1);
+		expect(registro().map((e) => [e.resultado, Object.keys(e.pasos)])).toEqual([
+			['paso', expect.any(Array)],
+			['reuso', []],
+			['fallo', []],
+			['fallo', ['lento']],
+			['reuso', []]
+		]);
+	});
+
+	it('sin tiempo es fallo, con los pasos hasta el corte; un gate que el bloqueo rechaza no anota nada', () => {
+		writeFileSync(join(raiz, 'espera'), '2');
+		const bin = join(raiz, 'bin');
+		const r = spawnSync(process.execPath, [CLI, 'gate', 'qa'], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, BDD_PIPELINE_DEADLINE: String(Date.now() + 1500) } });
+		expect(r.status).toBe(124);
+		expect(registro()).toMatchObject([{ resultado: 'fallo', pasos: { lento: expect.any(Number) } }]);
+		expect(Object.keys(registro()[0].pasos)).toEqual(['lento']);
+		writeFileSync(join(repo, 'tmp/gate.lock'), JSON.stringify({ pid: process.pid, role: 'core', since: Date.now() }));
+		expect(correrGate().codigo).toBe(3);
+		expect(registro()).toHaveLength(1);
+	});
+});

@@ -8,7 +8,9 @@
 // yet) do not count for acceptance. If the gate already passed on this commit
 // with this engine and this config, it does not repeat the steps
 // (<tmp>/gate-verde-<rol>; deleting that file forces a run). It logs its steps
-// in <tmp>/progreso.log. Every project fact comes from bdd-pipeline.config.json.
+// in <tmp>/progreso.log, and each execution that took the lock (start, end,
+// outcome, time of each step) in <tmp>/tiempos.jsonl for `eta`'s split. Every
+// project fact comes from bdd-pipeline.config.json.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,9 +23,12 @@ import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { contarLineasDeNumstat, evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 import { NOMBRE_DE_PLACEHOLDER } from './acceptance/dispatch.ts';
+import { anotarEvento, type EjecucionDeGate } from './eta.ts';
 
 interface Paso {
 	nombre: string;
+	/** The step's name in `gate.steps`, under which its time is recorded. */
+	clave?: string;
 	comando: string;
 	/** What an exit 0 does not guarantee: returns the problem, if any. */
 	verificar?: (salida: string) => string | undefined;
@@ -358,7 +363,7 @@ function expandirPaso(rol: string, nombre: string, paquete: string | undefined):
 		anotar(rol, `paso ${nombre} omitido: el commit no toca ${definicion.when.paths.join(', ')}`);
 		return [];
 	}
-	return pasosDe(rol, nombre, definicion, paquete);
+	return pasosDe(rol, nombre, definicion, paquete).map((paso) => ({ ...paso, clave: nombre }));
 }
 
 const MAX_PARALELOS_POR_ARCHIVO = 3;
@@ -689,14 +694,25 @@ export async function main(args: string[]): Promise<number> {
 		console.error(`GATE ${rol}: ${bloqueo.mensaje}`);
 		return CODIGO_OCUPADO;
 	}
+	const ejecucion: EjecucionDeGate = { inicio: Date.now(), fin: 0, resultado: 'fallo', pasos: {} };
 	try {
-		return await correrGate(rol);
+		const codigo = await correrGate(rol, ejecucion);
+		if (ejecucion.resultado !== 'reuso') ejecucion.resultado = codigo === 0 ? 'paso' : 'fallo';
+		return codigo;
 	} finally {
+		if (existsSync(config.paths.tmp)) anotarEvento(config.paths.tmp, { tipo: 'gate', rol, ...ejecucion, fin: Date.now() });
 		bloqueo.liberar();
 	}
 }
 
-async function correrGate(rol: string): Promise<number> {
+/** Adds a step's run time to its `gate.steps` name. */
+function medirPaso(ejecucion: EjecucionDeGate, paso: Paso, desde: number): void {
+	const clave = paso.clave ?? paso.nombre;
+	ejecucion.pasos[clave] = (ejecucion.pasos[clave] ?? 0) + (Date.now() - desde);
+}
+
+/** Runs the gate; marks `ejecucion` as `reuso` when it returns a whole recorded result and adds each step's time to it. */
+async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<number> {
 	cache = nuevaCache();
 	const paquete = paqueteActual();
 	const chequeos = (config.gate.roles[rol].checks ?? []).map((c) => VERIFICACIONES_DEL_PAQUETE[c]);
@@ -712,6 +728,7 @@ async function correrGate(rol: string): Promise<number> {
 	const verde = tmp(`gate-verde-${rol}`);
 	const actual = huella();
 	if (existsSync(verde) && readFileSync(verde, 'utf8') === actual) {
+		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya pasó en este commit, no se repite');
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
 		return 0;
@@ -721,6 +738,7 @@ async function correrGate(rol: string): Promise<number> {
 	const rojo = tmp(`gate-rojo-${rol}`);
 	const fallaAnotada = fallaDelCommit(rojo, actual);
 	if (fallaAnotada !== undefined) {
+		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya falló en este commit, no se repite');
 		console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${fallaAnotada}`);
 		return 1;
@@ -794,7 +812,10 @@ async function correrGate(rol: string): Promise<number> {
 				const [paso] = activos;
 				anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 				const restaurar = paso.crap ? guardarSnapshot() : undefined;
-				const rc = revisarResultado(paso, correr(paso.comando), restaurar);
+				const desde = Date.now();
+				const res = correr(paso.comando);
+				medirPaso(ejecucion, paso, desde);
+				const rc = revisarResultado(paso, res, restaurar);
 				if (rc !== 0) return rc;
 			} else {
 				// Fail-fast parallel group: each step runs in its own process group so the first failure cancels its siblings immediately.
@@ -813,12 +834,18 @@ async function correrGate(rol: string): Promise<number> {
 					anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
 					const restaurar = paso.crap ? guardarSnapshot() : undefined;
 					const promesa = new Promise<{ ok: boolean; salida: string; codigo: number | null }>((resolver) => {
+						const desde = Date.now();
 						const hijo = spawn('bash', ['-c', paso.comando], { detached: true });
 						if (hijo.pid !== undefined) vivos.add(hijo.pid);
 						let salida = '';
 						hijo.stdout.on('data', (d) => (salida += String(d)));
 						hijo.stderr.on('data', (d) => (salida += String(d)));
+						let terminado = false;
+						// 'error' can be followed by 'close': the step ends once.
 						const terminar = (codigo: number | null) => {
+							if (terminado) return;
+							terminado = true;
+							medirPaso(ejecucion, paso, desde);
 							if (hijo.pid !== undefined) vivos.delete(hijo.pid);
 							const res = { ok: codigo === 0, salida, codigo };
 							const fallo = !res.ok || (paso.verificar !== undefined && paso.verificar(salida) !== undefined);

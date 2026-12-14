@@ -183,7 +183,7 @@ bdd-pipeline <comando> [args...]
 |  | [`abort`](docs/commands.md#cmd-abort) | Vuelve el worktree compartido a la base de integración. |
 | **Seguir el avance** | [`follow`](docs/commands.md#cmd-follow) | Muestra el avance de un rol para un Monitor; termina cuando pasa su gate. |
 |  | [`status`](docs/commands.md#cmd-status) | Muestra la feature activa, el avance de cada rol, los gates y la ETA. |
-|  | [`eta`](docs/commands.md#cmd-eta) | Compara las estimaciones con las ejecuciones medidas. |
+|  | [`eta`](docs/commands.md#cmd-eta) | Compara las estimaciones con las ejecuciones medidas y separa en cada una el tiempo del gate y el del modelo. |
 | **Verificar el trabajo** | [`gate`](docs/commands.md#cmd-gate) | Ejecuta el gate de un rol: `GATE <rol>: OK` o el primer paso que falla. |
 |  | [`hook`](docs/commands.md#cmd-hook) | El hook `SubagentStop`: ejecuta el gate donde trabajó el rol. |
 |  | [`audit`](docs/commands.md#cmd-audit) | Audita los 7 checkpoints de calidad (C1-C7) de un paquete. |

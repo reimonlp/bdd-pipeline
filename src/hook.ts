@@ -4,14 +4,15 @@
 // which keeps working. After hook.maxBlocks blocks of the same subagent it lets
 // it stop, to avoid a loop; the orchestrator sees the failure when verifying.
 // Each stop that ends the subagent's turn (gate OK, a reported QUESTION or
-// BLOCKED, the block limit) is appended to <tmp>/tiempos.jsonl (see eta.ts).
+// BLOCKED, the block limit) is appended to <tmp>/tiempos.jsonl (see eta.ts),
+// and so is each wait for the gate lock held by another role's gate.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, type FSWatcher, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
-import { anotarEvento, corridas, type Estado, inicioDelTranscript, leerRegistro, minutos, type Parada } from './eta.ts';
+import { anotarEvento, corridas, datosDeGate, type Estado, inicioDelTranscript, leerMediciones, leerRegistro, minutos, type Parada } from './eta.ts';
 import { grupoParaleloDe, worktreeParalelo } from './paralelo.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -86,7 +87,7 @@ function estadoDelMensaje(mensaje: string | undefined): Estado | undefined {
 	return estado as Estado | undefined;
 }
 
-/** Appends the stop to the timing record; a DONE stop also carries its run's active minutes, waits and estimate. Never fails the hook. */
+/** Appends the stop to the timing record; a DONE stop also carries its run's active minutes, waits, estimate and gate data. Never fails the hook. */
 function registrarParada(tmp: string, worktree: string, datos: Record<string, unknown>, rol: string, agente: string, estado: Estado): void {
 	try {
 		const eventos = leerRegistro(tmp);
@@ -100,6 +101,7 @@ function registrarParada(tmp: string, worktree: string, datos: Record<string, un
 			parada.minutos = corrida.completa ? redondo(minutos(corrida.activoMs)) : null;
 			parada.esperas = redondo(minutos(corrida.esperas.reduce((suma, e) => suma + (e.hasta === undefined ? 0 : e.hasta - e.desde), 0)));
 			parada.estimado = corrida.estimado ?? null;
+			if (corrida.completa) parada.gate = datosDeGate(corrida, leerMediciones(tmp));
 		}
 		anotarEvento(tmp, parada);
 	} catch {
@@ -168,15 +170,26 @@ export async function main(): Promise<number> {
 			hijo.on('error', (err) => resolver({ status: 1, stdout: `${salida}${err.message}\n` }));
 			hijo.on('close', (status) => resolver({ status, stdout: salida }));
 		});
+	const desde = Date.now();
+	let intento = desde;
 	let gate = await correrGate();
 	// A gate refused by the lock is not a failed gate: wait for the other one (no block counted, nothing sent to the subagent) and run again.
-	const inicio = Date.now();
 	const tope = (config.hook.waitMinutes ?? 45) * MINUTO_MS;
 	let ultimoAviso = 0;
+	/** The wait for the lock, from the first refused try to the try that ran: `eta` shows it apart from the gate. */
+	const anotarEspera = (hasta: number) => {
+		try {
+			anotarEvento(tmp, { tipo: 'espera-gate', rol, inicio: desde, fin: hasta });
+		} catch {
+			// The record is for the estimates.
+		}
+	};
+	const espero = gate.status === CODIGO_OCUPADO;
 	while (gate.status === CODIGO_OCUPADO) {
 		const dueno = duenoVivo(tmp);
 		if (dueno) {
-			if (Date.now() - inicio >= tope) {
+			if (Date.now() - desde >= tope) {
+				anotarEspera(Date.now());
 				const minutos = config.hook.waitMinutes ?? 45;
 				anotar(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid})`);
 				process.stderr.write(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`);
@@ -189,8 +202,10 @@ export async function main(): Promise<number> {
 			await esperarBloqueo(tmp, Number(process.env.BDD_PIPELINE_HOOK_POLL_MS) || CADA_SONDEO_MS);
 			continue;
 		}
+		intento = Date.now();
 		gate = await correrGate();
 	}
+	if (espero) anotarEspera(intento);
 	if (gate.status === CODIGO_SIN_TIEMPO) {
 		anotar(`el gate no terminó en ${minutosDeGate} min; dejo parar al rol, el orquestador corre el gate`);
 		return 0;

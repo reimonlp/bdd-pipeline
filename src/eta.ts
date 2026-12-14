@@ -8,6 +8,12 @@
 //   transcript after its previous stop), `fin` when it stopped, `estado` why:
 //   DONE (gate OK), QUESTION or BLOCKED (a wait for the user), LIMITE (blocks
 //   exhausted, for review). A failed gate is not a stop: the role keeps working.
+//   A DONE stop also carries `gate`: the gate executions and the hook's waits for
+//   the gate lock that fell inside the run's working intervals (absent in runs
+//   recorded before the split).
+// - `gate`: written by every `bdd-pipeline gate <rol>` that took the lock: its
+//   start, end, outcome and the time of each step that ran.
+// - `espera-gate`: written by the hook after waiting for another role's gate.
 // A role's run is its stops for one package up to the DONE one: its active time
 // is the sum of its working intervals, and the gaps after a non-DONE stop are
 // waits for the user, kept apart. History older than the record still counts
@@ -49,9 +55,33 @@ export interface Parada {
 	minutos?: number | null;
 	esperas?: number;
 	estimado?: number | null;
+	/** Only on DONE of a complete run: the gate data of the run, for `eta`'s split. */
+	gate?: DatosDeGate;
 }
 
 export type Evento = Estimado | Parada;
+
+export interface Intervalo {
+	inicio: number;
+	fin: number;
+}
+
+/** `paso` and `fallo` count as gate runs; `reuso` (the whole result of the same commit reused) is gate time but not a run. */
+export type ResultadoDeGate = 'paso' | 'fallo' | 'reuso';
+
+/** One execution of a role's gate: its start, end, outcome and the ms of each `gate.steps` name that ran. */
+export interface EjecucionDeGate extends Intervalo {
+	resultado: ResultadoDeGate;
+	pasos: Record<string, number>;
+}
+
+export interface DatosDeGate {
+	ejecuciones: EjecucionDeGate[];
+	/** The hook's waits for the gate lock held by another role's gate. */
+	esperas: Intervalo[];
+}
+
+export type Medicion = (EjecucionDeGate & { tipo: 'gate'; rol: string }) | (Intervalo & { tipo: 'espera-gate'; rol: string });
 
 export interface Espera {
 	rol: string;
@@ -74,27 +104,48 @@ export interface Corrida {
 	hasta?: number;
 }
 
-export function anotarEvento(tmp: string, evento: Evento): void {
+export function anotarEvento(tmp: string, evento: Evento | Medicion): void {
 	mkdirSync(tmp, { recursive: true });
 	appendFileSync(join(tmp, REGISTRO), `${JSON.stringify(evento)}\n`);
 }
 
-/** The events of every record given, oldest first; a line that is not an event is skipped. */
-export function leerRegistro(...tmps: string[]): Evento[] {
-	const eventos: Evento[] = [];
+/** The parsed lines of every record given; a line that is not JSON is skipped. */
+function lineasDelRegistro(tmps: string[]): { tipo?: unknown }[] {
+	const lineas: { tipo?: unknown }[] = [];
 	for (const tmp of new Set(tmps)) {
 		const ruta = join(tmp, REGISTRO);
 		if (!existsSync(ruta)) continue;
 		for (const linea of readFileSync(ruta, 'utf8').split('\n')) {
 			try {
-				const evento = JSON.parse(linea) as Evento;
-				if (evento.tipo === 'estimado' || evento.tipo === 'parada') eventos.push(evento);
+				const valor = JSON.parse(linea);
+				if (valor !== null && typeof valor === 'object') lineas.push(valor);
 			} catch {
 				// A half-written or foreign line.
 			}
 		}
 	}
+	return lineas;
+}
+
+/** The events of every record given, oldest first; a line that is not an event is skipped. */
+export function leerRegistro(...tmps: string[]): Evento[] {
+	const eventos = lineasDelRegistro(tmps).filter((l): l is Evento => l.tipo === 'estimado' || l.tipo === 'parada');
 	return eventos.sort((a, b) => momentoDe(a) - momentoDe(b));
+}
+
+/** The gate executions and the hook's waits for the gate lock of every record given. */
+export function leerMediciones(...tmps: string[]): Medicion[] {
+	return lineasDelRegistro(tmps).filter((l): l is Medicion => l.tipo === 'gate' || l.tipo === 'espera-gate');
+}
+
+/** The gate data of a run: the role's gate executions and lock waits that started inside one of its working intervals. */
+export function datosDeGate(corrida: Corrida, mediciones: Medicion[]): DatosDeGate {
+	const tramos = corrida.paradas.flatMap((p) => (p.inicio === null ? [] : [{ inicio: p.inicio, fin: p.fin }]));
+	const propias = mediciones.filter((m) => m.rol === corrida.rol && tramos.some((t) => t.inicio <= m.inicio && m.inicio <= t.fin));
+	return {
+		ejecuciones: propias.flatMap((m) => (m.tipo === 'gate' ? [{ inicio: m.inicio, fin: m.fin, resultado: m.resultado, pasos: m.pasos }] : [])),
+		esperas: propias.flatMap((m) => (m.tipo === 'espera-gate' ? [{ inicio: m.inicio, fin: m.fin }] : []))
+	};
 }
 
 const momentoDe = (evento: Evento) => (evento.tipo === 'parada' ? evento.fin : evento.momento);
@@ -390,6 +441,56 @@ function lineaDeCorrida(parada: Parada & { minutos: number }): { texto: string; 
 	};
 }
 
+/** A run's split in minutes, unrounded: gate (every execution, reuses included), the hook's lock waits and its steps. */
+interface Desglose {
+	real: number;
+	gate: number;
+	esperando: number;
+	corridas: number;
+	fallidas: number;
+	pasos: Map<string, number>;
+}
+
+const sumaDeMinutos = (intervalos: Intervalo[]) => minutos(intervalos.reduce((suma, i) => suma + Math.max(0, i.fin - i.inicio), 0));
+
+function desgloseDe(parada: Parada & { minutos: number }): Desglose | undefined {
+	if (!parada.gate) return undefined;
+	const { ejecuciones, esperas } = parada.gate;
+	const corridas = ejecuciones.filter((e) => e.resultado !== 'reuso');
+	const pasos = new Map<string, number>();
+	for (const e of ejecuciones) for (const [nombre, ms] of Object.entries(e.pasos)) pasos.set(nombre, (pasos.get(nombre) ?? 0) + minutos(ms));
+	return { real: parada.minutos, gate: sumaDeMinutos(ejecuciones), esperando: sumaDeMinutos(esperas), corridas: corridas.length, fallidas: corridas.filter((e) => e.resultado === 'fallo').length, pasos };
+}
+
+/** Rule: the gate and wait parts are rounded, the model part takes the difference from the shown real (never below 0); the wait shows only when not 0. */
+function lineaDeDesglose(desglose: Desglose | undefined): string {
+	if (!desglose) return '    sin desglose';
+	const gate = Math.round(desglose.gate);
+	const esperando = Math.round(desglose.esperando);
+	const modelo = Math.max(0, Math.round(desglose.real) - gate - esperando);
+	return `    gate ${gate} min (${desglose.corridas} corridas, ${desglose.fallidas} fallidas), modelo ${modelo} min${esperando === 0 ? '' : `, esperando otro gate ${esperando} min`}`;
+}
+
+const media = (valores: number[]) => valores.reduce((a, b) => a + b, 0) / valores.length;
+
+/** Rule: the step means and the split means over the shown runs that have a split, computed before rounding; none without such runs. */
+function resumenDelDesglose(desgloses: Desglose[]): string[] {
+	if (desgloses.length === 0) return [];
+	const n = desgloses.length;
+	const nombres = [...new Set(desgloses.flatMap((d) => [...d.pasos.keys()]))];
+	const pasos = nombres.map((nombre) => ({ nombre, media: media(desgloses.map((d) => d.pasos.get(nombre) ?? 0)) })).sort((a, b) => b.media - a.media);
+	const gate = media(desgloses.map((d) => d.gate));
+	const esperando = media(desgloses.map((d) => d.esperando));
+	const real = media(desgloses.map((d) => d.real));
+	const modelo = Math.max(0, real - gate - esperando);
+	const espera = Math.round(esperando) === 0 ? '' : `, esperando otro gate ${Math.round(esperando)} min`;
+	const porcentaje = real > 0 ? Math.round((gate / real) * 100) : 0;
+	return [
+		...(pasos.length > 0 ? [`  pasos del gate, media por corrida: ${pasos.map((p) => `${p.nombre} ${Math.round(p.media)} min`).join(', ')} en ${n} corridas`] : []),
+		`  desglose medio: gate ${Math.round(gate)} min, modelo ${Math.round(modelo)} min${espera} (${porcentaje}% gate) en ${n} corridas`
+	];
+}
+
 /** `bdd-pipeline eta [rol] [--ultimas N]`: whether the estimates hit, from the DONE stops of the timing record. */
 export function main(args: string[]): number {
 	const config = cargarConfig();
@@ -407,17 +508,19 @@ export function main(args: string[]): number {
 	const medidas = eventos.filter((e): e is Parada & { minutos: number } => e.tipo === 'parada' && e.estado === 'DONE' && typeof e.minutos === 'number');
 	const salida = [`=== Estimado contra real (últimas ${ultimas} corridas por rol) ===`];
 	for (const nombre of rol ? [rol] : cadena) {
-		const lineas = medidas.filter((p) => p.rol === nombre).slice(-ultimas).map(lineaDeCorrida);
-		if (lineas.length === 0) {
+		const mostradas = medidas.filter((p) => p.rol === nombre).slice(-ultimas);
+		if (mostradas.length === 0) {
 			salida.push(`${nombre}: sin corridas medidas.`);
 			continue;
 		}
-		salida.push(`${nombre}:`, ...lineas.map((l) => l.texto));
+		const lineas = mostradas.map(lineaDeCorrida);
+		const desgloses = mostradas.map(desgloseDe);
+		salida.push(`${nombre}:`, ...lineas.flatMap((l, i) => [l.texto, lineaDeDesglose(desgloses[i])]));
 		const errores = lineas.flatMap((l) => (l.error ? [l.error] : []));
 		if (errores.length > 0) {
-			const media = (valores: number[]) => Math.round(valores.reduce((a, b) => a + b, 0) / valores.length);
-			salida.push(`  error medio: ${media(errores.map((e) => e.minutos))} min (${media(errores.map((e) => e.porcentaje))}%) en ${errores.length} corridas`);
+			salida.push(`  error medio: ${Math.round(media(errores.map((e) => e.minutos)))} min (${Math.round(media(errores.map((e) => e.porcentaje)))}%) en ${errores.length} corridas`);
 		}
+		salida.push(...resumenDelDesglose(desgloses.filter((d) => d !== undefined)));
 	}
 	console.log(salida.join('\n'));
 	return 0;

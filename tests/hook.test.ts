@@ -190,6 +190,30 @@ describe('el hook con otro gate corriendo', () => {
 		expect(registro()).toContain('hook SubagentStop: gate OK, permitiendo cierre del rol');
 	});
 
+	it('anota cuánto esperó el bloqueo, y la corrida que termina en DONE lo lleva aparte de la ejecución del gate', async () => {
+		writeFileSync(join(worktree, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/una.md\n');
+		const transcript = join(home, 'agente.jsonl');
+		writeFileSync(transcript, `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() - 60_000).toISOString() })}\n`);
+		const antes = Date.now();
+		soltarEn(500);
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: principal, BDD_PIPELINE_HOOK_POLL_MS: '50' };
+		delete env.BDD_PIPELINE_CONFIG;
+		const proceso = spawn(process.execPath, [CLI, 'hook'], { cwd: principal, env });
+		proceso.stdin.end(JSON.stringify({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript }));
+		expect(await new Promise((resolver) => proceso.on('close', resolver))).toBe(0);
+		const eventos = readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+		const espera = eventos.find((e) => e.tipo === 'espera-gate')!;
+		expect(espera).toMatchObject({ rol: 'core' });
+		expect(espera.inicio as number).toBeGreaterThanOrEqual(antes);
+		expect((espera.fin as number) - (espera.inicio as number)).toBeGreaterThanOrEqual(400);
+		const gates = eventos.filter((e) => e.tipo === 'gate');
+		expect(gates).toHaveLength(1);
+		expect(gates[0].inicio as number).toBeGreaterThanOrEqual(espera.fin as number);
+		const parada = eventos.at(-1)!;
+		expect(parada).toMatchObject({ tipo: 'parada', estado: 'DONE' });
+		expect(parada.gate).toEqual({ ejecuciones: [{ inicio: gates[0].inicio, fin: gates[0].fin, resultado: 'paso', pasos: gates[0].pasos }], esperas: [{ inicio: espera.inicio, fin: espera.fin }] });
+	});
+
 	it('wakes immediately via fs.watch when gate.lock is removed without waiting for the poll interval', async () => {
 		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: principal, BDD_PIPELINE_HOOK_POLL_MS: '60000' };
 		delete env.BDD_PIPELINE_CONFIG;
@@ -222,6 +246,7 @@ describe('el hook con otro gate corriendo', () => {
 		expect(r.stderr).toBe(`otro gate sigue corriendo tras 0.01 min (hardener, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`);
 		expect(existsSync(bloqueos())).toBe(false);
 		expect(registro()).toContain(`otro gate sigue corriendo tras 0.01 min (hardener, pid ${dueno.pid})`);
+		expect(readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8')).toMatch(/"tipo":"espera-gate","rol":"core"/);
 		expect(registro()).not.toContain('gate falló');
 	});
 
@@ -352,6 +377,35 @@ describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
 		expect(parada.esperas).toBe(0);
 	});
 
+	it('DONE lleva los datos del gate de la corrida: las ejecuciones del gate del rol dentro de sus tramos de trabajo', () => {
+		const ahora = Date.now();
+		conversacion(ahora, 10, 5);
+		const propia = { tipo: 'gate', rol: 'core', inicio: ahora - 5 * MINUTO, fin: ahora - 4 * MINUTO, resultado: 'fallo', pasos: { propio: 50_000 } };
+		anotado({ tipo: 'gate', rol: 'core', inicio: ahora - 20 * MINUTO, fin: ahora - 19 * MINUTO, resultado: 'paso', pasos: {} });
+		anotado(propia);
+		anotado({ tipo: 'gate', rol: 'acceptance', inicio: ahora - 3 * MINUTO, fin: ahora - 2 * MINUTO, resultado: 'paso', pasos: {} });
+		expect(hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() }).codigo).toBe(0);
+		const parada = registro().at(-1)!;
+		const { ejecuciones, esperas } = parada.gate as { ejecuciones: Record<string, unknown>[]; esperas: unknown[] };
+		const { tipo: _tipo, rol: _rol, ...comoEnLaParada } = propia;
+		expect(ejecuciones).toHaveLength(2);
+		expect(ejecuciones[0]).toEqual(comoEnLaParada);
+		expect(ejecuciones[1]).toMatchObject({ resultado: 'paso', pasos: { propio: expect.any(Number) } });
+		expect(ejecuciones[1].inicio as number).toBeGreaterThanOrEqual(ahora);
+		expect(esperas).toEqual([]);
+	});
+
+	it('una QUESTION o un LIMITE no llevan datos del gate; una corrida sin inicio conocido tampoco', () => {
+		writeFileSync(transcript(), 'no es json\n');
+		hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() });
+		expect(registro().at(-1)).toMatchObject({ estado: 'DONE', minutos: null });
+		expect(registro().at(-1)).not.toHaveProperty('gate');
+		conversacion(Date.now(), 3);
+		hook({ agent_type: 'core', agent_id: 'a2', agent_transcript_path: transcript(), last_assistant_message: 'STATUS: QUESTION' });
+		expect(registro().at(-1)).toMatchObject({ estado: 'QUESTION' });
+		expect(registro().at(-1)).not.toHaveProperty('gate');
+	});
+
 	it('un STATUS: QUESTION abre una espera por vos que no cuenta como trabajo cuando el rol vuelve y termina', () => {
 		writeFileSync(join(worktree, 'tmp/reporte-core.txt'), 'STATUS: QUESTION\n');
 		const reciente = new Date(Date.now() + 60_000);
@@ -386,7 +440,7 @@ describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
 		writeFileSync(join(home, 'falla'), '');
 		conversacion(Date.now(), 3);
 		expect(hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() }).codigo).toBe(2);
-		expect(registro()).toEqual([]);
+		expect(registro().filter((e) => e.tipo === 'parada')).toEqual([]);
 	});
 
 	it('al llegar al límite de bloqueos anota LIMITE (para revisión), sin commit', () => {
