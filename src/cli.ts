@@ -1,8 +1,11 @@
 // bdd-pipeline <command> [args...] — the single entry point (see docs/commands.md).
 import { enableCompileCache } from 'node:module';
+import { join } from 'node:path';
 
+// Halves the start of every command. The default directory is TMPDIR, which mutate and the tests keep clean,
+// so the cache lives next to the tool, in its gitignored node_modules/.cache, unless NODE_COMPILE_CACHE says where.
 try {
-	enableCompileCache();
+	enableCompileCache(process.env.NODE_COMPILE_CACHE || join(import.meta.dirname, '..', 'node_modules', '.cache', 'bdd-pipeline-compile'));
 } catch {
 	// Read-only or unsupported cache directory: continue without compile cache.
 }
