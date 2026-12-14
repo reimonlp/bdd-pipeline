@@ -1,27 +1,102 @@
 // bdd-pipeline generate — for each feature in `acceptance.featuresDir`: parse it
 // to IR with the APS gherkin-parser and write its entrypoint in
 // `acceptance.generatedDir`, plus the runtime module the entrypoints import.
+// Incremental: features whose content and outputs are unchanged skip parsing;
+// multiple changed features are parsed in a single Babashka process.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cargarConfig, sinTilde } from '../config.ts';
-import { generate, renderRuntime } from './generator.ts';
+import { generate, metadataNameOf, renderRuntime } from './generator.ts';
+
+interface CacheGeneracion {
+	clave: string;
+	features: Record<string, string>;
+}
+
+const sha256 = (contenido: string | Buffer) => createHash('sha256').update(contenido).digest('hex');
+
+function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffix: string, stepsModule: string): string {
+	const hash = createHash('sha256');
+	for (const modulo of ['./build.ts', './generator.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	return hash.update(JSON.stringify([featuresDir, generatedDir, generatedSuffix, stepsModule])).digest('hex');
+}
+
+function leerCache(ruta: string, clave: string): Record<string, string> {
+	try {
+		const datos = JSON.parse(readFileSync(ruta, 'utf8')) as CacheGeneracion;
+		return datos.clave === clave && datos.features && typeof datos.features === 'object' ? datos.features : {};
+	} catch {
+		return {};
+	}
+}
+
+function limpiarSobras(dir: string, permitidos: Set<string>): void {
+	if (!existsSync(dir)) return;
+	for (const nombre of readdirSync(dir)) {
+		if (!permitidos.has(nombre)) rmSync(join(dir, nombre), { recursive: true, force: true });
+	}
+}
 
 export function main(): number {
 	const config = cargarConfig();
 	const { featuresDir, generatedDir, generatedSuffix, stepsModule } = config.acceptance;
 	const irDir = join(generatedDir, 'ir');
+	const metaDir = join(generatedDir, 'metadata');
 
-	rmSync(generatedDir, { recursive: true, force: true });
 	mkdirSync(irDir, { recursive: true });
+	mkdirSync(metaDir, { recursive: true });
 
 	const features = readdirSync(featuresDir).filter((name) => name.endsWith('.feature')).sort();
+	const stems = new Set(features.map((name) => name.replace(/\.feature$/, '')));
+
+	// Remove generated files that no longer correspond to any feature in featuresDir.
+	limpiarSobras(generatedDir, new Set(['ir', 'metadata', 'runtime.ts', ...[...stems].map((s) => `${s}${generatedSuffix}`)]));
+	limpiarSobras(irDir, new Set([...stems].map((s) => `${s}.json`)));
+	limpiarSobras(metaDir, new Set([...stems].map((s) => metadataNameOf(`${featuresDir}/${s}.feature`))));
+
+	const clave = claveDeConfig(featuresDir, generatedDir, generatedSuffix, stepsModule);
+	const rutaCache = join(config.paths.tmp, 'generate-cache.json');
+	const cacheAnterior = leerCache(rutaCache, clave);
+	const cacheNuevo: Record<string, string> = {};
+
+	const pendientes: { name: string; featurePath: string; irPath: string }[] = [];
 	for (const name of features) {
-		const irPath = join(irDir, name.replace(/\.feature$/, '.json'));
-		execFileSync('bb', ['--config', sinTilde(config.tools.apsBbEdn), 'gherkin-parser', join(featuresDir, name), irPath], { stdio: 'inherit' });
+		const featurePath = join(featuresDir, name);
+		const stem = name.replace(/\.feature$/, '');
+		const irPath = join(irDir, `${stem}.json`);
+		const testPath = join(generatedDir, `${stem}${generatedSuffix}`);
+		const metaPath = join(metaDir, metadataNameOf(`${featuresDir}/${stem}.feature`));
+		const huella = sha256(readFileSync(featurePath));
+		cacheNuevo[name] = huella;
+		if (cacheAnterior[name] === huella && existsSync(irPath) && existsSync(testPath) && existsSync(metaPath)) continue;
+		pendientes.push({ name, featurePath, irPath });
+	}
+
+	if (pendientes.length === 1) {
+		const [{ featurePath, irPath }] = pendientes;
+		execFileSync('bb', ['--config', sinTilde(config.tools.apsBbEdn), 'gherkin-parser', featurePath, irPath], { stdio: 'inherit' });
+	} else if (pendientes.length > 1) {
+		const pares = pendientes.flatMap(({ featurePath, irPath }) => [featurePath, irPath]);
+		const expr = "(require '[aps.cli.gherkin-parser :as p]) (doseq [[in out] (partition 2 *command-line-args*)] (p/-main in out))";
+		execFileSync('bb', ['--config', sinTilde(config.tools.apsBbEdn), '-e', expr, ...pares], { stdio: 'inherit' });
+	}
+
+	for (const { irPath } of pendientes) {
 		generate(irPath, generatedDir, { featuresDir, generatedSuffix });
 	}
-	writeFileSync(join(generatedDir, 'runtime.ts'), renderRuntime(generatedDir, stepsModule));
+
+	const runtimePath = join(generatedDir, 'runtime.ts');
+	const runtimeTexto = renderRuntime(generatedDir, stepsModule);
+	if (!existsSync(runtimePath) || readFileSync(runtimePath, 'utf8') !== runtimeTexto) {
+		writeFileSync(runtimePath, runtimeTexto);
+	}
+
+	mkdirSync(config.paths.tmp, { recursive: true });
+	writeFileSync(rutaCache, JSON.stringify({ clave, features: cacheNuevo } satisfies CacheGeneracion));
+
 	console.log(`acceptance: ${features.length} features generados en ${generatedDir}`);
 	return 0;
 }

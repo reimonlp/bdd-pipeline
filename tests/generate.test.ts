@@ -119,4 +119,41 @@ describe.skipIf(!existsSync(APS))('generate', () => {
 		writeFileSync(join(proyecto, 'features', 'roto.feature'), 'esto no es gherkin\n');
 		expect(generar().codigo).not.toBe(0);
 	});
+
+	it('una segunda generación sin cambios en los features no vuelve a invocar bb', () => {
+		expect(generar().codigo).toBe(0);
+		const irMtimeAntes = readFileSync(join(proyecto, 'acceptance/generated/ir/saludo.json'), 'utf8');
+		const bin = join(proyecto, 'bin');
+		spawnSync('mkdir', ['-p', bin]);
+		writeFileSync(join(bin, 'bb'), '#!/bin/bash\necho "bb no debía correr" >&2\nexit 99\n');
+		spawnSync('chmod', ['+x', join(bin, 'bb')]);
+		const r = spawnSync(process.execPath, [CLI, 'generate'], {
+			cwd: proyecto,
+			encoding: 'utf8',
+			env: { ...process.env, BDD_PIPELINE_CONFIG: config, PATH: `${bin}:${process.env.PATH}` }
+		});
+		expect(r.status).toBe(0);
+		expect(readFileSync(join(proyecto, 'acceptance/generated/ir/saludo.json'), 'utf8')).toBe(irMtimeAntes);
+	});
+
+	it('cuando hay varios features nuevos o cambiados los parsea en una sola invocación de bb', () => {
+		const segundo = readFileSync(join(proyecto, 'features/saludo.feature'), 'utf8').replace('Feature: Saludo', 'Feature: Despedida');
+		writeFileSync(join(proyecto, 'features/despedida.feature'), segundo);
+		const bin = join(proyecto, 'bin');
+		const realBb = spawnSync('which', ['bb'], { encoding: 'utf8' }).stdout.trim();
+		const log = join(proyecto, 'bb-calls.log');
+		spawnSync('mkdir', ['-p', bin]);
+		writeFileSync(join(bin, 'bb'), `#!/bin/bash\necho call >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realBb)} "$@"\n`);
+		spawnSync('chmod', ['+x', join(bin, 'bb')]);
+		const r = spawnSync(process.execPath, [CLI, 'generate'], {
+			cwd: proyecto,
+			encoding: 'utf8',
+			env: { ...process.env, BDD_PIPELINE_CONFIG: config, PATH: `${bin}:${process.env.PATH}` }
+		});
+		expect(r.status).toBe(0);
+		expect(existsSync(join(proyecto, 'acceptance/generated/despedida.acceptance.test.ts'))).toBe(true);
+		expect(existsSync(join(proyecto, 'acceptance/generated/saludo.acceptance.test.ts'))).toBe(true);
+		expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(1);
+	});
 });
+

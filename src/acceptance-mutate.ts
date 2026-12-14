@@ -2,18 +2,89 @@
 // Runs the APS gherkin-mutator on one feature with the persistent runner adapter
 // (src/acceptance-runner-worker.ts) and the project's equivalence filter.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderEntrada } from './acceptance/mutation-equivalence.ts';
 import { BUNDLE_RUNTIME, ENTRADA_RUNTIME, renderEntradaRuntime } from './acceptance/mutation-runtime.ts';
 import { cargarConfig, sinTilde } from './config.ts';
 
 const ENTRADA = 'tmp/mutation-equivalence-entry.ts';
+const BUNDLE_EQ = 'tmp/mutation-equivalence.mjs';
+const CACHE_BUNDLES = 'tmp/mutation-bundles.json';
 
 const FILTRO = fileURLToPath(new URL('../clj/mutation-filter.clj', import.meta.url));
 // APS splits --runner-worker on whitespace: the bdd-pipeline path must not contain spaces.
 const WORKER = fileURLToPath(new URL('./acceptance-runner-worker.ts', import.meta.url));
+const SHIM_EQ = fileURLToPath(new URL('./acceptance/mutation-equivalence.ts', import.meta.url));
+const RUNTIME_SRC = fileURLToPath(new URL('./acceptance/runtime.ts', import.meta.url));
+
+function leerCacheBundles(): Record<string, string> {
+	try {
+		return JSON.parse(readFileSync(CACHE_BUNDLES, 'utf8')) as Record<string, string>;
+	} catch {
+		return {};
+	}
+}
+
+/** Resolves a relative TS/JS specifier to an existing file on disk, or undefined. */
+function resolverRelativo(desde: string, especificador: string): string | undefined {
+	if (!especificador.startsWith('.')) return undefined;
+	const base = resolve(dirname(desde), especificador);
+	for (const candidato of [base, `${base}.ts`, `${base}.mts`, `${base}.js`, `${base}.mjs`, join(base, 'index.ts'), join(base, 'index.js')]) {
+		if (existsSync(candidato)) return candidato;
+	}
+	return undefined;
+}
+
+/** Hashes the entry text, the internal bdd-pipeline module and every transitive local import of the project module. */
+function huellaDeBundle(entradaTexto: string, moduloProyecto: string, moduloInterno: string): string {
+	const entradaReal = existsSync(moduloProyecto)
+		? moduloProyecto
+		: ['.ts', '.mts', '.js', '.mjs'].map((ext) => `${moduloProyecto}${ext}`).find((p) => existsSync(p));
+	if (!entradaReal) return '';
+	const visitados = new Set<string>();
+	const cola = [entradaReal, moduloInterno];
+	while (cola.length > 0) {
+		const actual = cola.pop()!;
+		if (visitados.has(actual) || !existsSync(actual)) continue;
+		visitados.add(actual);
+		const texto = readFileSync(actual, 'utf8');
+		for (const m of texto.matchAll(/(?:from|import)\s*['"]([^'"]+)['"]/g)) {
+			const siguiente = resolverRelativo(actual, m[1]);
+			if (siguiente && !visitados.has(siguiente)) cola.push(siguiente);
+		}
+	}
+	const hash = createHash('sha256').update(entradaTexto);
+	for (const ruta of [...visitados].sort()) hash.update(ruta).update('\0').update(readFileSync(ruta));
+	return hash.digest('hex');
+}
+
+function empaquetarSiCambio(
+	entradaRuta: string,
+	entradaTexto: string,
+	salidaRuta: string,
+	moduloProyecto: string,
+	moduloInterno: string,
+	extraArgs: string[],
+	cache: Record<string, string>
+): number {
+	writeFileSync(entradaRuta, entradaTexto);
+	const huella = huellaDeBundle(entradaTexto, moduloProyecto, moduloInterno);
+	if (huella !== '' && existsSync(salidaRuta) && cache[salidaRuta] === huella) return 0;
+	const r = spawnSync(
+		'npx',
+		['esbuild', entradaRuta, '--bundle', '--platform=node', '--format=esm', ...extraArgs, '--log-level=warning', `--outfile=${salidaRuta}`],
+		{ stdio: 'inherit' }
+	);
+	if (r.status !== 0) return r.status ?? 1;
+	if (huella !== '' && existsSync(salidaRuta)) {
+		cache[salidaRuta] = huella;
+		writeFileSync(CACHE_BUNDLES, JSON.stringify(cache, null, '\t'));
+	}
+	return 0;
+}
 
 export function main(args: string[]): number {
 	const config = cargarConfig();
@@ -36,23 +107,16 @@ export function main(args: string[]): number {
 	// that may import without extensions): bundle both once. The bundle path is the seam
 	// mutation-filter.clj reads.
 	mkdirSync('tmp', { recursive: true });
-	writeFileSync(ENTRADA, renderEntrada(resolve(acceptance.equivalenceModule)));
-	const bundle = spawnSync(
-		'npx',
-		['esbuild', ENTRADA, '--bundle', '--platform=node', '--format=esm', '--log-level=warning', '--outfile=tmp/mutation-equivalence.mjs'],
-		{ stdio: 'inherit' }
-	);
-	if (bundle.status !== 0) return bundle.status ?? 1;
+	const cache = leerCacheBundles();
+	const eqModulo = resolve(acceptance.equivalenceModule);
+	const eqStatus = empaquetarSiCambio(ENTRADA, renderEntrada(eqModulo), BUNDLE_EQ, eqModulo, SHIM_EQ, [], cache);
+	if (eqStatus !== 0) return eqStatus;
 
 	if (acceptance.mutationRunner === 'in-process') {
 		// Bundled so the project's TypeScript (imports without extensions) loads in plain Node; its packages stay external.
-		writeFileSync(ENTRADA_RUNTIME, renderEntradaRuntime(resolve(acceptance.stepsModule)));
-		const runtime = spawnSync(
-			'npx',
-			['esbuild', ENTRADA_RUNTIME, '--bundle', '--platform=node', '--format=esm', '--packages=external', '--log-level=warning', `--outfile=${BUNDLE_RUNTIME}`],
-			{ stdio: 'inherit' }
-		);
-		if (runtime.status !== 0) return runtime.status ?? 1;
+		const stepsModulo = resolve(acceptance.stepsModule);
+		const rtStatus = empaquetarSiCambio(ENTRADA_RUNTIME, renderEntradaRuntime(stepsModulo), BUNDLE_RUNTIME, stepsModulo, RUNTIME_SRC, ['--packages=external'], cache);
+		if (rtStatus !== 0) return rtStatus;
 	}
 
 	const result = spawnSync(

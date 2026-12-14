@@ -185,6 +185,40 @@ describe('acceptance-mutate', () => {
 		const r = spawnSync('bb', ['--config', APS, '-f', FILTRO], { cwd: raiz, encoding: 'utf8', env: { ...process.env, PATH: process.env.PATH!.split(':').filter((p) => !p.startsWith(raiz)).join(':') } });
 		expect(r.stderr).toContain('--runner-worker is required');
 	});
+
+	it('reusa los bundles de esbuild cuando ni el módulo de equivalencias ni los pasos cambiaron, y los reconstruye al cambiar', () => {
+		proyectoDeAceptacion(proyecto, { mutationRunner: 'in-process' });
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'in-process' } }));
+		// Fake npx that creates the --outfile so the bundle exists on disk.
+		writeFileSync(
+			join(raiz, 'bin', 'npx'),
+			`#!/bin/bash
+printf '%s\\n' "$@" >> "${raiz}/npx.log"
+for arg in "$@"; do
+  if [[ "$arg" == --outfile=* ]]; then
+    touch "\${arg#--outfile=}"
+  fi
+done
+exit 0
+`
+		);
+		chmodSync(join(raiz, 'bin', 'npx'), 0o755);
+
+		expect(correr(['saludo.feature']).codigo).toBe(0);
+		const trasPrimera = registro('npx').length;
+		expect(trasPrimera).toBeGreaterThan(0);
+
+		// Second run with identical sources: skips esbuild completely.
+		expect(correr(['saludo.feature']).codigo).toBe(0);
+		expect(registro('npx').length).toBe(trasPrimera);
+
+		// Editing equivalence.ts invalidates only the equivalence bundle.
+		writeFileSync(join(proyecto, 'acceptance/equivalence.ts'), 'export const isEquivalent = () => false;\n');
+		expect(correr(['saludo.feature']).codigo).toBe(0);
+		const nuevas = registro('npx').slice(trasPrimera);
+		expect(nuevas).toContain('tmp/mutation-equivalence-entry.ts');
+		expect(nuevas).not.toContain('tmp/mutation-runtime-entry.ts');
+	});
 });
 
 describe('el runner worker', () => {
