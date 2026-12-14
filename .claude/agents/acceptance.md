@@ -28,5 +28,5 @@ Si para hacer tu trabajo tenés que tomar una decisión de producto que ni el pa
 
 1. **Step handlers**: regex con capturas, un handler por forma de paso; handlers literales separados solo cuando la redacción expresa un comportamiento distinto. Los handlers llaman al core directamente.
 2. **Oráculo**: cada regla nueva que entra en un Then de clasificación va a `acceptance/oracle*.ts`, reescrita desde el spec. Un filtrado de equivalentes se justifica con la regla del spec, nunca con lo que devuelve el core.
-3. **Pendientes**: quitá de `docs/pipeline/pendientes.txt` los features de esta feature.
+3. **Pendientes**: quitá de `docs/pipeline/pendientes.txt` los features de esta feature. Mientras iterás corré solo los tests generados de esos features (`npm run acceptance <archivo>`), no la suite: `bdd-pipeline gate acceptance` la corre al final.
 4. **Commit y Gate**: hacé el commit (`By acceptance.`) con árbol limpio, corré `bdd-pipeline gate acceptance` para dejar el sello verde (`tmp/gate-verde-acceptance`), y reportá. En el **cuerpo del mensaje de commit**, qué pasos (texto del patrón) y qué reglas del oráculo agregaste o cambiaste: el hardener recibe esa lista y la usa para limitar `--level full`.
