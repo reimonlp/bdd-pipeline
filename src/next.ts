@@ -40,8 +40,8 @@ function firma(rol: string): string {
 	return claude(matchModel.replace(/^claude-/, ''));
 }
 
-function git(dir: string, args: string): string {
-	return spawnSync('bash', ['-c', `git -C ${dir} ${args}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout.trim();
+function git(dir: string, ...args: string[]): string {
+	return (spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '').trim();
 }
 
 function leer(ruta: string): string | undefined {
@@ -71,17 +71,21 @@ function baseDeLaFeature(paquete: string): string {
 	const ruta = join(WORKTREE, config.paths.tmp, 'base-de-feature');
 	const [anotado, sha] = (leer(ruta) ?? '').split('\n');
 	if (sha && anotado === paquete) return sha;
-	const base = git(WORKTREE, `rev-parse ${config.branches.integration}`);
+	const base = git(WORKTREE, 'rev-parse', config.branches.integration);
 	writeFileSync(ruta, `${paquete}\n${base}\n`);
 	return base;
 }
 
 /** The feature's commit messages in the worktree, by role, in order. */
 function commitsPorRol(base: string): Map<string, string[]> {
-	const shas = git(WORKTREE, `rev-list --reverse ${base}..HEAD`).split('\n').filter(Boolean);
+	const salida = spawnSync('git', ['-C', WORKTREE, 'log', '--reverse', '--format=%B%x00', `${base}..HEAD`], {
+		encoding: 'utf8',
+		maxBuffer: 64 * 1024 * 1024
+	}).stdout ?? '';
 	const porRol = new Map<string, string[]>();
-	for (const sha of shas) {
-		const mensaje = git(WORKTREE, `log -1 --format=%B ${sha}`);
+	for (const crudo of salida.split('\0')) {
+		const mensaje = crudo.trim();
+		if (!mensaje) continue;
 		const rol = /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
 		if (rol) porRol.set(rol, [...(porRol.get(rol) ?? []), mensaje.replace(/^(By [\w-]+\.|Co-Authored-By:.*)$/gm, '').replace(/\n{3,}/g, '\n\n').trim()]);
 	}
@@ -216,9 +220,9 @@ export function main(args: string[]): number {
 	let rehechos = reabiertos(paquete, IMPLEMENTACION);
 	let pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
 	let siguiente = IMPLEMENTACION.find(pendiente);
-	let numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
-	let diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
-	let archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
+	let numstat = contarLineasDeNumstat(git(WORKTREE, 'diff', '--numstat', base, 'HEAD'));
+	let diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
+	let archivosCambiados = git(WORKTREE, 'diff', '--name-only', base, 'HEAD').split('\n').filter(Boolean);
 	const saltosFallidos = new Set<string>();
 
 	if (autoSkip) {
@@ -244,9 +248,9 @@ export function main(args: string[]): number {
 			rehechos = reabiertos(paquete, IMPLEMENTACION);
 			pendiente = (r2: string) => !hechos.has(r2) || (rehechos !== undefined && !rehechos(r2));
 			siguiente = IMPLEMENTACION.find(pendiente);
-			numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
-			diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
-			archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
+			numstat = contarLineasDeNumstat(git(WORKTREE, 'diff', '--numstat', base, 'HEAD'));
+			diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
+			archivosCambiados = git(WORKTREE, 'diff', '--name-only', base, 'HEAD').split('\n').filter(Boolean);
 		}
 	}
 

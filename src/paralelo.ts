@@ -59,13 +59,20 @@ export function existeRamaParalela(worktree: string, config: Config, rol: string
 export function commitEnRamaParalela(worktree: string, config: Config, rol: string, base: string): { sha: string; mensaje: string } | undefined {
 	if (!existeRamaParalela(worktree, config, rol)) return undefined;
 	const rama = ramaParalela(config, rol);
-	const lista = spawnSync('git', ['rev-list', '--reverse', `${base}..${rama}`], { cwd: worktree, encoding: 'utf8' });
-	if (lista.status !== 0) return undefined;
+	const r = spawnSync('git', ['log', '--reverse', '--format=%H%x1f%B%x00', `${base}..${rama}`], {
+		cwd: worktree,
+		encoding: 'utf8',
+		maxBuffer: 64 * 1024 * 1024
+	});
+	if (r.status !== 0) return undefined;
+	const firma = new RegExp(`^By ${rol}\\.$`, 'm');
 	let ultimo: { sha: string; mensaje: string } | undefined;
-	for (const sha of (lista.stdout ?? '').split('\n').filter(Boolean)) {
-		const log = spawnSync('git', ['log', '-1', '--format=%B', sha], { cwd: worktree, encoding: 'utf8' });
-		const msg = (log.stdout ?? '').trim();
-		if (new RegExp(`^By ${rol}\\.$`, 'm').test(msg)) ultimo = { sha: sha.slice(0, 7), mensaje: msg.split('\n')[0] };
+	for (const registro of (r.stdout ?? '').split('\0')) {
+		const sep = registro.indexOf('\x1f');
+		if (sep < 0) continue;
+		const sha = registro.slice(0, sep).trim();
+		const msg = registro.slice(sep + 1).trim();
+		if (firma.test(msg)) ultimo = { sha: sha.slice(0, 7), mensaje: msg.split('\n')[0] };
 	}
 	return ultimo;
 }

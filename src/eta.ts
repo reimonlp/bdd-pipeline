@@ -150,13 +150,13 @@ interface Muestra {
 	minutos: number;
 }
 
-function git(dir: string, args: string): string {
-	return spawnSync('bash', ['-c', `git -C ${dir} ${args}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout?.trim() ?? '';
+function git(dir: string, ...args: string[]): string {
+	return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout?.trim() ?? '';
 }
 
 /** History before the record: the minutes each commit of each role took, since the previous commit; long gaps are pauses, not work. */
 function muestrasDeCommits(worktree: string): Muestra[] {
-	const historia = git(worktree, 'log --reverse -n 500 --format=%ct%x09%B%x00 HEAD').split('\0');
+	const historia = git(worktree, 'log', '--reverse', '-n', '500', '--format=%ct%x09%B%x00', 'HEAD').split('\0');
 	const muestras: Muestra[] = [];
 	let anterior: number | undefined;
 	for (const commit of historia) {
@@ -331,7 +331,7 @@ export function textoDeEsperas(todas: Corrida[], paquete: string, ahora: number,
 
 /** The time of the last commit of a checkout, in ms (0 without one). */
 export function ultimoCommit(directorio: string): number {
-	return Number(git(directorio, 'log -1 --format=%ct')) * 1000 || 0;
+	return Number(git(directorio, 'log', '-1', '--format=%ct')) * 1000 || 0;
 }
 
 const USO = 'uso: bdd-pipeline eta [rol] [--ultimas N]';
