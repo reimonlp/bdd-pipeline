@@ -12,7 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
-import { comandoDeSalto, evaluarSalto } from './salto.ts';
+import { comandoDeSalto, contarLineasDeNumstat, evaluarSalto } from './salto.ts';
 import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazo, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 import { REABIERTO } from './reopen.ts';
 
@@ -212,7 +212,8 @@ export function main(args: string[]): number {
 		.filter((r) => hechos.has(r))
 		.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
 	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
-	const salto = evaluarSalto(config, siguiente, leer(join(PRINCIPAL, paquete)), git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean));
+	const numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
+	const salto = evaluarSalto(config, siguiente, leer(join(PRINCIPAL, paquete)), git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean), numstat);
 	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
 	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspaso)}`);
 	return 0;

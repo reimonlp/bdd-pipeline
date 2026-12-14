@@ -355,6 +355,19 @@ describe('next: a role that can be skipped', () => {
 		historia(HASTA_UI);
 		expect(correrPipeline(ESPECIFICADO)).toContain('ESTIMADO: cleaner sin historial.');
 	});
+
+	it('proposes the skip for maxChangedLines only when changed lines are within the limit', () => {
+		const ejemplo = configEjemplo();
+		config = escribirConfig(join(home, 'bdd-pipeline.config.json'), configEjemplo({ roles: { ...ejemplo.roles, skippable: { cleaner: { maxChangedLines: 2 } } } }));
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		historia(HASTA_UI);
+		tocar('src/lib/core/regla.ts');
+		expect(correrPipeline(ESPECIFICADO)).toContain('SALTEAR: cleaner — la feature cambió 1 líneas (máximo 2)');
+		writeFileSync(join(worktree, 'src/lib/core/regla.ts'), '1\n2\n3\n4\n');
+		git(worktree, 'add', '-A');
+		git(worktree, 'commit', '-q', '-m', `mas lineas\n\nBy ui.\n\n${FIRMA}`);
+		expect(correrPipeline(ESPECIFICADO)).not.toContain('SALTEAR');
+	});
 });
 
 describe('next --especificacion: the next feature is specified while the current one is implemented', () => {

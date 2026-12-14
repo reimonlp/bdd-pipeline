@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cargarConfig } from './config.ts';
-import { cambiados, main as gate, paqueteActual, usar } from './gate.ts';
+import { cambiados, lineasCambiadas, main as gate, paqueteActual, usar } from './gate.ts';
 import { comandoDeSalto, evaluarSalto, MARCA_DE_SALTO } from './salto.ts';
 
 function git(...args: string[]): { ok: boolean; salida: string } {
@@ -37,7 +37,7 @@ export async function main(args: string[]): Promise<number> {
 		if (!merge.ok) return no(`no se pudo mergear ${config.branches.integration}: ${merge.salida}`);
 	}
 	const paquete = paqueteActual();
-	const salto = evaluarSalto(config, rol, paquete && existsSync(paquete) ? readFileSync(paquete, 'utf8') : undefined, cambiados());
+	const salto = evaluarSalto(config, rol, paquete && existsSync(paquete) ? readFileSync(paquete, 'utf8') : undefined, cambiados(), lineasCambiadas());
 	if (!salto.saltear) return no(salto.motivo);
 	const commit = git('commit', '-q', '--allow-empty', '-m', `Saltear ${rol}: ${salto.motivo}\n\nBy ${rol}.\n\n${MARCA_DE_SALTO}`);
 	if (!commit.ok) return no(`no se pudo crear el commit: ${commit.salida}`);

@@ -168,7 +168,27 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	}
 	validarWhen(datos.gate as Record<string, unknown>);
 	validarGruposDePasos(datos.gate as Record<string, unknown>);
+	validarSkippable(datos.roles as Record<string, unknown>, datos.gate as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** Validates maxChangedLines and whenStepsPass on roles.skippable entries. */
+function validarSkippable(roles: Record<string, unknown>, gate: Record<string, unknown>): void {
+	const skippable = roles.skippable as Record<string, Record<string, unknown>> | undefined;
+	if (!skippable) return;
+	const pasos = (gate.steps ?? {}) as Record<string, unknown>;
+	for (const [rol, regla] of Object.entries(skippable)) {
+		if (!regla || typeof regla !== 'object') continue;
+		if (regla.maxChangedLines !== undefined && (!Number.isInteger(regla.maxChangedLines) || (regla.maxChangedLines as number) < 0)) {
+			throw new Error(`bdd-pipeline: roles.skippable.${rol}.maxChangedLines ${JSON.stringify(regla.maxChangedLines)} no es un entero mayor o igual a 0`);
+		}
+		if (regla.whenStepsPass !== undefined) {
+			const lista = regla.whenStepsPass;
+			if (!Array.isArray(lista) || lista.length === 0 || lista.some((p) => typeof p !== 'string' || p === '' || !Object.hasOwn(pasos, p))) {
+				throw new Error(`bdd-pipeline: roles.skippable.${rol}.whenStepsPass debe listar pasos definidos en gate.steps`);
+			}
+		}
+	}
 }
 
 /** Each parallel group inside gate.roles.<rol>.steps must be a non-empty list of non-empty step names. */

@@ -19,7 +19,7 @@ import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, plazo, sinTiempo, tomarBloqueo } fro
 import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
-import { evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
+import { contarLineasDeNumstat, evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 import { NOMBRE_DE_PLACEHOLDER } from './acceptance/dispatch.ts';
 
 interface Paso {
@@ -87,6 +87,11 @@ export function commitBaseDeLaFeature(): string | undefined {
 /** Files changed since the feature started. */
 export function cambiados(): string[] {
 	return lineas(`git diff --name-only ${baseDeLaFeature()} HEAD`);
+}
+
+/** Total added + deleted lines since the feature started. */
+export function lineasCambiadas(): number {
+	return contarLineasDeNumstat(correr(`git diff --numstat ${baseDeLaFeature()} HEAD`).salida);
 }
 
 /** Files the commit under gate changed. */
@@ -285,7 +290,16 @@ function expandirPaso(rol: string, nombre: string, paquete: string | undefined):
 function gruposDePasos(rol: string): Paso[][] {
 	const paquete = paqueteActual();
 	const grupos: Paso[][] = [];
-	for (const entrada of config.gate.roles[rol].steps) {
+	const configurados = config.gate.roles[rol].steps;
+	const yaEnGate = new Set(configurados.flatMap((e) => (Array.isArray(e) ? e : [e])));
+	const extrasDeSalto = config.roles.skippable?.[rol]?.whenStepsPass ?? [];
+	if (extrasDeSalto.length > 0 && correr('git log -1 --format=%B').salida.split('\n').includes(MARCA_DE_SALTO)) {
+		for (const nombre of extrasDeSalto) {
+			if (yaEnGate.has(nombre)) continue;
+			for (const paso of expandirPaso(rol, nombre, paquete)) grupos.push([paso]);
+		}
+	}
+	for (const entrada of configurados) {
 		if (Array.isArray(entrada)) {
 			const paralelo = entrada.flatMap((nombre) => expandirPaso(rol, nombre, paquete));
 			if (paralelo.length > 0) grupos.push(paralelo);
@@ -392,7 +406,7 @@ const VERIFICACIONES_DEL_PAQUETE: Record<Chequeo, Verificacion> = {
 function saltoInvalido(rol: string): string | undefined {
 	if (lineas('git diff --name-only HEAD~1 HEAD').length > 0) return 'el commit dice Skipped-By pero trae cambios';
 	const paquete = paqueteActual();
-	const salto = evaluarSalto(config, rol, paquete ? readFileSync(paquete, 'utf8') : undefined, cambiados());
+	const salto = evaluarSalto(config, rol, paquete ? readFileSync(paquete, 'utf8') : undefined, cambiados(), lineasCambiadas());
 	return salto.saltear ? undefined : `el commit dice Skipped-By pero el rol no se puede saltear: ${salto.motivo}`;
 }
 

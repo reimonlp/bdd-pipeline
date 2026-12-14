@@ -34,15 +34,15 @@ A compound command works when the runner is visible in one of its parts (`npm ru
 
 **Set it when:** some features never touch a role's code: a backend-only feature and the `ui` role, a feature without new domain rules and `cleaner` or `architect`.
 
-**How:** one rule per role. `emptySurface: true` skips the role when its section of the package lists no files on its «Puede editar» line. `untouched: [prefixes]` skips it when the feature changed nothing under those path prefixes.
+**How:** one rule per role. `emptySurface: true` skips the role when its section of the package lists no files on its «Puede editar» line. `untouched: [prefixes]` skips it when the feature changed nothing under those path prefixes. `maxChangedLines: N` skips it when total added + deleted lines since the feature base are at most `N`. `whenStepsPass: [steps]` lets `skip` skip the role only when those `gate.steps` pass on the current commit (useful for `cleaner` when `crapper` and `dryer` are already green, or `architect` when architectural checks already pass). Multiple conditions in one rule combine with AND.
 
 ```json
 "roles": {
 	"skippable": {
 		"core": { "emptySurface": true },
 		"ui": { "emptySurface": true },
-		"cleaner": { "untouched": ["src/lib/core/"] },
-		"architect": { "untouched": ["src/lib/core/"] }
+		"cleaner": { "whenStepsPass": ["crapper", "dryer"] },
+		"architect": { "maxChangedLines": 40, "whenStepsPass": ["test:unit"] }
 	}
 }
 ```

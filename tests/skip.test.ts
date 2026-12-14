@@ -196,3 +196,84 @@ describe('the command that skips a role', () => {
 		expect(comandoDeSalto(con({ gate: 'node scripts/gate.ts' }))).toBe('bdd-pipeline skip');
 	});
 });
+
+describe('skip: maxChangedLines and whenStepsPass', () => {
+	it('skips when changed lines are within maxChangedLines', () => {
+		configurar({ cleaner: { maxChangedLines: 5 } });
+		commit('src/lib/core/regla.ts', 'a\nb\nc\n');
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('GATE cleaner: OK');
+		expect(mensaje()).toContain('la feature cambió 3 líneas (máximo 5)');
+	});
+
+	it('refuses when changed lines exceed maxChangedLines', () => {
+		configurar({ cleaner: { maxChangedLines: 2 } });
+		commit('src/lib/core/regla.ts', 'a\nb\nc\n');
+		const antes = cabeza();
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('SALTEAR cleaner: NO — la feature cambió 3 líneas (máximo 2)');
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('gate rejects a manual Skipped-By commit when changed lines exceed maxChangedLines', () => {
+		configurar({ cleaner: { maxChangedLines: 2 } });
+		commit('src/lib/core/regla.ts', 'a\nb\nc\n');
+		git(repo, 'commit', '-q', '--allow-empty', '-m', 'Saltear cleaner: a mano\n\nBy cleaner.\n\nSkipped-By: bdd-pipeline');
+		const r = correr('gate', 'cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('la feature cambió 3 líneas (máximo 2)');
+	});
+
+	it('skips when whenStepsPass steps pass, running steps not already in the role gate', () => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		config = escribirConfig(
+			join(raiz, 'bdd-pipeline.config.json'),
+			configEjemplo({
+				roles: { ...ejemplo.roles, skippable: { cleaner: { whenStepsPass: ['extra'] } } },
+				gate: {
+					...gate,
+					steps: { ...gate.steps, propio: { command: 'npm run propio --silent' }, extra: { command: 'npm run extra --silent' } },
+					roles: { ...gate.roles, cleaner: { steps: ['propio'] } }
+				}
+			})
+		);
+		commit('src/lib/core/regla.ts', 'x\n');
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(0);
+		expect(r.salida).toContain('GATE cleaner: OK');
+		expect(mensaje()).toContain('pasan extra');
+	});
+
+	it('refuses and undoes its commit when a whenStepsPass step fails', () => {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		config = escribirConfig(
+			join(raiz, 'bdd-pipeline.config.json'),
+			configEjemplo({
+				roles: { ...ejemplo.roles, skippable: { cleaner: { whenStepsPass: ['extra'] } } },
+				gate: {
+					...gate,
+					steps: { ...gate.steps, propio: { command: 'npm run propio --silent' }, extra: { command: 'false' } },
+					roles: { ...gate.roles, cleaner: { steps: ['propio'] } }
+				}
+			})
+		);
+		commit('src/lib/core/regla.ts', 'x\n');
+		const antes = cabeza();
+		const r = saltear('cleaner');
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain('GATE cleaner: FALLA en extra');
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('rejects invalid maxChangedLines or unknown whenStepsPass step in config', () => {
+		configurar({ cleaner: { maxChangedLines: -1 } });
+		expect(saltear('cleaner').salida).toContain('maxChangedLines');
+		configurar({ cleaner: { whenStepsPass: ['inexistente'] } });
+		expect(saltear('cleaner').salida).toContain('whenStepsPass');
+	});
+});
+
