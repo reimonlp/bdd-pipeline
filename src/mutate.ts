@@ -1,10 +1,10 @@
-// bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--related] [--runner <process|vitest>]
+// bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--no-lcov] [--related] [--runner <process|vitest>]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, constants as fsConstants, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants as fsConstants, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
@@ -487,6 +487,7 @@ interface Corrida {
 	salida: string;
 	duracionMs: number;
 	fallidoArchivo?: string;
+	fallidoTest?: string;
 	vacio?: boolean;
 }
 
@@ -539,7 +540,7 @@ class ClienteVitestWorker {
 		});
 	}
 
-	async correr(archivoAbs: string, filtros?: string[], excluir?: string[], limiteMs?: number): Promise<Corrida> {
+	async correr(archivoAbs: string, filtros?: string[], excluir?: string[], limiteMs?: number, nombreTest?: string): Promise<Corrida> {
 		await this.iniciar();
 		const hijo = this.hijo!;
 		const id = ++this.seq;
@@ -574,6 +575,7 @@ class ClienteVitestWorker {
 						salida: '',
 						duracionMs: msg.duracionMs,
 						fallidoArchivo: msg.fallidoArchivo,
+						fallidoTest: msg.fallidoTest,
 						vacio: msg.vacio
 					});
 				} else if (msg.tipo === 'error' && (msg.id === undefined || msg.id === id)) {
@@ -594,7 +596,7 @@ class ClienteVitestWorker {
 			};
 			hijo.on('message', alMensaje);
 			hijo.on('close', alCerrar);
-			hijo.send({ tipo: 'correr', id, archivoAbs, filtros, excluir } satisfies MensajeAlWorker);
+			hijo.send({ tipo: 'correr', id, archivoAbs, filtros, excluir, nombreTest } satisfies MensajeAlWorker);
 		});
 	}
 
@@ -635,9 +637,32 @@ interface ObjetivoArchivo {
 	huella: (m: Mutante) => string;
 	relacionados: string[];
 	ultimoAsesino?: string;
+	ultimoAsesinoTest?: string;
 	hechos: number;
 	muertos: number;
 	vivos: number;
+}
+
+/** Auto-discovers a fresh `coverage/lcov.info` (mtime >= every target file's mtime) to skip 0-hit mutants instantly. */
+export function descubrirLcovFresco(cwd: string, top: string, archivosAbs: string[]): string | undefined {
+	const candidatos = [...new Set([join(cwd, 'coverage', 'lcov.info'), join(top, 'coverage', 'lcov.info')])];
+	let maxObjetivoMs = 0;
+	for (const abs of archivosAbs) {
+		try {
+			maxObjetivoMs = Math.max(maxObjetivoMs, statSync(abs).mtimeMs);
+		} catch {
+			return undefined;
+		}
+	}
+	for (const ruta of candidatos) {
+		if (!existsSync(ruta)) continue;
+		try {
+			if (statSync(ruta).mtimeMs >= maxObjetivoMs) return ruta;
+		} catch {
+			continue;
+		}
+	}
+	return undefined;
 }
 
 export async function main(args: string[]): Promise<number> {
@@ -653,6 +678,7 @@ export async function main(args: string[]): Promise<number> {
 	let workers = 1;
 	let timeoutMs: number | undefined;
 	let lcovRuta: string | undefined;
+	let sinLcov = false;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -684,6 +710,8 @@ export async function main(args: string[]): Promise<number> {
 				return 1;
 			}
 			timeoutMs = parsed;
+		} else if (arg === '--no-lcov') {
+			sinLcov = true;
 		} else if (arg === '--lcov' && i + 1 < args.length) {
 			lcovRuta = args[++i];
 		} else if (arg === '--max' && i + 1 < args.length) {
@@ -698,17 +726,26 @@ export async function main(args: string[]): Promise<number> {
 	}
 
 	if (archivosRel.length === 0) {
-		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--related] [--runner <process|vitest>]');
+		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--no-lcov] [--related] [--runner <process|vitest>]');
 		return 1;
 	}
 
+	const archivosAbs: string[] = [];
 	for (const rel of archivosRel) {
 		const abs = isAbsolute(rel) ? rel : resolve(cwd, rel);
 		if (!existsSync(abs)) {
 			console.error(`bdd-pipeline mutate: el archivo ${rel} no existe`);
 			return 1;
 		}
+		archivosAbs.push(abs);
 	}
+
+	const raiz = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+	if (workers > 1 && raiz.status !== 0) {
+		console.error('bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto');
+		return 1;
+	}
+	const top = raiz.status === 0 ? raiz.stdout.trim() : cwd;
 
 	let lcovContenido: string | undefined;
 	if (lcovRuta !== undefined) {
@@ -718,12 +755,9 @@ export async function main(args: string[]): Promise<number> {
 			return 1;
 		}
 		lcovContenido = readFileSync(lcovAbs, 'utf8');
-	}
-
-	const raiz = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
-	if (workers > 1 && raiz.status !== 0) {
-		console.error('bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto');
-		return 1;
+	} else if (!sinLcov) {
+		const autoLcov = descubrirLcovFresco(cwd, top, archivosAbs);
+		if (autoLcov) lcovContenido = readFileSync(autoLcov, 'utf8');
 	}
 
 	let config: ReturnType<typeof cargarConfig> | undefined;
@@ -903,7 +937,6 @@ export async function main(args: string[]): Promise<number> {
 	const clientesVitest: ClienteVitestWorker[] = [];
 	try {
 		// One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root.
-		const top = raiz.status === 0 ? raiz.stdout.trim() : cwd;
 		const noCompartir = new Set<string>(objetivos.map((o) => relative(top, o.rutaAbs)));
 		if (config) {
 			const genRel = relative(top, resolve(cwd, config.acceptance.generatedDir));
@@ -925,11 +958,12 @@ export async function main(args: string[]): Promise<number> {
 				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
 			}
 			const opciones = parsearOpcionesVitest(testCommand);
-			for (const lugar of lugares) {
-				const cliente = new ClienteVitestWorker(lugar.dir, opciones, objetivosRelAlCwd);
+			lugares.forEach((lugar, idx) => {
+				// Only worker 0 walks Vitest's module graph for related specs; workers 1..N-1 skip that startup cost.
+				const cliente = new ClienteVitestWorker(lugar.dir, opciones, idx === 0 ? objetivosRelAlCwd : []);
 				clientesVitest.push(cliente);
 				lugar.vitest = cliente;
-			}
+			});
 			await Promise.all(clientesVitest.map((c) => c.iniciar()));
 			// Merge Vitest's module-graph related specs after any stem-matched tests so indirect importers run in phase 1 too.
 			const descubiertos = clientesVitest[0]?.relacionados ?? {};
@@ -988,19 +1022,31 @@ export async function main(args: string[]): Promise<number> {
 
 				let r: Corrida | undefined;
 				if (lugar.vitest) {
+					const registrarAsesino = (c: Corrida) => {
+						if (c.fallidoArchivo) objetivo.ultimoAsesino = c.fallidoArchivo;
+						if (c.fallidoTest) objetivo.ultimoAsesinoTest = c.fallidoTest;
+					};
+					// Phase 0: re-run only the single test case that killed the previous mutant (~10x-30x faster on large files).
+					if (objetivo.ultimoAsesino && objetivo.ultimoAsesinoTest) {
+						const intento0 = await lugar.vitest.correr(archivoEnLugar, [objetivo.ultimoAsesino], undefined, limiteMutanteMs, objetivo.ultimoAsesinoTest);
+						if (intento0.senal || intento0.timeout || intento0.status !== 0) {
+							r = intento0;
+							registrarAsesino(intento0);
+						}
+					}
+					// Phase 1: killer file or related specs without test-name filter.
 					const rapidos = objetivo.ultimoAsesino ? [objetivo.ultimoAsesino] : objetivo.relacionados;
-					if (rapidos.length > 0) {
+					if (!r && rapidos.length > 0) {
 						const intento = await lugar.vitest.correr(archivoEnLugar, rapidos, undefined, limiteMutanteMs);
 						if (intento.senal || intento.timeout || intento.status !== 0) {
 							r = intento;
-							if (intento.fallidoArchivo) objetivo.ultimoAsesino = intento.fallidoArchivo;
+							registrarAsesino(intento);
 						}
 					}
+					// Phase 2: remaining specs not already executed in Phase 1.
 					if (!r) {
 						r = await lugar.vitest.correr(archivoEnLugar, undefined, rapidos.length > 0 ? rapidos : undefined, limiteMutanteMs);
-						if (!r.senal && !r.timeout && r.status !== 0 && r.fallidoArchivo) {
-							objetivo.ultimoAsesino = r.fallidoArchivo;
-						}
+						if (!r.senal && !r.timeout && r.status !== 0) registrarAsesino(r);
 					}
 				} else {
 					// Two-phase execution: try the last killer, stem-matching test file(s), or vitest related first; fall back to the full suite on green.

@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoRelacionados, copiasDelProyecto, parsearOpcionesVitest } from '../src/mutate.ts';
+import { comandoRelacionados, copiasDelProyecto, descubrirLcovFresco, parsearOpcionesVitest } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -883,6 +883,71 @@ it('mayor', () => expect(mayor(5, 2)).toBe(true));
 			expect(r.stdout).toContain('Vivos (survived):  1');
 			expect(r.stdout).toContain("'>' -> '>='");
 			expect(readFileSync(join(proyecto, 'src/calc.ts'), 'utf8')).toBe(original);
+		});
+
+		it('re-runs only the single killer test case in Phase 0 without re-running earlier tests in the file', () => {
+			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/calc.ts'), 'export function calc(a: number, b: number): number {\n\treturn a + b * 2;\n}\n');
+			const contador = join(proyecto, 'primero.log');
+			writeFileSync(
+				join(proyecto, 'tests/calc.test.ts'),
+				`import { appendFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { calc } from '../src/calc.ts';
+describe('suite', () => {
+	it('primero lento no relacionado', () => {
+		appendFileSync(${JSON.stringify(contador)}, 'x\\n');
+		expect(1).toBe(1);
+	});
+	it('segundo mata calc', () => {
+		expect(calc(3, 4)).toBe(11);
+	});
+});
+`
+			);
+
+			const r = runMutate('src/calc.ts', '--runner', 'vitest', '--skip-baseline', '--test-command', 'npx vitest run');
+
+			expect(r.codigo).toBe(0);
+			// 3 mutants (+ -> -, * -> /, return -> void): mutant 1 runs both tests (1 line in primero.log);
+			// mutants 2 and 3 are killed in Phase 0 by 'segundo mata calc' alone, so 'primero' never runs again!
+			expect(r.stdout).toContain('Muertos (killed):  3');
+			const vecesPrimero = readFileSync(contador, 'utf8').trimEnd().split('\n').length;
+			expect(vecesPrimero).toBe(1);
+		});
+	});
+
+	describe('auto-LCOV discovery', () => {
+		it('auto-uses coverage/lcov.info when fresher than target, ignores stale lcov, and honors --no-lcov', () => {
+			const src = join(proyecto, 'src/calc.js');
+			writeFileSync(
+				src,
+				['function a(x) {', '\treturn x + 1;', '}', 'function b(x) {', '\treturn x * 2;', '}', 'module.exports = { a, b };', ''].join('\n')
+			);
+			writeFileSync(join(proyecto, 'test.js'), `require('node:fs').appendFileSync('corridas', 'x\\n');\nconst { a } = require('./src/calc.js');\nif (a(1) !== 2) process.exit(1);\n`);
+			mkdirSync(join(proyecto, 'coverage'), { recursive: true });
+			const lcov = join(proyecto, 'coverage/lcov.info');
+			writeFileSync(lcov, ['SF:src/calc.js', 'DA:2,1', 'DA:5,0', 'end_of_record', ''].join('\n'));
+			const ahora = Date.now() / 1000;
+			utimesSync(src, ahora - 10, ahora - 10);
+			utimesSync(lcov, ahora, ahora);
+
+			expect(descubrirLcovFresco(proyecto, proyecto, [src])).toBe(lcov);
+			const rFresh = runMutate('src/calc.js', '--skip-baseline', '--test-command', 'node test.js');
+			expect(rFresh.stdout).toContain('Sin cobertura (lcov): 2');
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(2);
+
+			// --no-lcov disables auto-discovery even when fresh.
+			rmSync(join(proyecto, 'corridas'));
+			const rDisabled = runMutate('src/calc.js', '--no-lcov', '--skip-baseline', '--test-command', 'node test.js');
+			expect(rDisabled.stdout).not.toContain('Sin cobertura (lcov)');
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(4);
+
+			// Stale lcov (older than source file) is ignored automatically.
+			utimesSync(lcov, ahora - 60, ahora - 60);
+			expect(descubrirLcovFresco(proyecto, proyecto, [src])).toBeUndefined();
 		});
 	});
 });

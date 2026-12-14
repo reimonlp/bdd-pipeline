@@ -15,18 +15,24 @@ export interface OpcionesVitestWorker {
 
 export type MensajeAlWorker =
 	| { tipo: 'init'; opciones: OpcionesVitestWorker; objetivos: string[] }
-	| { tipo: 'correr'; id: number; archivoAbs: string; filtros?: string[]; excluir?: string[] }
+	| { tipo: 'correr'; id: number; archivoAbs: string; filtros?: string[]; excluir?: string[]; nombreTest?: string }
 	| { tipo: 'cerrar' };
 
 export type RespuestaDelWorker =
 	| { tipo: 'listo'; relacionados: Record<string, string[]> }
-	| { tipo: 'resultado'; id: number; ok: boolean; vacio?: boolean; fallidoArchivo?: string; duracionMs: number }
+	| { tipo: 'resultado'; id: number; ok: boolean; vacio?: boolean; fallidoArchivo?: string; fallidoTest?: string; duracionMs: number }
 	| { tipo: 'error'; id?: number; mensaje: string };
+
+interface TestCaseLike {
+	fullName: string;
+	result(): { state?: string } | undefined;
+}
 
 interface TestModuleLike {
 	moduleId: string;
 	state(): string;
 	errors(): unknown[];
+	children?: { allTests(): Iterable<TestCaseLike> };
 }
 
 interface TestSpecificationLike {
@@ -40,9 +46,13 @@ interface VitestLike {
 	getRelevantTestSpecifications(): Promise<TestSpecificationLike[]>;
 	globTestSpecifications(filters?: string[]): Promise<TestSpecificationLike[]>;
 	invalidateFile(filepath: string): void;
+	setGlobalTestNamePattern?(pattern: RegExp): void;
+	resetGlobalTestNamePattern?(): void;
 	runTestSpecifications(specs: TestSpecificationLike[]): Promise<{ testModules: TestModuleLike[]; unhandledErrors: unknown[] }>;
 	close(): Promise<void>;
 }
+
+const escaparRegex = (texto: string) => texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const enviar = (msg: RespuestaDelWorker) => {
 	process.send?.(msg);
@@ -107,7 +117,15 @@ async function iniciar(opciones: OpcionesVitestWorker, objetivos: string[]): Pro
 	enviar({ tipo: 'listo', relacionados });
 }
 
-async function correr(id: number, archivoAbs: string, filtros?: string[], excluir?: string[]): Promise<void> {
+function primerTestFallido(modulo: TestModuleLike | undefined): string | undefined {
+	if (!modulo?.children) return undefined;
+	for (const t of modulo.children.allTests()) {
+		if (t.result()?.state === 'failed') return t.fullName;
+	}
+	return undefined;
+}
+
+async function correr(id: number, archivoAbs: string, filtros?: string[], excluir?: string[], nombreTest?: string): Promise<void> {
 	if (!vitest) {
 		enviar({ tipo: 'error', id, mensaje: 'worker de vitest no inicializado' });
 		return;
@@ -132,7 +150,19 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 		return;
 	}
 
-	const res = await vitest.runTestSpecifications(specs);
+	// Phase-0 test-case filter: Vitest matches testNamePattern against space-joined task names (without ' > ').
+	if (nombreTest && vitest.setGlobalTestNamePattern) {
+		vitest.setGlobalTestNamePattern(new RegExp(`${escaparRegex(nombreTest.replace(/ > /g, ' '))}$`));
+	} else {
+		vitest.resetGlobalTestNamePattern?.();
+	}
+
+	let res: { testModules: TestModuleLike[]; unhandledErrors: unknown[] };
+	try {
+		res = await vitest.runTestSpecifications(specs);
+	} finally {
+		if (nombreTest) vitest.resetGlobalTestNamePattern?.();
+	}
 	const fallido = res.testModules.find((m) => m.state() === 'failed' || m.errors().length > 0);
 	const fallo = fallido !== undefined || res.unhandledErrors.length > 0 || (process.exitCode !== undefined && process.exitCode !== 0);
 	process.exitCode = 0;
@@ -141,6 +171,7 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 		id,
 		ok: !fallo,
 		fallidoArchivo: fallido ? relative(cwd, fallido.moduleId) : undefined,
+		fallidoTest: primerTestFallido(fallido),
 		duracionMs: Date.now() - inicio
 	});
 }
@@ -148,7 +179,7 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 process.on('message', async (msg: MensajeAlWorker) => {
 	try {
 		if (msg.tipo === 'init') await iniciar(msg.opciones, msg.objetivos);
-		else if (msg.tipo === 'correr') await correr(msg.id, msg.archivoAbs, msg.filtros, msg.excluir);
+		else if (msg.tipo === 'correr') await correr(msg.id, msg.archivoAbs, msg.filtros, msg.excluir, msg.nombreTest);
 		else if (msg.tipo === 'cerrar') {
 			await vitest?.close();
 			process.exit(0);
