@@ -1,14 +1,18 @@
-// bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>]
+// bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--related] [--runner <process|vitest>]
 // Lightweight, zero-dependency token-level mutation engine inspired by Uncle Bob's mutate.py.
 // Generates atomic defect mutants, executes tests, and verifies test assertions bite.
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants as fsConstants, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
 import { commitBaseDeLaFeature, usar } from './gate.ts';
+import type { MensajeAlWorker, OpcionesVitestWorker, RespuestaDelWorker } from './mutate-vitest-worker.ts';
+
+const VITEST_WORKER = fileURLToPath(new URL('./mutate-vitest-worker.ts', import.meta.url));
 
 /** The signals of a killed process group: the run stops and restores the file instead of leaving a mutant in the source. */
 const INTERRUPCIONES = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
@@ -240,6 +244,47 @@ export function comandoRapido(testCommand: string, archivosTest: string[]): stri
 	return [prefijo, ...flags, ...citados].join(' ');
 }
 
+/**
+ * Builds a Vitest `related` command for `archivoRel` (`vitest related <file> --run --passWithNoTests ...`) so phase 1
+ * covers indirect importers when no stem-matched test file exists. Returns undefined for non-Vitest or compound commands.
+ */
+export function comandoRelacionados(testCommand: string, archivoRel: string): string | undefined {
+	if (/&&|\|\||[;|<>]/.test(testCommand)) return undefined;
+	const match = /\bvitest(?:\s+run)?\b/.exec(testCommand);
+	if (!match) return undefined;
+	const prefijo = testCommand.slice(0, match.index).trimEnd();
+	const resto = testCommand.slice(match.index + match[0].length).trim();
+	const tokens = resto === '' ? [] : resto.match(/'[^']*'|\"[^\"]*\"|\S+/g) ?? [];
+	const flags: string[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (t.startsWith('-')) {
+			flags.push(t);
+			if (!t.includes('=') && FLAGS_CON_VALOR.has(t) && i + 1 < tokens.length) flags.push(tokens[++i]);
+		}
+	}
+	if (!flags.includes('--run')) flags.unshift('--run');
+	if (!flags.includes('--passWithNoTests')) flags.push('--passWithNoTests');
+	const citado = /[\s'"]/.test(archivoRel) ? JSON.stringify(archivoRel) : archivoRel;
+	return [prefijo, 'vitest', 'related', citado, ...flags].filter(Boolean).join(' ');
+}
+
+/** Extracts `--project` and `--config`/`-c` options from a Vitest command for the persistent worker. */
+export function parsearOpcionesVitest(testCommand: string): OpcionesVitestWorker {
+	const tokens = testCommand.match(/'[^']*'|\"[^\"]*\"|\S+/g) ?? [];
+	const unquote = (s: string) => s.replace(/^['"]|['"]$/g, '');
+	const project: string[] = [];
+	let config: string | undefined;
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (t === '--project' && i + 1 < tokens.length) project.push(unquote(tokens[++i]));
+		else if (t.startsWith('--project=')) project.push(unquote(t.slice('--project='.length)));
+		else if ((t === '--config' || t === '-c') && i + 1 < tokens.length) config = unquote(tokens[++i]);
+		else if (t.startsWith('--config=')) config = unquote(t.slice('--config='.length));
+	}
+	return { ...(project.length > 0 ? { project } : {}), ...(config ? { config } : {}) };
+}
+
 const DIRECTORIOS_IGNORADOS = new Set(['node_modules', '.git', 'tmp', 'dist', 'build', '.svelte-kit', '.next', 'coverage']);
 
 /** Test files in the project whose filename stem matches the source file's stem (e.g. `src/skip.ts` -> `tests/skip.test.ts`). */
@@ -368,22 +413,68 @@ function leerMuertos(ruta: string): Set<string> {
  * `n` copies of the project in the system's temp dir, for workers that run mutants side by side: what git sees in the
  * working tree (tracked and untracked files, not the ignored ones), plus a link to each top-level ignored entry
  * (node_modules, a virtualenv) except the pipeline's tmp dir. Outside the project, so its own suite never finds them.
+ *
+ * The first copy clones from `raiz` with COPYFILE_FICLONE (CoW on Btrfs/XFS/APFS, copy fallback elsewhere) so the
+ * working tree is never shared by inode. Additional copies hardlink immutable files from the first copy (same FS,
+ * O(1), zero extra space) and materialize independent copies for `noCompartir` (mutated targets and generated dirs).
  */
-function copiasDelProyecto(raiz: string, n: number, excluida: string | undefined): { dirs: string[]; borrar: () => void } {
+export function copiasDelProyecto(
+	raiz: string,
+	n: number,
+	excluida: string | undefined,
+	noCompartir: Set<string> = new Set()
+): { dirs: string[]; borrar: () => void } {
 	const git = (...args: string[]) => spawnSync('git', args, { cwd: raiz, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean);
-	const archivos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard');
+	const archivos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').filter((a) => existsSync(join(raiz, a)));
 	const ignoradas = [...new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory').map((r) => r.split('/')[0]))].filter(
 		(r) => resolve(raiz, r) !== excluida
 	);
 	const base = mkdtempSync(join(tmpdir(), 'bdd-pipeline-mutate-'));
 	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
-	for (const dir of dirs) {
-		for (const archivo of archivos) {
-			if (!existsSync(join(raiz, archivo))) continue;
-			mkdirSync(dirname(join(dir, archivo)), { recursive: true });
-			copyFileSync(join(raiz, archivo), join(dir, archivo));
-		}
+	const prefijos = [...noCompartir].filter((p) => p.endsWith('/'));
+	const esMutable = (archivo: string) => noCompartir.has(archivo) || prefijos.some((p) => archivo.startsWith(p));
+
+	const asegurarDirs = (dir: string) => {
+		const creados = new Set<string>();
 		mkdirSync(dir, { recursive: true });
+		creados.add(dir);
+		return (rutaArchivo: string) => {
+			const padre = dirname(rutaArchivo);
+			if (!creados.has(padre)) {
+				mkdirSync(padre, { recursive: true });
+				creados.add(padre);
+			}
+		};
+	};
+
+	const primero = dirs[0];
+	if (primero) {
+		const asegurar = asegurarDirs(primero);
+		for (const archivo of archivos) {
+			const dst = join(primero, archivo);
+			asegurar(dst);
+			copyFileSync(join(raiz, archivo), dst, fsConstants.COPYFILE_FICLONE);
+		}
+		for (const ignorada of ignoradas) if (!existsSync(join(primero, ignorada))) symlinkSync(join(raiz, ignorada), join(primero, ignorada));
+	}
+
+	for (let i = 1; i < dirs.length; i++) {
+		const dir = dirs[i];
+		const asegurar = asegurarDirs(dir);
+		for (const archivo of archivos) {
+			const src = join(primero, archivo);
+			const dst = join(dir, archivo);
+			asegurar(dst);
+			if (esMutable(archivo)) {
+				copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
+			} else {
+				try {
+					linkSync(src, dst);
+				} catch {
+					copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
+				}
+			}
+		}
 		for (const ignorada of ignoradas) if (!existsSync(join(dir, ignorada))) symlinkSync(join(raiz, ignorada), join(dir, ignorada));
 	}
 	return { dirs, borrar: () => rmSync(base, { recursive: true, force: true }) };
@@ -395,6 +486,142 @@ interface Corrida {
 	timeout?: boolean;
 	salida: string;
 	duracionMs: number;
+	fallidoArchivo?: string;
+	vacio?: boolean;
+}
+
+class ClienteVitestWorker {
+	private hijo: ChildProcess | undefined;
+	private seq = 0;
+	relacionados: Record<string, string[]> = {};
+	private readonly dir: string;
+	private readonly opciones: OpcionesVitestWorker;
+	private readonly objetivos: string[];
+
+	constructor(dir: string, opciones: OpcionesVitestWorker, objetivos: string[]) {
+		this.dir = dir;
+		this.opciones = opciones;
+		this.objetivos = objetivos;
+	}
+
+	async iniciar(): Promise<void> {
+		if (this.hijo && this.hijo.exitCode === null && !this.hijo.killed) return;
+		const hijo = spawn(process.execPath, [VITEST_WORKER], {
+			cwd: this.dir,
+			stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+			detached: true
+		});
+		this.hijo = hijo;
+		let stderr = '';
+		hijo.stderr?.on('data', (d) => (stderr += d));
+		await new Promise<void>((resolver, rechazar) => {
+			const alMensaje = (msg: RespuestaDelWorker) => {
+				if (msg.tipo === 'listo') {
+					limpiar();
+					this.relacionados = msg.relacionados;
+					resolver();
+				} else if (msg.tipo === 'error') {
+					limpiar();
+					rechazar(new Error(msg.mensaje));
+				}
+			};
+			const alCerrar = (code: number | null) => {
+				limpiar();
+				rechazar(new Error(`worker de vitest terminó al iniciar (exit ${code}): ${stderr.trim()}`));
+			};
+			const limpiar = () => {
+				hijo.off('message', alMensaje);
+				hijo.off('close', alCerrar);
+			};
+			hijo.on('message', alMensaje);
+			hijo.on('close', alCerrar);
+			hijo.send({ tipo: 'init', opciones: this.opciones, objetivos: this.objetivos } satisfies MensajeAlWorker);
+		});
+	}
+
+	async correr(archivoAbs: string, filtros?: string[], excluir?: string[], limiteMs?: number): Promise<Corrida> {
+		await this.iniciar();
+		const hijo = this.hijo!;
+		const id = ++this.seq;
+		const inicio = Date.now();
+		return new Promise<Corrida>((resolver) => {
+			let expiro = false;
+			const limpiar = () => {
+				if (temporizador) clearTimeout(temporizador);
+				hijo.off('message', alMensaje);
+				hijo.off('close', alCerrar);
+			};
+			const matar = () => {
+				try {
+					if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
+				} catch {
+					hijo.kill('SIGKILL');
+				}
+				this.hijo = undefined;
+			};
+			const temporizador =
+				limiteMs === undefined
+					? undefined
+					: setTimeout(() => {
+							expiro = true;
+							matar();
+						}, limiteMs);
+			const alMensaje = (msg: RespuestaDelWorker) => {
+				if (msg.tipo === 'resultado' && msg.id === id) {
+					limpiar();
+					resolver({
+						status: msg.ok ? 0 : 1,
+						salida: '',
+						duracionMs: msg.duracionMs,
+						fallidoArchivo: msg.fallidoArchivo,
+						vacio: msg.vacio
+					});
+				} else if (msg.tipo === 'error' && (msg.id === undefined || msg.id === id)) {
+					limpiar();
+					resolver({ status: 1, salida: msg.mensaje, duracionMs: Date.now() - inicio });
+				}
+			};
+			const alCerrar = (status: number | null, signal: NodeJS.Signals | null) => {
+				limpiar();
+				this.hijo = undefined;
+				resolver({
+					status,
+					senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
+					timeout: expiro || undefined,
+					salida: '',
+					duracionMs: Date.now() - inicio
+				});
+			};
+			hijo.on('message', alMensaje);
+			hijo.on('close', alCerrar);
+			hijo.send({ tipo: 'correr', id, archivoAbs, filtros, excluir } satisfies MensajeAlWorker);
+		});
+	}
+
+	async cerrar(): Promise<void> {
+		const hijo = this.hijo;
+		this.hijo = undefined;
+		if (!hijo || hijo.exitCode !== null) return;
+		await new Promise<void>((resolver) => {
+			const t = setTimeout(() => {
+				try {
+					if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
+				} catch {
+					hijo.kill('SIGKILL');
+				}
+				resolver();
+			}, 2_000);
+			hijo.once('close', () => {
+				clearTimeout(t);
+				resolver();
+			});
+			try {
+				hijo.send({ tipo: 'cerrar' } satisfies MensajeAlWorker);
+			} catch {
+				hijo.kill('SIGKILL');
+			}
+		});
+	}
 }
 
 interface ObjetivoArchivo {
@@ -421,6 +648,8 @@ export async function main(args: string[]): Promise<number> {
 	let desde: string | undefined;
 	let fresca = false;
 	let skipBaseline = false;
+	let usarRelated = false;
+	let runner: 'process' | 'vitest' = 'process';
 	let workers = 1;
 	let timeoutMs: number | undefined;
 	let lcovRuta: string | undefined;
@@ -431,6 +660,15 @@ export async function main(args: string[]): Promise<number> {
 			fresca = true;
 		} else if (arg === '--skip-baseline') {
 			skipBaseline = true;
+		} else if (arg === '--related') {
+			usarRelated = true;
+		} else if (arg === '--runner') {
+			const valor = args[++i] ?? '';
+			if (valor !== 'process' && valor !== 'vitest') {
+				console.error(`bdd-pipeline mutate: --runner espera «process» o «vitest», no «${valor}»`);
+				return 1;
+			}
+			runner = valor;
 		} else if (arg === '--workers') {
 			const valor = args[++i] ?? '';
 			if (!/^\d+$/.test(valor) || Number(valor) < 1) {
@@ -460,7 +698,7 @@ export async function main(args: string[]): Promise<number> {
 	}
 
 	if (archivosRel.length === 0) {
-		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>]');
+		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--related] [--runner <process|vitest>]');
 		return 1;
 	}
 
@@ -662,29 +900,75 @@ export async function main(args: string[]): Promise<number> {
 	if (objetivos.length === 1) registrarSiCambia(objetivos[0]);
 
 	let copias: { dirs: string[]; borrar: () => void } | undefined;
+	const clientesVitest: ClienteVitestWorker[] = [];
 	try {
-		// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
-		// With every mutant already killed there is nothing to measure, so the suite does not run either.
-		const base = skipBaseline || sinTiempo(limite) || trabajos.length === 0 ? undefined : await correrComando(cwd, testCommand);
-		if (base?.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
-		else if (base && base.status !== 0) {
-			console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
-			console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
-			return 1;
-		}
-		const limiteMutanteMs = timeoutMs ?? (base ? Math.max(30_000, base.duracionMs * 5) : undefined);
-
 		// One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root.
 		const top = raiz.status === 0 ? raiz.stdout.trim() : cwd;
-		const lugares: { dir: string; raizCopia?: string }[] = [{ dir: cwd }];
-		if (workers > 1 && !corte && !sinTiempo(limite) && trabajos.length > 1) {
-			copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined);
-			lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
+		const noCompartir = new Set<string>(objetivos.map((o) => relative(top, o.rutaAbs)));
+		if (config) {
+			const genRel = relative(top, resolve(cwd, config.acceptance.generatedDir));
+			if (genRel && !genRel.startsWith('..')) noCompartir.add(`${genRel.replace(/\/$/, '')}/`);
+			for (const m of config.gate.manifests) {
+				const mRel = relative(top, resolve(cwd, m));
+				if (mRel && !mRel.startsWith('..')) noCompartir.add(mRel.endsWith('/') ? mRel : `${mRel}/`);
+			}
+		}
+
+		let base: Corrida | undefined;
+		let limiteMutanteMs = timeoutMs;
+		const lugares: { dir: string; raizCopia?: string; vitest?: ClienteVitestWorker }[] = [{ dir: cwd }];
+		const objetivosRelAlCwd = objetivos.map((o) => relative(cwd, o.rutaAbs));
+
+		if (runner === 'vitest' && !sinTiempo(limite) && trabajos.length > 0) {
+			if (workers > 1 && trabajos.length > 1) {
+				copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined, noCompartir);
+				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
+			}
+			const opciones = parsearOpcionesVitest(testCommand);
+			for (const lugar of lugares) {
+				const cliente = new ClienteVitestWorker(lugar.dir, opciones, objetivosRelAlCwd);
+				clientesVitest.push(cliente);
+				lugar.vitest = cliente;
+			}
+			await Promise.all(clientesVitest.map((c) => c.iniciar()));
+			// Merge Vitest's module-graph related specs after any stem-matched tests so indirect importers run in phase 1 too.
+			const descubiertos = clientesVitest[0]?.relacionados ?? {};
+			for (const objetivo of objetivos) {
+				const clave = relative(cwd, objetivo.rutaAbs);
+				const extras = (descubiertos[clave] ?? []).filter((r) => !objetivo.relacionados.includes(r));
+				if (extras.length > 0) objetivo.relacionados = [...objetivo.relacionados, ...extras];
+			}
+			if (!skipBaseline) {
+				base = await clientesVitest[0].correr(objetivos[0].rutaAbs);
+				if (base.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
+				else if (base.status !== 0) {
+					console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
+					if (base.salida) console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
+					return 1;
+				}
+				limiteMutanteMs ??= Math.max(30_000, base.duracionMs * 5);
+			}
+		} else {
+			// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
+			// With every mutant already killed there is nothing to measure, so the suite does not run either.
+			base = skipBaseline || sinTiempo(limite) || trabajos.length === 0 ? undefined : await correrComando(cwd, testCommand);
+			if (base?.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
+			else if (base && base.status !== 0) {
+				console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
+				console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
+				return 1;
+			}
+			limiteMutanteMs = timeoutMs ?? (base ? Math.max(30_000, base.duracionMs * 5) : undefined);
+
+			if (workers > 1 && !corte && !sinTiempo(limite) && trabajos.length > 1) {
+				copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined, noCompartir);
+				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
+			}
 		}
 
 		let siguiente = 0;
 		let hechosTotales = 0;
-		const trabajar = async (lugar: { dir: string; raizCopia?: string }) => {
+		const trabajar = async (lugar: { dir: string; raizCopia?: string; vitest?: ClienteVitestWorker }) => {
 			while (!corte && siguiente < trabajos.length) {
 				if (sinTiempo(limite)) {
 					const actual = trabajos[siguiente]?.objetivo ?? objetivos[0];
@@ -702,19 +986,44 @@ export async function main(args: string[]): Promise<number> {
 
 				writeFileSync(archivoEnLugar, aplicarMutante(objetivo.original, mutante));
 
-				// Two-phase execution: try the last killer or stem-matching test file(s) first; fall back to the full suite on green.
-				const rapidos = objetivo.ultimoAsesino ? [objetivo.ultimoAsesino] : objetivo.relacionados;
-				const rapido = comandoRapido(testCommand, rapidos);
 				let r: Corrida | undefined;
-				if (rapido) {
-					const intento = await correrComando(lugar.dir, rapido, limiteMutanteMs);
-					if (intento.senal || intento.timeout || intento.status !== 0) r = intento;
-				}
-				if (!r) {
-					r = await correrComando(lugar.dir, testCommand, limiteMutanteMs);
-					if (!r.senal && !r.timeout && r.status !== 0) {
-						const asesino = extraerTestFallido(r.salida, lugar.dir);
-						if (asesino) objetivo.ultimoAsesino = asesino;
+				if (lugar.vitest) {
+					const rapidos = objetivo.ultimoAsesino ? [objetivo.ultimoAsesino] : objetivo.relacionados;
+					if (rapidos.length > 0) {
+						const intento = await lugar.vitest.correr(archivoEnLugar, rapidos, undefined, limiteMutanteMs);
+						if (intento.senal || intento.timeout || intento.status !== 0) {
+							r = intento;
+							if (intento.fallidoArchivo) objetivo.ultimoAsesino = intento.fallidoArchivo;
+						}
+					}
+					if (!r) {
+						r = await lugar.vitest.correr(archivoEnLugar, undefined, rapidos.length > 0 ? rapidos : undefined, limiteMutanteMs);
+						if (!r.senal && !r.timeout && r.status !== 0 && r.fallidoArchivo) {
+							objetivo.ultimoAsesino = r.fallidoArchivo;
+						}
+					}
+				} else {
+					// Two-phase execution: try the last killer, stem-matching test file(s), or vitest related first; fall back to the full suite on green.
+					const rapidos = objetivo.ultimoAsesino ? [objetivo.ultimoAsesino] : objetivo.relacionados;
+					const rapido =
+						comandoRapido(testCommand, rapidos) ??
+						(usarRelated ? comandoRelacionados(testCommand, relative(cwd, objetivo.rutaAbs)) : undefined);
+					if (rapido) {
+						const intento = await correrComando(lugar.dir, rapido, limiteMutanteMs);
+						if (intento.senal || intento.timeout || intento.status !== 0) {
+							r = intento;
+							if (!intento.senal && !intento.timeout) {
+								const asesino = extraerTestFallido(intento.salida, lugar.dir);
+								if (asesino) objetivo.ultimoAsesino = asesino;
+							}
+						}
+					}
+					if (!r) {
+						r = await correrComando(lugar.dir, testCommand, limiteMutanteMs);
+						if (!r.senal && !r.timeout && r.status !== 0) {
+							const asesino = extraerTestFallido(r.salida, lugar.dir);
+							if (asesino) objetivo.ultimoAsesino = asesino;
+						}
 					}
 				}
 
@@ -745,6 +1054,7 @@ export async function main(args: string[]): Promise<number> {
 		console.log('\n');
 	} finally {
 		// Restauración GARANTIZADA de todos los archivos originales
+		await Promise.all(clientesVitest.map((c) => c.cerrar()));
 		for (const objetivo of objetivos) writeFileSync(objetivo.rutaAbs, objetivo.original);
 		copias?.borrar();
 		liberarRegistro();

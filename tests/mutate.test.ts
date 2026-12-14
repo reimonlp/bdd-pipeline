@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { comandoRelacionados, copiasDelProyecto, parsearOpcionesVitest } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -760,5 +761,130 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 			expect(readdirSync(temporal)).toEqual([]);
 		});
 	});
+
+	describe('zero-copy hardlinked worker copies', () => {
+		it('isolates the working tree and mutable targets while hardlinking immutable files across workers', () => {
+			git(proyecto, 'init', '-q');
+			writeFileSync(join(proyecto, 'src/target.js'), 'export const a = 1 + 2;\n');
+			writeFileSync(join(proyecto, 'src/readonly.js'), 'export const b = 3;\n');
+			mkdirSync(join(proyecto, 'gen'), { recursive: true });
+			writeFileSync(join(proyecto, 'gen/out.js'), 'export const c = 4;\n');
+			git(proyecto, 'add', '.');
+			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+
+			const copias = copiasDelProyecto(proyecto, 2, undefined, new Set(['src/target.js', 'gen/']));
+			try {
+				const [d1, d2] = copias.dirs;
+				// Working tree is never shared by inode with any worker copy.
+				expect(statSync(join(proyecto, 'src/readonly.js')).ino).not.toBe(statSync(join(d1, 'src/readonly.js')).ino);
+				// Immutable files are hardlinked between workers 1 and 2 (zero extra bytes).
+				expect(statSync(join(d1, 'src/readonly.js')).ino).toBe(statSync(join(d2, 'src/readonly.js')).ino);
+				// Mutable targets and excluded prefixes get independent copies in every worker.
+				expect(statSync(join(d1, 'src/target.js')).ino).not.toBe(statSync(join(d2, 'src/target.js')).ino);
+				expect(statSync(join(d1, 'gen/out.js')).ino).not.toBe(statSync(join(d2, 'gen/out.js')).ino);
+			} finally {
+				copias.borrar();
+			}
+		});
+	});
+
+	describe('--related phase-1 probing', () => {
+		it('builds a vitest related command and extracts options cleanly', () => {
+			expect(comandoRelacionados('npx vitest run --bail 1 --project unit src/', 'src/salto.ts')).toBe(
+				'npx vitest related src/salto.ts --run --bail 1 --project unit --passWithNoTests'
+			);
+			expect(comandoRelacionados('node test.js', 'src/salto.ts')).toBeUndefined();
+			expect(parsearOpcionesVitest('npx vitest run --project unit -c vitest.custom.ts')).toEqual({
+				project: ['unit'],
+				config: 'vitest.custom.ts'
+			});
+		});
+
+		it('runs vitest related in phase 1 when no stem-matched test exists and remembers the killer', () => {
+			const ruta = join(proyecto, 'bin', 'vitest');
+			writeFileSync(
+				ruta,
+				`#!/bin/bash
+echo "$@" >> ${join(proyecto, 'args')}
+for arg in "$@"; do
+  if [ -f "$arg" ] && [[ "$arg" == tests/* ]]; then
+    exec node "$arg"
+  fi
+done
+if [ "$1" = "related" ]; then
+  if ! node tests/indirecto.test.js; then
+    echo " FAIL  tests/indirecto.test.js"
+    exit 1
+  fi
+  exit 0
+fi
+for t in tests/*.test.js; do
+  if ! node "$t"; then
+    echo " FAIL  $t"
+    exit 1
+  fi
+done
+exit 0
+`
+			);
+			chmodSync(ruta, 0o755);
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/logica.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+			writeFileSync(join(proyecto, 'tests/indirecto.test.js'), `const { sumar } = require('../src/logica.js');\nif (sumar(2, 2) !== 4) process.exit(1);\n`);
+
+			const r = runMutateCon(
+				{ PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` },
+				'src/logica.js',
+				'--related',
+				'--skip-baseline',
+				'--test-command',
+				'vitest run --project unit'
+			);
+
+			expect(r.codigo).toBe(0);
+			const llamadas = readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
+			// Mutant 1 runs `vitest related`, catches FAIL tests/indirecto.test.js; mutant 2 runs tests/indirecto.test.js directly.
+			expect(llamadas).toEqual([
+				'related src/logica.js --run --bail 1 --project unit --passWithNoTests',
+				'run --bail 1 --project unit tests/indirecto.test.js'
+			]);
+		});
+	});
+
+	describe('--runner vitest (persistent worker)', () => {
+		it('refuses unknown --runner values', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'export const a = 1 + 2;\n');
+			const r = runMutate('src/math.js', '--runner', 'invalido', '--test-command', 'true');
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('--runner');
+		});
+
+		it('kills and detects surviving mutants in a persistent Vitest worker without cold-booting per mutant', () => {
+			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			const original = 'export function sumar(a: number, b: number): number {\n\treturn a + b;\n}\nexport function mayor(a: number, b: number): boolean {\n\treturn a > b;\n}\n';
+			writeFileSync(join(proyecto, 'src/calc.ts'), original);
+			writeFileSync(
+				join(proyecto, 'tests/indirect.test.ts'),
+				`import { expect, it } from 'vitest';
+import { sumar, mayor } from '../src/calc.ts';
+it('sumar', () => expect(sumar(2, 3)).toBe(5));
+it('mayor', () => expect(mayor(5, 2)).toBe(true));
+`
+			);
+
+			const r = runMutate('src/calc.ts', '--runner', 'vitest', '--test-command', 'npx vitest run');
+
+			expect(r.codigo).toBe(1);
+			// sumar's '+' and return are killed; mayor's return is killed; mayor's '>' -> '>=' survives (5 >= 2 is still true).
+			expect(r.stdout).toContain('Total mutantes:    4');
+			expect(r.stdout).toContain('Muertos (killed):  3');
+			expect(r.stdout).toContain('Vivos (survived):  1');
+			expect(r.stdout).toContain("'>' -> '>='");
+			expect(readFileSync(join(proyecto, 'src/calc.ts'), 'utf8')).toBe(original);
+		});
+	});
 });
+
 
