@@ -1,4 +1,4 @@
-// bdd-pipeline next [--opus] — which role comes next in the feature in progress, and with which prompt.
+// bdd-pipeline next [--opus] [--auto-skip] — which role comes next in the feature in progress, and with which prompt.
 //
 // The orchestrator runs it after verifying a role: it looks at the current
 // package (<tmp>/paquete-actual) and the commits signed "By <rol>." in the
@@ -10,12 +10,15 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, contarLineasDeNumstat, evaluarSalto } from './salto.ts';
 import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 import { REABIERTO } from './reopen.ts';
+
+const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
 let config: Config;
 let PRINCIPAL: string;
@@ -206,11 +209,47 @@ export function main(args: string[]): number {
 		imprimirDeEspecificacion(deEspecificacion, paquete);
 		return 0;
 	}
+	const autoSkip = args.includes('--auto-skip');
 	const base = baseDeLaFeature(paquete);
-	const hechos = commitsPorRol(base);
-	const rehechos = reabiertos(paquete, IMPLEMENTACION);
-	const pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
-	const siguiente = IMPLEMENTACION.find(pendiente);
+	const textoPaquete = leer(join(PRINCIPAL, paquete));
+	let hechos = commitsPorRol(base);
+	let rehechos = reabiertos(paquete, IMPLEMENTACION);
+	let pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
+	let siguiente = IMPLEMENTACION.find(pendiente);
+	let numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
+	let diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
+	let archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
+	const saltosFallidos = new Set<string>();
+
+	if (autoSkip) {
+		while (siguiente) {
+			const grupoActual = grupoParaleloDe(config, siguiente);
+			const hayRamaParalela = grupoActual ? grupoActual.filter(pendiente).some((r) => existeRamaParalela(WORKTREE, config, r)) : false;
+			if (hayRamaParalela) break;
+			const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
+			if (!salto.saltear) break;
+			const r = spawnSync(process.execPath, [CLI, 'skip', siguiente], {
+				cwd: WORKTREE,
+				encoding: 'utf8',
+				env: { ...process.env, BDD_PIPELINE_CONFIG: config.archivo }
+			});
+			if (r.status !== 0) {
+				saltosFallidos.add(siguiente);
+				const motivo = (r.stderr || r.stdout).trim().split('\n')[0];
+				console.log(`AUTO-SKIP ${siguiente}: no se pudo saltear${motivo ? ` (${motivo})` : ''} (lanzar el rol).\n`);
+				break;
+			}
+			console.log(`SALTEADO: ${siguiente} — ${salto.motivo}\n`);
+			hechos = commitsPorRol(base);
+			rehechos = reabiertos(paquete, IMPLEMENTACION);
+			pendiente = (r2: string) => !hechos.has(r2) || (rehechos !== undefined && !rehechos(r2));
+			siguiente = IMPLEMENTACION.find(pendiente);
+			numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
+			diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
+			archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
+		}
+	}
+
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
 		console.log(`SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.`);
@@ -221,10 +260,6 @@ export function main(args: string[]): number {
 		(config.roles.handoff[rol] ?? [])
 			.filter((r) => hechos.has(r))
 			.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
-	const numstat = contarLineasDeNumstat(git(WORKTREE, `diff --numstat ${base} HEAD`));
-	const diffStat = git(WORKTREE, `diff --stat ${base} HEAD`);
-	const archivosCambiados = git(WORKTREE, `diff --name-only ${base} HEAD`).split('\n').filter(Boolean);
-	const textoPaquete = leer(join(PRINCIPAL, paquete));
 
 	const grupo = grupoParaleloDe(config, siguiente);
 	if (grupo) {
@@ -243,7 +278,7 @@ export function main(args: string[]): number {
 			console.log(estimacion(faltanEnParalelo[0], siguen, paquete));
 			for (const rol of faltanEnParalelo) {
 				const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
-				if (salto.saltear) console.log(`SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
+				if (salto.saltear && !saltosFallidos.has(rol)) console.log(`SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
 				console.log(`SIGUIENTE: ${rol}\n\n${prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol))}\n`);
 			}
 			console.log(`Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`);
@@ -253,7 +288,7 @@ export function main(args: string[]): number {
 
 	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
 	const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
-	if (salto.saltear) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
+	if (salto.saltear && !saltosFallidos.has(siguiente)) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
 	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspasoDe(siguiente), diffStat)}`);
 	return 0;
 }

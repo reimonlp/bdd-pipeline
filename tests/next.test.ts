@@ -485,3 +485,67 @@ describe('a config found in a linked worktree', () => {
 		expect(r.stdout).toContain('SIGUIENTE: spec-writer');
 	});
 });
+
+describe('next --auto-skip', () => {
+	const HASTA_UI: [string, number][] = [
+		['core', 10],
+		['acceptance', 5],
+		['ui', 5]
+	];
+
+	function conReglasDeSalto(pasoFalla = false): void {
+		git(worktree, 'config', 'user.name', 't');
+		git(worktree, 'config', 'user.email', 't@t');
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const rolesGate = Object.fromEntries(Object.keys(gate.roles).map((r) => [r, { steps: [] }]));
+		config = escribirConfig(
+			join(home, 'bdd-pipeline.config.json'),
+			configEjemplo({
+				roles: {
+					...(ejemplo.roles as object),
+					skippable: {
+						cleaner: { maxChangedLines: 5, whenStepsPass: ['chequeo'] },
+						architect: { maxChangedLines: 5 }
+					}
+				},
+				gate: {
+					...gate,
+					manifests: [],
+					steps: { chequeo: { command: pasoFalla ? 'exit 1' : 'true' } },
+					roles: rolesGate
+				}
+			})
+		);
+	}
+
+	it('skips consecutive skippable roles in one invocation and prints the next real role', () => {
+		conReglasDeSalto(false);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		historia(HASTA_UI);
+
+		const salida = correrPipeline(ESPECIFICADO, '--auto-skip');
+
+		expect(salida).toContain('SALTEADO: cleaner');
+		expect(salida).toContain('SALTEADO: architect');
+		expect(salida).toContain('SIGUIENTE: hardener');
+		const mensajes = git(worktree, 'log', '-2', '--format=%B');
+		expect(mensajes).toContain('By architect.');
+		expect(mensajes).toContain('By cleaner.');
+	});
+
+	it('falls back to launching the role when its skip gate fails', () => {
+		conReglasDeSalto(true);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		historia(HASTA_UI);
+
+		const salida = correrPipeline(ESPECIFICADO, '--auto-skip');
+
+		expect(salida).toContain('AUTO-SKIP cleaner: no se pudo saltear');
+		expect(salida).toContain('GATE cleaner: FALLA en chequeo');
+		expect(salida).toContain('SIGUIENTE: cleaner');
+		expect(salida).not.toContain('SALTEAR: cleaner');
+		expect(git(worktree, 'log', '-1', '--format=%B')).toContain('By ui.');
+	});
+});
+
