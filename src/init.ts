@@ -69,14 +69,15 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 		generatedSuffix: '.acceptance.test.ts',
 		stepsModule: 'acceptance/steps/index.ts',
 		generateCommand: ['bdd-pipeline', 'generate'],
-		runCommand: ['npx', 'vitest', 'run', '--project', 'acceptance'],
+		// The local bin, not npx: npx adds about 0.2 s to every run, and mutate runs the tests once per mutant.
+		runCommand: ['./node_modules/.bin/vitest', 'run', '--project', 'acceptance'],
 		equivalenceModule: 'acceptance/equivalence.ts',
 		mutationWorkDir: 'tmp/acceptance-mutation'
 	};
 
 	// mutate stops each run at the first failure only when it sees the runner: `npm test` hides it.
 	let gateVars = {
-		testCommand: 'npx vitest run'
+		testCommand: './node_modules/.bin/vitest run'
 	};
 
 	let gateSteps = {

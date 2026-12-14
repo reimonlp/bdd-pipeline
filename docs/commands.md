@@ -8,7 +8,7 @@ The full behavior of each `bdd-pipeline` command. The [README](../README.md#comm
 <details id="cmd-init">
 <summary><code>init [--force] [--preset ts|flutter|python] [--integration &lt;branch&gt;] [--worktree &lt;path&gt;] [--install]</code></summary>
 
-Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. The `ts` preset runs the Gherkin mutants `in-process` and sets `gate.vars.testCommand` to `npx vitest run`, a runner `mutate` stops at the first failure; the roles' green check (`agents.vars.unitCommand`) stays the gate's `test` step (`npm test`). See [Per-project tuning](tuning.md) for what each project still has to set.
+Scaffolds `bdd-pipeline.config.json`, package templates and pipeline structure in the project root. The `ts` preset runs the Gherkin mutants `in-process` and sets `gate.vars.testCommand` to `./node_modules/.bin/vitest run`, a runner `mutate` stops at the first failure (the local bin, since `npx` adds about 0.2 s to each run); the roles' green check (`agents.vars.unitCommand`) stays the gate's `test` step (`npm test`). See [Per-project tuning](tuning.md) for what each project still has to set.
 
 </details>
 

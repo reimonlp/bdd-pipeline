@@ -44,11 +44,13 @@ describe('bdd-pipeline init', () => {
 		expect(config.roles.implementation).toEqual(['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa']);
 	});
 
-	it('the ts preset runs the Gherkin mutants in-process and gives mutate a runner it can stop at the first failure', () => {
+	it('the ts preset runs the Gherkin mutants in-process and gives mutate a runner it can stop at the first failure, without npx', () => {
 		expect(runInit('--preset', 'ts').codigo).toBe(0);
 		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
 		expect(config.acceptance.mutationRunner).toBe('in-process');
-		expect(config.gate.vars?.testCommand).toBe('npx vitest run');
+		expect(config.gate.vars?.testCommand).toBe('./node_modules/.bin/vitest run');
+		expect(config.acceptance.runCommand).toEqual(['./node_modules/.bin/vitest', 'run', '--project', 'acceptance']);
+		expect(config.agents?.vars?.acceptanceCommand).toBe('./node_modules/.bin/vitest run --project acceptance');
 		expect(config.gate.steps.test).toEqual({ command: 'npm test' });
 		expect(config.agents?.vars?.unitCommand).toBe('npm test');
 	});
