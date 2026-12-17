@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { BUNDLE_RUNTIME } from './acceptance/mutation-runtime.ts';
 import type { Respuesta } from './acceptance/mutation-thread.ts';
+import { esPython } from './acceptance/python.ts';
 import { cargarConfig } from './config.ts';
 
 const HILO = fileURLToPath(new URL('./acceptance/mutation-thread.ts', import.meta.url));
@@ -52,6 +53,8 @@ function runJob(feature: string, comando: string[], sufijo: string, job: Job): P
 		child.on('close', (code, signal) => {
 			clearTimeout(timer);
 			if (signal) return done({ outcome: 'infrastructure_error', output, error: `señal ${signal}` });
+			// pytest exits 1 only for failed tests: 2 to 5 (a module that does not load, no tests) say nothing about the mutant.
+			if (esPython(sufijo) && code !== 0 && code !== 1) return done({ outcome: 'infrastructure_error', output, error: `pytest terminó con ${code}` });
 			done({ outcome: code === 0 ? 'test_success' : 'test_failure', output, error: '' });
 		});
 	});

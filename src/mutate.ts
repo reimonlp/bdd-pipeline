@@ -44,6 +44,29 @@ const OP_REEMPLAZOS: [RegExp, string, string][] = [
 	[/\|\|/g, '&&', 'lógico']
 ];
 
+export type Lenguaje = 'js' | 'python';
+
+/** Python's operators: its words for the logical ones, and no `->`, shifts, floor division or power. */
+const OP_REEMPLAZOS_PYTHON: typeof OP_REEMPLAZOS = [
+	[/<=/g, '<', 'comparación'],
+	[/(?<!>)>=/g, '>', 'comparación'],
+	[/(?<!<)<(?![=<])/g, '<=', 'comparación'],
+	[/(?<![->])>(?![=>])/g, '>=', 'comparación'],
+	[/==/g, '!=', 'igualdad'],
+	[/!=/g, '==', 'desigualdad'],
+	[/\+(?!=)/g, '-', 'aritmética'],
+	[/-(?![=>])/g, '+', 'aritmética'],
+	[/(?<!\*)\*(?![*=])/g, '/', 'aritmética'],
+	[/(?<!\/)\/(?![/=])/g, '*', 'aritmética'],
+	[/\bTrue\b/g, 'False', 'booleano'],
+	[/\bFalse\b/g, 'True', 'booleano'],
+	[/\band\b/g, 'or', 'lógico'],
+	[/\bor\b/g, 'and', 'lógico'],
+	[/\bis not\b/g, 'is', 'identidad'],
+	[/\bnot in\b/g, 'in', 'pertenencia'],
+	[/(?<!\bis )\bnot (?!in\b)/g, '', 'lógico']
+];
+
 /** Characters after which a `/` opens a regex literal instead of dividing. */
 const ANTES_DE_REGEX = new Set('(,=:[!&|?{};+-*%<>~^'.split(''));
 const PALABRAS_ANTES_DE_REGEX = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
@@ -203,26 +226,72 @@ export function mascaraDeCodigo(codigo: string): boolean[] {
 	return esCodigo;
 }
 
-export function generarMutantes(codigo: string): Mutante[] {
+/** Which characters of a Python source are code: strings (docstrings and f-strings whole) and comments are not. */
+function mascaraDePython(codigo: string): boolean[] {
+	const esCodigo = new Array<boolean>(codigo.length).fill(true);
+	let i = 0;
+	while (i < codigo.length) {
+		const c = codigo[i];
+		let fin = i + 1;
+		if (c === '#') {
+			while (fin < codigo.length && codigo[fin] !== '\n') fin++;
+		} else if (c === "'" || c === '"') {
+			const cierre = codigo.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+			fin = i + cierre.length;
+			while (fin < codigo.length && !codigo.startsWith(cierre, fin) && (cierre.length === 3 || codigo[fin] !== '\n')) fin += codigo[fin] === '\\' ? 2 : 1;
+			fin = Math.min(fin + cierre.length, codigo.length);
+		} else {
+			i++;
+			continue;
+		}
+		esCodigo.fill(false, i, fin);
+		i = fin;
+	}
+	return esCodigo;
+}
+
+/** A `*` with no operand on its left: star arguments and parameters, unpacking, `import *`. */
+function esAsteriscoUnario(codigo: string, pos: number): boolean {
+	const antes = codigo.slice(0, pos).trimEnd();
+	return antes === '' || /[(,[{=:]$|\b(?:lambda|import|return|yield|in)$/.test(antes);
+}
+
+/** `return <expr>` that starts and ends on the line: cutting a longer statement would leave a syntax error. */
+function esReturnCompletoPython(codigo: string, esCodigo: boolean[], inicio: number, linea: string): boolean {
+	if (!/^\s*return\s+[^\s#]/.test(linea) || /^\s*return\s+(None|True|False)\s*(#.*)?$/.test(linea)) return false;
+	const fin = inicio + linea.length;
+	if (linea.endsWith('\\') || (fin < codigo.length && !esCodigo[fin])) return false;
+	let abiertos = 0;
+	for (let p = inicio; p < fin; p++) {
+		if (!esCodigo[p]) continue;
+		if ('([{'.includes(codigo[p])) abiertos++;
+		else if (')]}'.includes(codigo[p])) abiertos--;
+	}
+	return abiertos === 0;
+}
+
+export function generarMutantes(codigo: string, lenguaje: Lenguaje = 'js'): Mutante[] {
+	const python = lenguaje === 'python';
 	const mutantes: Mutante[] = [];
 	const lineas = codigo.split('\n');
-	const esCodigo = mascaraDeCodigo(codigo);
+	const esCodigo = python ? mascaraDePython(codigo) : mascaraDeCodigo(codigo);
 	let inicio = 0;
 
 	for (let i = 0; i < lineas.length; i++, inicio += lineas[i - 1].length + 1) {
 		const numLinea = i + 1;
 		const linea = lineas[i];
 
-		// Shell and Python comments: the lexer reads JavaScript only.
+		// Shell comments: the lexer reads JavaScript and Python only.
 		if (linea.trim().startsWith('#')) continue;
 
 		// 1. Operadores y booleanos, only where the lexer sees code
-		for (const [regex, reemplazo, etiqueta] of OP_REEMPLAZOS) {
+		for (const [regex, reemplazo, etiqueta] of python ? OP_REEMPLAZOS_PYTHON : OP_REEMPLAZOS) {
 			regex.lastIndex = 0;
 			let match: RegExpExecArray | null;
 			while ((match = regex.exec(linea)) !== null) {
 				const pos = match.index;
 				if (!esCodigo[inicio + pos]) continue;
+				if (python && match[0] === '*' && esAsteriscoUnario(codigo, inicio + pos)) continue;
 
 				mutantes.push({
 					linea: numLinea,
@@ -236,7 +305,11 @@ export function generarMutantes(codigo: string): Mutante[] {
 
 		// 2. Mutación de return: `return <expr>` -> `return undefined` (si no es ya void)
 		const col = linea.indexOf('return ');
-		if (col !== -1 && esCodigo[inicio + col] && /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea)) {
+		if (python) {
+			if (esCodigo[inicio + col] && esReturnCompletoPython(codigo, esCodigo, inicio, linea)) {
+				mutantes.push({ linea: numLinea, col, original: linea.trim(), reemplazo: 'return None', etiqueta: 'retorno' });
+			}
+		} else if (col !== -1 && esCodigo[inicio + col] && /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea)) {
 			mutantes.push({
 				linea: numLinea,
 				col,
@@ -950,7 +1023,7 @@ export async function main(args: string[]): Promise<number> {
 	for (const archivoRel of archivosRel) {
 		const rutaAbs = isAbsolute(archivoRel) ? archivoRel : resolve(cwd, archivoRel);
 		const original = readFileSync(rutaAbs, 'utf8');
-		let candidatos = generarMutantes(original);
+		let candidatos = generarMutantes(original, rutaAbs.endsWith('.py') ? 'python' : 'js');
 		if (desde !== undefined) {
 			const cambios = lineasCambiadas(rutaAbs, desde, cwd);
 			if ('error' in cambios) {
@@ -1038,13 +1111,17 @@ export async function main(args: string[]): Promise<number> {
 	const ignorar = () => {};
 	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
 
+	// Python matches a .pyc by size and mtime in seconds, so a mutant could run the compiled original: read and write none.
+	const entorno = objetivos.some((o) => o.rutaAbs.endsWith('.py'))
+		? { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: join(tmpdir(), `bdd-pipeline-sin-pyc-${process.pid}`) }
+		: process.env;
 	const correrComando = (dir: string, cmd: string, limiteMs?: number) =>
 		new Promise<Corrida>((resolver) => {
 			const inicio = Date.now();
 			const directo = comandoDirecto(cmd);
 			const hijo = directo
-				? spawn(directo[0], directo[1], { cwd: dir, detached: true })
-				: spawn('bash', ['-c', cmd], { cwd: dir, detached: true });
+				? spawn(directo[0], directo[1], { cwd: dir, detached: true, env: entorno })
+				: spawn('bash', ['-c', cmd], { cwd: dir, detached: true, env: entorno });
 			let salida = '';
 			let expiro = false;
 			let resuelto = false;

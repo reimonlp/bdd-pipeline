@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, sinTilde } from '../config.ts';
 import { generate, metadataNameOf, renderRuntime } from './generator.ts';
+import { esPython, renderRuntimePython } from './python.ts';
 
 interface CacheGeneracion {
 	clave: string;
@@ -20,7 +21,7 @@ const sha256 = (contenido: string | Buffer) => createHash('sha256').update(conte
 
 function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffix: string, stepsModule: string): string {
 	const hash = createHash('sha256');
-	for (const modulo of ['./build.ts', './generator.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	for (const modulo of ['./build.ts', './generator.ts', './python.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
 	return hash.update(JSON.stringify([featuresDir, generatedDir, generatedSuffix, stepsModule])).digest('hex');
 }
 
@@ -45,6 +46,8 @@ export function main(): number {
 	const { featuresDir, generatedDir, generatedSuffix, stepsModule } = config.acceptance;
 	const irDir = join(generatedDir, 'ir');
 	const metaDir = join(generatedDir, 'metadata');
+	const python = esPython(generatedSuffix);
+	const runtime = python ? 'runtime.py' : 'runtime.ts';
 
 	mkdirSync(irDir, { recursive: true });
 	mkdirSync(metaDir, { recursive: true });
@@ -53,7 +56,7 @@ export function main(): number {
 	const stems = new Set(features.map((name) => name.replace(/\.feature$/, '')));
 
 	// Remove generated files that no longer correspond to any feature in featuresDir.
-	limpiarSobras(generatedDir, new Set(['ir', 'metadata', 'runtime.ts', ...[...stems].map((s) => `${s}${generatedSuffix}`)]));
+	limpiarSobras(generatedDir, new Set(['ir', 'metadata', runtime, ...[...stems].map((s) => `${s}${generatedSuffix}`)]));
 	limpiarSobras(irDir, new Set([...stems].map((s) => `${s}.json`)));
 	limpiarSobras(metaDir, new Set([...stems].map((s) => metadataNameOf(`${featuresDir}/${s}.feature`))));
 
@@ -88,8 +91,8 @@ export function main(): number {
 		generate(irPath, generatedDir, { featuresDir, generatedSuffix });
 	}
 
-	const runtimePath = join(generatedDir, 'runtime.ts');
-	const runtimeTexto = renderRuntime(generatedDir, stepsModule);
+	const runtimePath = join(generatedDir, runtime);
+	const runtimeTexto = (python ? renderRuntimePython : renderRuntime)(generatedDir, stepsModule);
 	if (!existsSync(runtimePath) || readFileSync(runtimePath, 'utf8') !== runtimeTexto) {
 		writeFileSync(runtimePath, runtimeTexto);
 	}

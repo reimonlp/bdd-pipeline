@@ -32,7 +32,7 @@ export function isEquivalent(feature: Feature, candidata: { scenario: number; ex
 
 (The legacy name `esEquivalente` is still accepted when `isEquivalent` is not exported.)
 
-It writes `tmp/mutation-equivalence-entry.ts` (that module bound to
+With TypeScript, it writes `tmp/mutation-equivalence-entry.ts` (that module bound to
 `src/acceptance/mutation-equivalence.ts`) and bundles it with the project's
 `npx esbuild` into `tmp/mutation-equivalence.mjs`, which the mutation filter runs.
 The IR types (`Feature`, `Scenario`, `Step`, `Example`) are in `src/acceptance/ir.ts`.
@@ -50,3 +50,39 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   runner. Handlers must be synchronous, as the runtime already runs them; what they
   print goes to the job's output. A mutant past its timeout ends the thread, and
   the next mutant starts a new one.
+
+## Python
+
+With a `generatedSuffix` that ends in `.py`, `generate` writes a pytest
+entrypoint per feature (`test_<n>_<scenario>`, with one `example_<i>` case per
+Examples row) and `runtime.py`, a full copy of `src/acceptance/runtime.py`, so
+the generated suite runs without bdd-pipeline installed. It needs pytest and
+Python 3.8 or later. `acceptance.stepsModule` is a file, or the `__init__.py` of
+a package (which may use relative imports); it can import the modules at the
+directory pytest runs from. It defines:
+
+```python
+def create_world():
+    return {}
+
+def set_name(world, name):
+    world["name"] = name
+
+steps = [(r"^the name (.+)$", set_name)]  # (pattern, handler) pairs
+```
+
+The patterns are strings or compiled regexes, searched in the step's text. A
+handler fails by raising, so a plain `assert` works.
+
+`acceptance.equivalenceModule` is a `.py` file run with `python3`:
+
+```python
+def is_equivalent(feature, candidate):  # candidate: scenario, example, key, mutated
+    return False
+```
+
+The file must exist. Keep `mutationRunner` on `process`, and keep directories out
+of `acceptance.runCommand`: the runner appends the feature's test file, and
+pytest would run the directory as well, with every feature reading the mutated
+IR of one. Only pytest's exit 1 (a failed test) kills a mutant; any other failure
+is an infrastructure error.

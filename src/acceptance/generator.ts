@@ -1,4 +1,5 @@
-// Writes one Vitest entrypoint per feature, plus the project's runtime module.
+// Writes one test entrypoint per feature (Vitest, or pytest when the suffix is `.py`: see
+// python.ts), plus the project's runtime module.
 // The entrypoint depends only on the structure (scenarios by index and name)
 // and runs the IR it receives at run time, so a value mutation runs without
 // regenerating.
@@ -7,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Feature } from './ir.ts';
+import { esPython, renderEntrypointPython } from './python.ts';
 
 const RUNTIME = fileURLToPath(new URL('./runtime.ts', import.meta.url));
 
@@ -68,7 +70,8 @@ export function generate(irPath: string, outputDir: string, { featuresDir, gener
 	const feature = JSON.parse(readFileSync(irPath, 'utf8')) as Feature;
 	const stem = stemOf(irPath);
 	const testFile = join(outputDir, `${stem}${generatedSuffix}`);
-	const contenidoTest = renderEntrypoint(feature, `./${relative(outputDir, irPath)}`);
+	const irDesdeElTest = relative(outputDir, irPath);
+	const contenidoTest = esPython(generatedSuffix) ? renderEntrypointPython(feature, irDesdeElTest) : renderEntrypoint(feature, `./${irDesdeElTest}`);
 	mkdirSync(outputDir, { recursive: true });
 	if (!existsSync(testFile) || readFileSync(testFile, 'utf8') !== contenidoTest) {
 		writeFileSync(testFile, contenidoTest);

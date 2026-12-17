@@ -125,7 +125,8 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			generatedSuffix: '_acceptance_test.py',
 			stepsModule: 'tests/acceptance/steps/__init__.py',
 			generateCommand: ['bdd-pipeline', 'generate'],
-			runCommand: ['pytest', 'tests/acceptance'],
+			// The mutation runner adds the feature's test file; pytest would add it to a directory written here.
+			runCommand: ['pytest'],
 			equivalenceModule: 'tests/acceptance/equivalence.py',
 			mutationWorkDir: 'tmp/acceptance-mutation'
 		};
@@ -253,7 +254,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 				...agentVars,
 				// The roles check the whole suite, not mutate's runner.
 				unitCommand: gateSteps.test.command,
-				acceptanceCommand: acceptanceConfig.runCommand.join(' '),
+				acceptanceCommand: preset === 'python' ? 'pytest tests/acceptance' : acceptanceConfig.runCommand.join(' '),
 				acceptanceMutateCommand: 'bdd-pipeline acceptance-mutate',
 				frameworks: 'los frameworks de UI y de persistencia',
 				hardeningDir: preset === 'flutter' ? 'test/hardening' : 'tests/hardening'

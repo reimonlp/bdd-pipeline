@@ -188,7 +188,8 @@ describe('bdd-pipeline init', () => {
 
 		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
 		expect(config.gate.vars.testCommand).toContain('pytest');
-		expect(config.acceptance.runCommand).toContain('pytest');
+		// The mutation runner adds the feature's file: with a directory here, every feature would run against one feature's mutated IR.
+		expect(config.acceptance.runCommand).toEqual(['pytest']);
 		expect(config.acceptance.generatedSuffix).toBe('_acceptance_test.py');
 	});
 

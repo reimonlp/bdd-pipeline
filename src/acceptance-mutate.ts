@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { main as generarEnProceso } from './acceptance/build.ts';
 import { renderEntrada } from './acceptance/mutation-equivalence.ts';
 import { BUNDLE_RUNTIME, ENTRADA_RUNTIME, renderEntradaRuntime } from './acceptance/mutation-runtime.ts';
+import { esPython, renderPuenteDeEquivalencia } from './acceptance/python.ts';
 import { cargarConfig, sinTilde } from './config.ts';
 
 const ENTRADA = 'tmp/mutation-equivalence-entry.ts';
@@ -194,8 +195,12 @@ export function main(args: string[]): number {
 	mkdirSync('tmp', { recursive: true });
 	const cache = leerCacheBundles();
 	const eqModulo = resolve(acceptance.equivalenceModule);
-	const eqStatus = empaquetarSiCambio(ENTRADA, renderEntrada(eqModulo), BUNDLE_EQ, eqModulo, SHIM_EQ, [], cache);
-	if (eqStatus !== 0) return eqStatus;
+	if (esPython(eqModulo)) {
+		writeFileSync(BUNDLE_EQ, renderPuenteDeEquivalencia(eqModulo));
+	} else {
+		const eqStatus = empaquetarSiCambio(ENTRADA, renderEntrada(eqModulo), BUNDLE_EQ, eqModulo, SHIM_EQ, [], cache);
+		if (eqStatus !== 0) return eqStatus;
+	}
 
 	if (acceptance.mutationRunner === 'in-process') {
 		// Bundled so the project's TypeScript (imports without extensions) loads in plain Node; its packages stay external.
