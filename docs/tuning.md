@@ -96,7 +96,7 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 
 **Saves:** the test runner's startup on every Gherkin mutant (the `process` runner pays it each time). With `in-process`, each worker loads the steps module once.
 
-**Set it when:** the steps module is TypeScript and its handlers are synchronous. The `ts` preset of `init` already sets it.
+**Set it when:** the steps module is TypeScript and its handlers are synchronous. The `ts` preset of `init` already sets it, and `doctor` warns when a project with handlers that look synchronous still uses `process`.
 
 **How:**
 
@@ -104,7 +104,7 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 "acceptance": { "mutationRunner": "in-process" }
 ```
 
-**Check:** `acceptance-mutate` writes `tmp/mutation-runtime.mjs`, and a feature's mutation takes a fraction of its `process` time.
+**Check:** `acceptance-mutate` writes `tmp/mutation-runtime.mjs`, and a feature's mutation takes a fraction of its `process` time (one feature with 442 mutants and no survivors went from 2119 s to 7 s). Run `--level full` once with each runner: the surviving mutants must be the same.
 
 **Watch out:** it does not work with asynchronous handlers or with a Dart or Python steps module; keep `process` (the default) there. A mutant that hangs ends its worker thread, and the next mutant starts a new one.
 

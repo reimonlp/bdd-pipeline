@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TRAILER_ROTO } from '../src/doctor.ts';
 import { TRAILER_INICIAL } from '../src/config.ts';
@@ -266,6 +266,67 @@ describe('bdd-pipeline doctor', () => {
 			expect(readFileSync(archivo, 'utf8')).toBe('return a + b;\n');
 			expect(existsSync(join(worktree, 'tmp/mutando.json'))).toBe(false);
 			expect(existsSync(join(worktree, 'tmp/mutando.original'))).toBe(false);
+		});
+	});
+
+	describe('pasos síncronos con la mutación del Gherkin en process', () => {
+		const AVISO = '! Los steps parecen síncronos y la mutación del Gherkin usa "process"';
+		const SINCRONO = "export const steps = [{ pattern: /^algo$/, run: () => {} }];\n";
+
+		/** A healthy project whose steps module is `archivo` with `pasos`, plus the `otros` files. */
+		function conPasos(pasos: string | undefined, acceptance: Record<string, unknown> = {}, otros: Record<string, string> = {}) {
+			git(proyecto, 'worktree', 'add', worktree, '-b', 'wt/pipeline');
+			const { mutationRunner: _, ...base } = configEjemplo().acceptance as Record<string, unknown>;
+			const config = configEjemplo({
+				paths: { mainCheckout: proyecto, worktree, spec: 'docs/spec.md', pending: 'docs/pipeline/pendientes.txt', tmp: 'tmp', agents: '.claude/agents' },
+				branches: { integration: 'v2', worktree: 'wt/pipeline' }
+			});
+			const modulo = (acceptance.stepsModule as string | undefined) ?? 'acceptance/steps/index.ts';
+			config.acceptance = { ...base, stepsModule: modulo, ...acceptance };
+			config.tools = {};
+			escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), config);
+			const archivos = { ...(pasos === undefined ? {} : { [modulo]: pasos }), ...otros };
+			for (const [ruta, texto] of Object.entries(archivos)) {
+				mkdirSync(join(proyecto, ruta, '..'), { recursive: true });
+				writeFileSync(join(proyecto, ruta), texto);
+			}
+			return runDoctor();
+		}
+
+		it.each([
+			['por defecto', {}],
+			['explícito', { mutationRunner: 'process' }]
+		])('avisa sin fallar con process %s, con la línea para el config y el punto 5 de la guía', (_nombre, acceptance) => {
+			const r = conPasos(SINCRONO, acceptance);
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain(`${AVISO}\n    Agregá en "acceptance": "mutationRunner": "in-process"\n    Ver ${resolve('docs/tuning.md')}, punto 5\n`);
+			expect(r.stdout).toMatch(/TODO OK \(\d+ advertencia/);
+		});
+
+		it('una palabra asíncrona en un comentario no cuenta', () => {
+			expect(conPasos(`// no async here\n/**\n * await nothing\n */\n${SINCRONO}`).stdout).toContain(AVISO);
+		});
+
+		it.each([
+			['async', 'export const a = async () => {};\n'],
+			['Promise', 'export const a = (): Promise<void> => hacer();\n'],
+			['.then(', 'export const a = () => hacer().then(seguir);\n']
+		])('no avisa si un archivo de la carpeta de los pasos usa %s', (_nombre, texto) => {
+			expect(conPasos(SINCRONO, {}, { 'acceptance/steps/sub/otro.ts': texto }).stdout).not.toContain(AVISO);
+		});
+
+		it('no avisa con in-process', () => {
+			expect(conPasos(SINCRONO, { mutationRunner: 'in-process' }).stdout).not.toContain(AVISO);
+		});
+
+		it('no avisa con pasos en Python', () => {
+			expect(conPasos('steps = []\n', { stepsModule: 'tests/acceptance/steps/__init__.py' }).stdout).not.toContain(AVISO);
+		});
+
+		it('no avisa si el módulo de pasos todavía no existe', () => {
+			const r = conPasos(undefined);
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain(AVISO);
 		});
 	});
 });

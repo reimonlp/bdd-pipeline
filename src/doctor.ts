@@ -1,8 +1,9 @@
 // bdd-pipeline doctor — healthcheck and environment diagnostics.
 // Validates config, git branches, worktree link, paths, external tools, and hooks.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
 import { restaurarMutacionHuerfana } from './bloqueo.ts';
 import { PROPIO } from './install.ts';
@@ -53,6 +54,22 @@ function repararTrailer(archivoConfig: string, trailer: string): ItemDiagnostico
 	} catch {
 		return { tipo: 'error', mensaje: `gate.trailer roto en ${archivoConfig}: no pude corregirlo` };
 	}
+}
+
+const TYPESCRIPT = /\.[mc]?ts$/;
+const COMENTARIO = /^\s*(\/\/|\/\*|\*)/;
+const ASINCRONO = /\b(async|await|Promise)\b|\.then\(/;
+
+/**
+ * Whether no TypeScript file in the steps module's directory mentions asynchronous code. Only whole-line
+ * comments are skipped, so any doubt counts as asynchronous: the warning is a suggestion and must not mislead.
+ */
+function pasosParecenSincronos(stepsModule: string): boolean {
+	if (!TYPESCRIPT.test(stepsModule) || !existsSync(stepsModule)) return false;
+	const carpeta = dirname(stepsModule);
+	return readdirSync(carpeta, { recursive: true, encoding: 'utf8' })
+		.filter((archivo) => TYPESCRIPT.test(archivo))
+		.every((archivo) => !readFileSync(join(carpeta, archivo), 'utf8').split('\n').some((linea) => !COMENTARIO.test(linea) && ASINCRONO.test(linea)));
 }
 
 export function main(): number {
@@ -153,6 +170,14 @@ export function main(): number {
 		} else {
 			items.push({ tipo: 'aviso', mensaje: `Directorio de features no existe: ${config.acceptance.featuresDir}` });
 		}
+	}
+
+	if (config.acceptance && config.acceptance.mutationRunner !== 'in-process' && pasosParecenSincronos(join(cwd, config.acceptance.stepsModule ?? ''))) {
+		items.push({
+			tipo: 'aviso',
+			mensaje: 'Los steps parecen síncronos y la mutación del Gherkin usa "process"',
+			detalle: `Agregá en "acceptance": "mutationRunner": "in-process"\nVer ${fileURLToPath(new URL('../docs/tuning.md', import.meta.url))}, punto 5`
+		});
 	}
 
 	// 3. Herramientas externas (tools.*)

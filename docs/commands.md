@@ -22,7 +22,7 @@ Renders role agents from templates into `paths.agents` and wires the `SubagentSt
 <details id="cmd-doctor">
 <summary><code>doctor</code></summary>
 
-Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. It also repairs, in the loaded config file, the broken `gate.trailer` an earlier `init` wrote (the dot before `com` escaped twice), and warns to commit the file. In both checkouts it restores a file a killed `mutate` left mutated (a `tmp/mutando.json` whose pid is dead) and warns.
+Validates configuration, git branches, worktree link, paths, tools, and hooks before starting. It also repairs, in the loaded config file, the broken `gate.trailer` an earlier `init` wrote (the dot before `com` escaped twice), and warns to commit the file. In both checkouts it restores a file a killed `mutate` left mutated (a `tmp/mutando.json` whose pid is dead) and warns. It also warns, without failing, when the Gherkin mutation uses the `process` runner (set or by default) and no TypeScript file in the steps module's directory mentions `async`, `await`, `Promise` or `.then(`: those handlers look synchronous, so `"mutationRunner": "in-process"` ([tuning, point 5](tuning.md#5-mutate-gherkin-without-restarting-the-runner-acceptancemutationrunner)) would likely fit.
 
 </details>
 
