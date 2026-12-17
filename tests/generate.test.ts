@@ -136,6 +136,15 @@ describe.skipIf(!existsSync(APS))('generate', () => {
 		expect(readFileSync(join(proyecto, 'acceptance/generated/ir/saludo.json'), 'utf8')).toBe(irMtimeAntes);
 	});
 
+	it.each(['saludo.acceptance.test.ts', 'ir/saludo.json', 'metadata/features-saludo-feature.json'])('regenera %s cuando no es el que escribió la última generación', (salida) => {
+		generar();
+		const ruta = join(proyecto, 'acceptance/generated', salida);
+		const correcto = readFileSync(ruta, 'utf8');
+		writeFileSync(ruta, correcto.replaceAll('Saludar', 'Otro').replaceAll('saludo', 'viejo'));
+		expect(generar().codigo).toBe(0);
+		expect(readFileSync(ruta, 'utf8')).toBe(correcto);
+	});
+
 	it('cuando hay varios features nuevos o cambiados los parsea en una sola invocación de bb', () => {
 		const segundo = readFileSync(join(proyecto, 'features/saludo.feature'), 'utf8').replace('Feature: Saludo', 'Feature: Despedida');
 		writeFileSync(join(proyecto, 'features/despedida.feature'), segundo);

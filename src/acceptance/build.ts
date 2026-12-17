@@ -1,7 +1,8 @@
 // bdd-pipeline generate — for each feature in `acceptance.featuresDir`: parse it
 // to IR with the APS gherkin-parser and write its entrypoint in
 // `acceptance.generatedDir`, plus the runtime module the entrypoints import.
-// Incremental: features whose content and outputs are unchanged skip parsing;
+// Incremental: features whose content and outputs are unchanged (both compared by
+// hash, so outputs written by another checkout or by hand are redone) skip parsing;
 // multiple changed features are parsed in a single Babashka process.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,12 +13,23 @@ import { cargarConfig, sinTilde } from '../config.ts';
 import { generate, metadataNameOf, renderRuntime } from './generator.ts';
 import { esPython, renderRuntimePython } from './python.ts';
 
+interface HuellasDeFeature {
+	feature: string;
+	salidas: string;
+}
+
 interface CacheGeneracion {
 	clave: string;
-	features: Record<string, string>;
+	features: Record<string, HuellasDeFeature>;
 }
 
 const sha256 = (contenido: string | Buffer) => createHash('sha256').update(contenido).digest('hex');
+
+/** The hash of a feature's generated files, or undefined when one is missing. */
+function huellaDeSalidas(rutas: string[]): string | undefined {
+	if (!rutas.every((ruta) => existsSync(ruta))) return undefined;
+	return sha256(rutas.map((ruta) => sha256(readFileSync(ruta))).join('\n'));
+}
 
 function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffix: string, stepsModule: string): string {
 	const hash = createHash('sha256');
@@ -25,7 +37,7 @@ function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffi
 	return hash.update(JSON.stringify([featuresDir, generatedDir, generatedSuffix, stepsModule])).digest('hex');
 }
 
-function leerCache(ruta: string, clave: string): Record<string, string> {
+function leerCache(ruta: string, clave: string): Record<string, HuellasDeFeature> {
 	try {
 		const datos = JSON.parse(readFileSync(ruta, 'utf8')) as CacheGeneracion;
 		return datos.clave === clave && datos.features && typeof datos.features === 'object' ? datos.features : {};
@@ -63,9 +75,9 @@ export function main(): number {
 	const clave = claveDeConfig(featuresDir, generatedDir, generatedSuffix, stepsModule);
 	const rutaCache = join(config.paths.tmp, 'generate-cache.json');
 	const cacheAnterior = leerCache(rutaCache, clave);
-	const cacheNuevo: Record<string, string> = {};
+	const cacheNuevo: Record<string, HuellasDeFeature> = {};
 
-	const pendientes: { name: string; featurePath: string; irPath: string }[] = [];
+	const pendientes: { name: string; featurePath: string; irPath: string; huella: string; salidas: string[] }[] = [];
 	for (const name of features) {
 		const featurePath = join(featuresDir, name);
 		const stem = name.replace(/\.feature$/, '');
@@ -73,9 +85,13 @@ export function main(): number {
 		const testPath = join(generatedDir, `${stem}${generatedSuffix}`);
 		const metaPath = join(metaDir, metadataNameOf(`${featuresDir}/${stem}.feature`));
 		const huella = sha256(readFileSync(featurePath));
-		cacheNuevo[name] = huella;
-		if (cacheAnterior[name] === huella && existsSync(irPath) && existsSync(testPath) && existsSync(metaPath)) continue;
-		pendientes.push({ name, featurePath, irPath });
+		const salidas = [irPath, testPath, metaPath];
+		const anterior = cacheAnterior[name];
+		if (anterior?.feature === huella && anterior.salidas === huellaDeSalidas(salidas)) {
+			cacheNuevo[name] = anterior;
+			continue;
+		}
+		pendientes.push({ name, featurePath, irPath, huella, salidas });
 	}
 
 	if (pendientes.length === 1) {
@@ -87,8 +103,9 @@ export function main(): number {
 		execFileSync('bb', ['--config', sinTilde(config.tools.apsBbEdn), '-e', expr, ...pares], { stdio: 'inherit' });
 	}
 
-	for (const { irPath } of pendientes) {
+	for (const { name, irPath, huella, salidas } of pendientes) {
 		generate(irPath, generatedDir, { featuresDir, generatedSuffix });
+		cacheNuevo[name] = { feature: huella, salidas: huellaDeSalidas(salidas) ?? '' };
 	}
 
 	const runtimePath = join(generatedDir, runtime);

@@ -123,7 +123,7 @@ Zero-dependency token/AST mutation testing engine: verifies test suite assertion
 <details id="cmd-generate">
 <summary><code>generate</code></summary>
 
-Parses each feature to IR with the APS `gherkin-parser` and writes its entrypoint: Vitest, or pytest when `acceptance.generatedSuffix` ends in `.py` (see [Acceptance](acceptance.md)). Incremental: caches each feature's content hash in `<tmp>/generate-cache.json` and skips parsing features whose content and generated outputs are unchanged, removes stale generated files, and batches multiple changed features into a single Babashka process.
+Parses each feature to IR with the APS `gherkin-parser` and writes its entrypoint: Vitest, or pytest when `acceptance.generatedSuffix` ends in `.py` (see [Acceptance](acceptance.md)). Incremental: caches each feature's content hash in `<tmp>/generate-cache.json` with the hash of its generated files and skips parsing features where both are unchanged, removes stale generated files, and batches multiple changed features into a single Babashka process.
 
 </details>
 
