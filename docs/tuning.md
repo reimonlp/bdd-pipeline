@@ -122,7 +122,7 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 
 **Check:** watch memory during one `acceptance-mutate`; stay below what makes the system swap.
 
-**Watch out:** the workers share the project's directory. If a step writes fixed paths (a build into `dist/`), two workers can fail each other, and that failure counts as a killed mutant. Give each process its own output path, or use one worker.
+**Watch out:** each worker runs in its own copy of the project, but the top-level ignored directories (`node_modules`, `dist/`) are links to the project's own. A step that replaces such a directory (a build that deletes `dist/` first) gets a private one; a step that writes into it in place, or uses a fixed port, a shared database or an absolute path, still collides with the other workers, and that failure counts as a killed mutant. Make those steps delete the directory first or use one worker.
 
 ## 7. Reuse the Gherkin mutation results: `acceptance-mutate --level`
 

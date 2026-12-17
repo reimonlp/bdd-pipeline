@@ -261,6 +261,9 @@ export function main(args: string[]): number {
 	// The worker reads the same config.
 	const env: NodeJS.ProcessEnv = { ...process.env, ACCEPTANCE_FEATURE: stem, BDD_PIPELINE_CONFIG: config.archivo };
 	const envDelMutador: NodeJS.ProcessEnv = { ...env, BDD_PIPELINE_SURVIVORS: lista };
+	const workers = rest.includes('--workers') ? Number(rest[rest.indexOf('--workers') + 1]) : (acceptance.mutationWorkers ?? 4);
+	// Side by side, each runner worker works in its own copy of the project.
+	if (workers > 1) envDelMutador.BDD_PIPELINE_AISLAR = '1';
 	if (soloSobrevivientes) {
 		// The last pass left the unmutated IR of this same feature in its work-dir.
 		if (!suiteEnVerde(featurePath, join(workDir, 'base', 'feature.json'), acceptance.generatedDir, env)) return 1;
@@ -280,8 +283,7 @@ export function main(args: string[]): number {
 			'--work-dir', workDir,
 			'--generated-dir', acceptance.generatedDir,
 			'--runner-worker', `node ${WORKER}`,
-			// A survivor runs the whole suite: side by side, steps that write the same files (a build) fail each other and fake a kill.
-			...withDefault('--workers', String(soloSobrevivientes ? 1 : (acceptance.mutationWorkers ?? 4))),
+			...withDefault('--workers', String(acceptance.mutationWorkers ?? 4)),
 			...withDefault('--status-interval', '30s'),
 			...withDefault('--timeout', '30m'),
 			// The manifest must not skip a survivor.

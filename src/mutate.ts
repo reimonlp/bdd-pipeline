@@ -4,9 +4,10 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, constants as fsConstants, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { copiasDelProyecto } from './copias.ts';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
 import { cargarConfig, encontrarConfig } from './config.ts';
 import { commitBaseDeLaFeature, usar } from './gate.ts';
@@ -597,83 +598,6 @@ function escribirAtomico(ruta: string, contenido: string): void {
 	const temporal = `${ruta}.${process.pid}.tmp`;
 	writeFileSync(temporal, contenido);
 	renameSync(temporal, ruta);
-}
-
-/**
- * `n` copies of the project in the system's temp dir, for workers that run mutants side by side: what git sees in the
- * working tree (tracked and untracked files, not the ignored ones), plus a link to each top-level ignored entry
- * (node_modules, a virtualenv) except the pipeline's tmp dir. Outside the project, so its own suite never finds them.
- *
- * The first copy clones from `raiz` with COPYFILE_FICLONE (CoW on Btrfs/XFS/APFS, copy fallback elsewhere) so the
- * working tree is never shared by inode. Additional copies hardlink immutable files from the first copy (same FS,
- * O(1), zero extra space) and materialize independent copies for `noCompartir` (mutated targets and generated dirs).
- */
-export function copiasDelProyecto(
-	raiz: string,
-	n: number,
-	excluida: string | undefined,
-	noCompartir: Set<string> = new Set()
-): { dirs: string[]; borrar: () => void } {
-	const git = (...args: string[]) => spawnSync('git', args, { cwd: raiz, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean);
-	const candidatos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard');
-	const ignoradas = [...new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory').map((r) => r.split('/')[0]))].filter(
-		(r) => resolve(raiz, r) !== excluida
-	);
-	const base = mkdtempSync(join(tmpdir(), 'bdd-pipeline-mutate-'));
-	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
-	const prefijos = [...noCompartir].filter((p) => p.endsWith('/'));
-	const esMutable = (archivo: string) => noCompartir.has(archivo) || prefijos.some((p) => archivo.startsWith(p));
-
-	const asegurarDirs = (dir: string) => {
-		const creados = new Set<string>();
-		mkdirSync(dir, { recursive: true });
-		creados.add(dir);
-		return (rutaArchivo: string) => {
-			const padre = dirname(rutaArchivo);
-			if (!creados.has(padre)) {
-				mkdirSync(padre, { recursive: true });
-				creados.add(padre);
-			}
-		};
-	};
-
-	const copiados: string[] = [];
-	const primero = dirs[0];
-	if (primero) {
-		const asegurar = asegurarDirs(primero);
-		for (const archivo of candidatos) {
-			const dst = join(primero, archivo);
-			try {
-				asegurar(dst);
-				copyFileSync(join(raiz, archivo), dst, fsConstants.COPYFILE_FICLONE);
-				copiados.push(archivo);
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-			}
-		}
-		for (const ignorada of ignoradas) if (!existsSync(join(primero, ignorada))) symlinkSync(join(raiz, ignorada), join(primero, ignorada));
-	}
-
-	for (let i = 1; i < dirs.length; i++) {
-		const dir = dirs[i];
-		const asegurar = asegurarDirs(dir);
-		for (const archivo of copiados) {
-			const src = join(primero, archivo);
-			const dst = join(dir, archivo);
-			asegurar(dst);
-			if (esMutable(archivo)) {
-				copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
-			} else {
-				try {
-					linkSync(src, dst);
-				} catch {
-					copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
-				}
-			}
-		}
-		for (const ignorada of ignoradas) if (!existsSync(join(dir, ignorada))) symlinkSync(join(raiz, ignorada), join(dir, ignorada));
-	}
-	return { dirs, borrar: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 interface Corrida {

@@ -53,6 +53,8 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   the whole suite and the steps may retain memory from it; a mutant that finds the
   thread out of memory runs once more on a new one before it counts as an error.
 
+With more than one worker, each runner worker works in its own copy of the project (see [`acceptance-mutate`](commands.md#cmd-acceptance-mutate)), with either runner.
+
 ## Python
 
 With a `generatedSuffix` that ends in `.py`, `generate` writes a pytest

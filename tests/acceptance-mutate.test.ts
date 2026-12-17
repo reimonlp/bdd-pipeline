@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 import { ejecutarPaso } from '../src/acceptance/dispatch.ts';
 import { generate } from '../src/acceptance/generator.ts';
 import { renderEntradaRuntime } from '../src/acceptance/mutation-runtime.ts';
@@ -427,14 +427,41 @@ export const steps = [
 		expect(existsSync(join(proyecto, LISTA))).toBe(false);
 	});
 
-	it('--survivors corre con un solo worker aunque la config pida más, y --workers le gana', () => {
-		preparar({ mutationWorkers: 3 });
-		mutar('--level', 'full');
-		expect(correr([FEATURE_SALUDO, '--survivors']).codigo).toBe(0);
-		expect(registro('bb').join(' ')).toContain('--workers 1 ');
-		expect(correr([FEATURE_SALUDO, '--survivors', '--workers', '2']).codigo).toBe(0);
-		expect(registro('bb').join(' ')).toContain('--workers 2');
-		expect(registro('bb').join(' ')).not.toContain('--workers 3');
+	// Like a site build: the step empties an ignored output dir, writes the example's value and reads it back a moment later.
+	const BUILD = PASOS(`
+		rmSync('salida', { recursive: true, force: true });
+		mkdirSync('salida');
+		writeFileSync('salida/saludo', saludo);
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+		const leido = readFileSync('salida/saludo', 'utf8');
+		if (leido !== saludo) throw new Error(\`pisado: \${leido}\`);`).replace('export const', "import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';\nexport const");
+
+	/** A git project whose ignored `salida/` exists, as a built `dist/` does: every mutant survives unless two workers share it. */
+	function conBuild(acceptance: Record<string, unknown> = {}) {
+		preparar(acceptance);
+		pasos(BUILD);
+		writeFileSync(join(proyecto, '.gitignore'), 'salida/\ntmp/\nnode_modules\n');
+		mkdirSync(join(proyecto, 'salida'));
+		writeFileSync(join(proyecto, 'salida/original'), 'intacto');
+		git(proyecto, 'init', '-q');
+	}
+
+	it.each(['in-process', 'process'])('con %s, cada worker corre en su copia del proyecto: un build en una carpeta ignorada no mata mutantes de otro worker', (mutationRunner) => {
+		conBuild({ mutationRunner });
+		const r = mutar('--level', 'full', '--workers', '4');
+		expect(r.stdout).toContain('total=4 killed=0 survived=4 errors=0');
+		expect(r.stdout).not.toContain('pisado');
+		expect(readFileSync(join(proyecto, 'salida/original'), 'utf8')).toBe('intacto');
+		expect(existsSync(join(proyecto, 'salida/saludo'))).toBe(false);
+		const repetida = mutar('--survivors', '--workers', '4');
+		expect(repetida.stdout).toContain('total=4 killed=0 survived=4 errors=0');
+	});
+
+	it('las copias de los workers se borran al terminar', () => {
+		conBuild();
+		const antes = new Set(readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-mutacion-gherkin-')));
+		mutar('--level', 'full', '--workers', '2');
+		expect(readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-mutacion-gherkin-') && !antes.has(d))).toEqual([]);
 	});
 
 	it('--survivors con --level es un error de uso', () => {

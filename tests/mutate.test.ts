@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoRelacionados, copiasDelProyecto, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
+import { copiasDelProyecto } from '../src/copias.ts';
+import { comandoRelacionados, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;

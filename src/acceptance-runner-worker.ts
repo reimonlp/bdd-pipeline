@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { realpathSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -14,8 +15,12 @@ import { BUNDLE_RUNTIME } from './acceptance/mutation-runtime.ts';
 import type { Respuesta } from './acceptance/mutation-thread.ts';
 import { esPython } from './acceptance/python.ts';
 import { cargarConfig } from './config.ts';
+import { copiasDelProyecto } from './copias.ts';
 
 const HILO = fileURLToPath(new URL('./acceptance/mutation-thread.ts', import.meta.url));
+
+/** The project root the mutator started the worker in: job paths are relative to it, also once the worker works in its copy. */
+const RAIZ = process.cwd();
 
 const SIN_MEMORIA = 'ERR_WORKER_OUT_OF_MEMORY';
 
@@ -41,7 +46,7 @@ function runJob(feature: string, comando: string[], sufijo: string, job: Job): P
 		const testFile = `${job.generated_dir}/${feature}${sufijo}`;
 		const [programa, ...args] = comando;
 		const child = spawn(programa, [...args, testFile], {
-			env: { ...process.env, ACCEPTANCE_IR: resolve(job.feature_json) },
+			env: { ...process.env, ACCEPTANCE_IR: resolve(RAIZ, job.feature_json) },
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
 		let output = '';
@@ -73,7 +78,7 @@ function runnerEnProceso(feature: string): Runner {
 	let cola: Promise<unknown> = Promise.resolve();
 
 	function nuevoHilo(): Worker {
-		const nuevo = new Worker(HILO, { workerData: { bundle: resolve(BUNDLE_RUNTIME) }, stdout: true, stderr: true });
+		const nuevo = new Worker(HILO, { workerData: { bundle: resolve(RAIZ, BUNDLE_RUNTIME) }, stdout: true, stderr: true });
 		// The thread captures what handlers print; anything else is a diagnostic.
 		nuevo.stdout.pipe(process.stderr);
 		nuevo.stderr.pipe(process.stderr);
@@ -113,7 +118,7 @@ function runnerEnProceso(feature: string): Runner {
 			actual.on('message', alResponder);
 			actual.on('error', alFallar);
 			actual.on('exit', alSalir);
-			actual.postMessage({ id: job.id, featureJson: resolve(job.feature_json), entrypointIr: resolve(job.generated_dir, 'ir', `${feature}.json`) });
+			actual.postMessage({ id: job.id, featureJson: resolve(RAIZ, job.feature_json), entrypointIr: resolve(RAIZ, job.generated_dir, 'ir', `${feature}.json`) });
 		});
 	}
 
@@ -135,13 +140,27 @@ function runnerEnProceso(feature: string): Runner {
 	};
 }
 
+/**
+ * With more than one worker, each one runs its mutants in its own copy of the project: steps that write the same
+ * files (a site build) would otherwise fail each other's mutants and fake kills. The copy links the ignored
+ * directories, as `mutate --workers` does; it is deleted when the worker ends, also when the mutator stops it.
+ */
+function trabajarEnUnaCopia(tmp: string): void {
+	if (spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout.trim() !== 'true') return;
+	const { dirs, borrar } = copiasDelProyecto(RAIZ, 1, resolve(RAIZ, tmp), new Set(), 'bdd-pipeline-mutacion-gherkin-');
+	process.on('exit', borrar);
+	for (const senal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(senal, () => process.exit(128));
+	process.chdir(dirs[0]);
+}
+
 function main(): void {
 	const feature = process.env.ACCEPTANCE_FEATURE;
 	if (!feature) {
 		console.error('acceptance-runner-worker: falta ACCEPTANCE_FEATURE (stem del feature)');
 		process.exit(2);
 	}
-	const { acceptance } = cargarConfig();
+	const { acceptance, paths } = cargarConfig();
+	if (process.env.BDD_PIPELINE_AISLAR) trabajarEnUnaCopia(paths.tmp);
 	const runner: Runner =
 		acceptance.mutationRunner === 'in-process'
 			? runnerEnProceso(feature)
