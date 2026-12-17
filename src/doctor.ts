@@ -1,11 +1,14 @@
 // bdd-pipeline doctor — healthcheck and environment diagnostics.
-// Validates config, git branches, worktree link, paths, external tools, and hooks.
+// Validates config, git branches, worktree link, paths, external tools, and hooks; with --smoke, also runs the
+// gates on a toy feature in a throwaway copy.
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
 import { restaurarMutacionHuerfana } from './bloqueo.ts';
+import { pasosConDocker, pasosConEscenariosPendientes, problemaDeDocker } from './doctor-comandos.ts';
+import { probarConHumo } from './doctor-smoke.ts';
 import { PROPIO } from './install.ts';
 
 interface ItemDiagnostico {
@@ -72,7 +75,12 @@ function pasosParecenSincronos(stepsModule: string): boolean {
 		.every((archivo) => !readFileSync(join(carpeta, archivo), 'utf8').split('\n').some((linea) => !COMENTARIO.test(linea) && ASINCRONO.test(linea)));
 }
 
-export function main(): number {
+export function main(args: string[] = []): number {
+	const desconocida = args.find((a) => a !== '--smoke');
+	if (desconocida !== undefined) {
+		console.error('uso: bdd-pipeline doctor [--smoke]');
+		return 1;
+	}
 	const cwd = process.cwd();
 	const items: ItemDiagnostico[] = [];
 
@@ -180,6 +188,24 @@ export function main(): number {
 		});
 	}
 
+	// Before the first steps exist there is nothing to mutate, so a fresh project is not warned.
+	if (config.acceptance?.equivalenceModule && existsSync(join(cwd, config.acceptance.stepsModule)) && !existsSync(join(cwd, config.acceptance.equivalenceModule))) {
+		items.push({
+			tipo: 'aviso',
+			mensaje: `Falta el módulo de equivalencias en ${config.acceptance.equivalenceModule}: la mutación del Gherkin no va a correr`,
+			detalle: `Tiene que exportar isEquivalent. Ver ${fileURLToPath(new URL('../docs/acceptance.md', import.meta.url))}`
+		});
+	}
+
+	const sinFiltro = config.acceptance ? pasosConEscenariosPendientes(config, cwd) : [];
+	if (sinFiltro.length > 0) {
+		items.push({
+			tipo: 'aviso',
+			mensaje: `Corren también los escenarios de las features pendientes, que todavía no tienen pasos: ${sinFiltro.join(', ')}`,
+			detalle: 'Agregá {{implementedTests}} o {{packageTests}} a la corrida de aceptación de esos pasos.'
+		});
+	}
+
 	// 3. Herramientas externas (tools.*)
 	for (const [nombre, rutaDeclarada] of Object.entries(config.tools)) {
 		const ruta = rutaDelProyecto(config, rutaDeclarada);
@@ -209,6 +235,14 @@ export function main(): number {
 		}
 	}
 
+	const conDocker = pasosConDocker(config, cwd);
+	const docker = conDocker.length > 0 ? problemaDeDocker() : undefined;
+	if (docker) {
+		items.push({ tipo: 'aviso', mensaje: `Sistema: Docker no está disponible: ${docker}`, detalle: `Lo usan los pasos: ${conDocker.join(', ')}` });
+	} else if (conDocker.length > 0) {
+		items.push({ tipo: 'ok', mensaje: 'Sistema: Docker disponible' });
+	}
+
 	// 5. Hook SubagentStop
 	const settingsPath = join(cwd, '.claude/settings.json');
 	if (existsSync(settingsPath)) {
@@ -230,6 +264,11 @@ export function main(): number {
 		} catch {
 			items.push({ tipo: 'aviso', mensaje: 'Claude Code: .claude/settings.json no es JSON válido' });
 		}
+	}
+
+	if (args.includes('--smoke')) {
+		console.error('Probando los gates con una feature de prueba, en una copia del último commit…');
+		probarConHumo(config, (resultado) => items.push(resultado));
 	}
 
 	// Imprimir diagnóstico

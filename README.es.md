@@ -124,7 +124,7 @@ git clone https://github.com/unclebob/dryer.git
 ```sh
 cd tu-proyecto
 bdd-pipeline init --preset ts --install   # config, plantillas de paquete, agentes y hook
-bdd-pipeline doctor                       # ramas, worktree, herramientas, hooks
+bdd-pipeline doctor                       # ramas, worktree, herramientas, hooks (--smoke: prueba los gates)
 bdd-pipeline next                         # el prompt para lanzar el primer rol
 ```
 
@@ -175,7 +175,7 @@ bdd-pipeline <comando> [args...]
 |---|---|---|
 | **Preparar un proyecto** | [`init`](docs/commands.md#cmd-init) | Genera la configuración, las plantillas de paquete y la estructura del pipeline. |
 |  | [`install`](docs/commands.md#cmd-install) | Genera los agentes de cada rol y conecta el hook `SubagentStop`. |
-|  | [`doctor`](docs/commands.md#cmd-doctor) | Valida configuración, ramas, worktree, herramientas y hooks; repara restos. |
+|  | [`doctor`](docs/commands.md#cmd-doctor) | Valida configuración, ramas, worktree, herramientas y hooks; repara restos. `--smoke` corre los gates con una feature de prueba. |
 | **Conducir la cadena** | [`next`](docs/commands.md#cmd-next) | Imprime la estimación, el comando para seguirlo y el prompt del rol siguiente. |
 |  | [`skip`](docs/commands.md#cmd-skip) | Omite un rol sin nada que hacer, con un commit vacío verificado. |
 |  | [`merge`](docs/commands.md#cmd-merge) | Integra las ramas de roles en paralelo en el worktree compartido. |
