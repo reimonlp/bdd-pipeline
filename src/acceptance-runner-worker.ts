@@ -17,6 +17,8 @@ import { cargarConfig } from './config.ts';
 
 const HILO = fileURLToPath(new URL('./acceptance/mutation-thread.ts', import.meta.url));
 
+const SIN_MEMORIA = 'ERR_WORKER_OUT_OF_MEMORY';
+
 type Job = { id: string; feature_json: string; generated_dir: string; timeout?: string };
 
 export function parseTimeoutMs(timeout: string | undefined): number {
@@ -63,6 +65,8 @@ function runJob(feature: string, comando: string[], sufijo: string, job: Job): P
 /**
  * One long-lived thread runs the jobs one after another, so the steps load once. A job past
  * its timeout, or a thread that fails, discards the thread: the next job starts a new one.
+ * So does a surviving mutant: it ran the whole suite, and what the project's modules retain
+ * from it (jsdom windows, module caches) would add up until the thread runs out of memory.
  */
 function runnerEnProceso(feature: string): Runner {
 	let hilo: Worker | undefined;
@@ -96,7 +100,12 @@ function runnerEnProceso(feature: string): Runner {
 				terminar({ outcome: 'infrastructure_error', output: '', error });
 			};
 			const alResponder = (r: Respuesta) => {
-				if (r.id === job.id) terminar({ outcome: r.outcome, output: r.output, error: '' });
+				if (r.id !== job.id) return;
+				terminar({ outcome: r.outcome, output: r.output, error: '' });
+				if (r.outcome === 'test_success') {
+					if (hilo === actual) hilo = undefined;
+					void actual.terminate();
+				}
 			};
 			const alFallar = (error: Error) => descartar(String(error));
 			const alSalir = (code: number) => descartar(`el hilo salió con ${code}`);
@@ -108,10 +117,17 @@ function runnerEnProceso(feature: string): Runner {
 		});
 	}
 
+	/** A used thread that runs out of memory says nothing about this mutant: it gets one run on a new one. */
+	async function enHiloConMemoria(job: Job): Promise<Resultado> {
+		const usado = hilo !== undefined;
+		const resultado = await enHilo(job);
+		return usado && resultado.error.includes(SIN_MEMORIA) ? enHilo(job) : resultado;
+	}
+
 	return {
 		run: (job) => {
 			// Even a thread that cannot start answers its job, so the queue never rejects.
-			const turno = cola.then(() => enHilo(job)).catch((error: unknown): Resultado => ({ outcome: 'infrastructure_error', output: '', error: String(error) }));
+			const turno = cola.then(() => enHiloConMemoria(job)).catch((error: unknown): Resultado => ({ outcome: 'infrastructure_error', output: '', error: String(error) }));
 			cola = turno;
 			return turno;
 		},

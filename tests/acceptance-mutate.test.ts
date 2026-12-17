@@ -387,11 +387,11 @@ export const steps = [
 	}
 
 	/** Sends every job to one worker process and returns its answers by id; every stdout line must be a protocol line. */
-	function jobs(lineas: object[]): Promise<Record<string, Record<string, unknown>>> {
+	function jobs(lineas: object[], entorno: NodeJS.ProcessEnv = {}): Promise<Record<string, Record<string, unknown>>> {
 		return new Promise((resolver) => {
 			const proceso = spawn(process.execPath, [WORKER], {
 				cwd: proyecto,
-				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'saludo' }
+				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'saludo', ...entorno }
 			});
 			let salida = '';
 			proceso.stdout.on('data', (t) => (salida += String(t)));
@@ -404,12 +404,45 @@ export const steps = [
 	}
 
 	it('corre cada IR mutado sin Vitest y con los pasos cargados una sola vez: el original pasa y un valor que el handler verifica falla', async () => {
-		const r = await jobs([mutante('m1'), mutante('m2', (f) => void (f.scenarios[0].examples[1].saludo = 'Chau Luis'))]);
-		expect(r.m1).toMatchObject({ outcome: 'test_success', error: '' });
-		expect(r.m2).toMatchObject({ outcome: 'test_failure', error: '' });
-		expect(r.m2.output).toContain('saludo Chau Luis, esperaba Hola Luis');
+		const chau = (f: typeof IR) => void (f.scenarios[0].examples[1].saludo = 'Chau Luis');
+		const r = await jobs([mutante('m1', chau), mutante('m2', chau), mutante('m3')]);
+		for (const id of ['m1', 'm2']) {
+			expect(r[id]).toMatchObject({ outcome: 'test_failure', error: '' });
+			expect(r[id].output).toContain('saludo Chau Luis, esperaba Hola Luis');
+		}
+		expect(r.m3).toMatchObject({ outcome: 'test_success', error: '' });
 		expect(registro('npx')).toEqual([]);
 		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n');
+	});
+
+	it('un mutante que sobrevive descarta el hilo: corrió toda la suite y lo que retuvo no llega al siguiente', async () => {
+		const r = await jobs([mutante('m1'), mutante('m2'), mutante('m3', (f) => void (f.scenarios[0].examples[0].saludo = 'Chau'))]);
+		expect([r.m1.outcome, r.m2.outcome, r.m3.outcome]).toEqual(['test_success', 'test_success', 'test_failure']);
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(3));
+	});
+
+	// Every execution retains about 40 MB in the module: several jobs exhaust a thread that one job fits in.
+	const RETIENE = PASOS.replace('export function createWorld', 'const retenido: number[][] = [];\n\nexport function createWorld').replace(
+		"while (nombre === 'Bucle');",
+		"do retenido.push(new Array(5_000_000).fill(1.5)); while (nombre === 'Gigante');"
+	);
+
+	it('un hilo sin memoria por lo que retuvieron los mutantes anteriores repite el mutante en un hilo nuevo', async () => {
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), RETIENE);
+		const ids = Array.from({ length: 8 }, (_, i) => `m${i + 1}`);
+		const r = await jobs(ids.map((id) => mutante(id, (f) => void (f.scenarios[0].examples[0].saludo = 'Chau'))), { NODE_OPTIONS: '--max-old-space-size=150' });
+		expect(ids.map((id) => r[id].outcome)).toEqual(ids.map(() => 'test_failure'));
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8').length).toBeGreaterThan('carga\n'.length);
+	});
+
+	it('un mutante que agota la memoria también en un hilo nuevo es infrastructure_error, y el worker sigue', async () => {
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), RETIENE);
+		const chau = (f: typeof IR) => void (f.scenarios[0].examples[0].saludo = 'Chau');
+		const r = await jobs([mutante('m0', chau), mutante('m1', (f) => void (f.scenarios[0].examples[0].nombre = 'Gigante')), mutante('m2', chau)], { NODE_OPTIONS: '--max-old-space-size=150' });
+		expect(r.m1).toMatchObject({ outcome: 'infrastructure_error' });
+		expect(r.m1.error).toContain('ERR_WORKER_OUT_OF_MEMORY');
+		expect(r.m2).toMatchObject({ outcome: 'test_failure' });
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(3));
 	});
 
 	it('un escenario que el IR mutado ya no tiene con ese nombre es test_failure, como en el test generado', async () => {
