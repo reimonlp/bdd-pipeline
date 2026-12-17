@@ -54,7 +54,7 @@ describe('acceptance-mutate', () => {
 	it('sin feature es un error de uso con el comando de la config', () => {
 		const r = correr([]);
 		expect(r.codigo).toBe(2);
-		expect(r.salida).toBe('uso: npm run acceptance:mutate -- <feature> [--level hard|soft|full] [--workers n]\n');
+		expect(r.salida).toBe('uso: npm run acceptance:mutate -- <feature> [--level hard|soft|full | --survivors] [--workers n]\n');
 	});
 
 	it('un feature sin ninguna fila de Examples no tiene qué mutar: falla sin generar ni correr el mutador', () => {
@@ -321,6 +321,127 @@ describe('el runner worker', () => {
 		config = escribirConfig(config, configEjemplo({ acceptance }));
 		await job({ id: 'm3', feature_json: 'x.json', generated_dir: 'g' });
 		expect(registro('corredor')).toEqual(['--uno', 'g/una.spec.ts']);
+	});
+});
+
+// The real mutator end to end: APS, the filter, the bundles and the runner worker.
+describe.skipIf(!existsSync(APS))('acceptance-mutate --survivors', () => {
+	const FEATURE_SALUDO = 'features/saludo.feature';
+	const LISTA = 'tmp/acceptance-mutation/saludo/sobrevivientes.json';
+	// The greeting is compared with the known ones, whoever was named: the mutated names survive.
+	const PASOS = (control: string) => `export const createWorld = () => ({ nombre: '' });
+export const steps = [
+	{ pattern: /^un saludador$/, run: () => {} },
+	{ pattern: /^el nombre (.+)$/, run: (world: { nombre: string }, nombre: string) => void (world.nombre = nombre) },
+	{ pattern: /^el saludo es (.+)$/, run: (world: { nombre: string }, saludo: string) => { ${control} } }
+];
+`;
+	const DEBIL = PASOS("if (!['Hola', 'Hola Ana', 'Hola Luis'].includes(saludo)) throw new Error('saludo');");
+	const FIRME = PASOS("if (saludo !== ['Hola', world.nombre].filter(Boolean).join(' ')) throw new Error('saludo');");
+	const ROTO = PASOS("throw new Error('paso roto');");
+
+	const leer = (ruta: string) => readFileSync(join(proyecto, ruta), 'utf8');
+	const pasos = (texto: string) => writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), texto);
+
+	/** Runs with the real bb and esbuild; babashka finds its APS dependencies from the real HOME. */
+	function mutar(...args: string[]) {
+		const r = spawnSync(process.execPath, [CLI, 'acceptance-mutate', FEATURE_SALUDO, ...args], { cwd: proyecto, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config } });
+		return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+	}
+
+	function preparar(acceptance: Record<string, unknown> = {}) {
+		config = proyectoDeAceptacion(proyecto, {
+			mutationRunner: 'in-process',
+			generateCommand: ['bdd-pipeline', 'generate'],
+			runCommand: ['./node_modules/.bin/vitest', 'run', '--project', 'acceptance'],
+			...acceptance
+		});
+		// Every mutant is run: none is equivalent.
+		writeFileSync(join(proyecto, 'acceptance/equivalence.ts'), 'export const isEquivalent = () => false;\n');
+		pasos(DEBIL);
+	}
+
+	it('la pasada normal guarda sus sobrevivientes y --survivors corre solo esos, sin tocar el .feature ni la lista', () => {
+		preparar();
+		const completa = mutar('--level', 'full');
+		expect(completa.codigo).toBe(1);
+		expect(completa.stdout).toMatch(/^total=4 /m);
+		const vivos = completa.stdout.split('\n').filter((l) => l.startsWith('survived')).sort();
+		expect(vivos).toEqual([expect.stringContaining('examples[0].nombre: Ana'), expect.stringContaining('examples[1].nombre: Luis')]);
+		const feature = leer(FEATURE_SALUDO);
+		const lista = leer(LISTA);
+
+		const repetida = mutar('--survivors');
+		expect(repetida.codigo).toBe(1);
+		expect(repetida.stdout.split('\n').filter((l) => l.startsWith('survived')).sort()).toEqual(vivos);
+		expect(repetida.stdout).toContain('total=2 killed=0 survived=2 errors=0');
+
+		pasos(FIRME);
+		const firme = mutar('--survivors');
+		expect(firme.codigo).toBe(0);
+		expect(firme.stdout).toContain('total=2 killed=2 survived=0 errors=0');
+		expect(firme.stderr).toContain(`no registra nada como verificado; para cerrar, corré npm run acceptance:mutate -- ${FEATURE_SALUDO} --level full`);
+		expect(leer(FEATURE_SALUDO)).toBe(feature);
+		expect(leer(LISTA)).toBe(lista);
+
+		// The final verification measures every mutant, and then there is nothing to repeat.
+		expect(mutar('--level', 'full').stdout).toContain('total=4 killed=4 survived=0 errors=0');
+		const vacia = mutar('--survivors');
+		expect(vacia.codigo).toBe(0);
+		expect(vacia.stderr).toContain(`la última pasada de ${FEATURE_SALUDO} no dejó sobrevivientes`);
+		expect(vacia.stdout).not.toMatch(/^total=/m);
+	});
+
+	it.each(['in-process', 'process'])('con %s, una suite sin mutar en rojo corta antes de mutar: si no, todos parecerían muertos', (mutationRunner) => {
+		preparar({ mutationRunner });
+		expect(mutar('--level', 'full').codigo).toBe(1);
+		pasos(ROTO);
+		const r = mutar('--survivors');
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain(`la suite sin mutar de ${FEATURE_SALUDO} no está en verde`);
+		expect(r.stderr).toContain('paso roto');
+		expect(r.stdout).not.toMatch(/^total=/m);
+		pasos(FIRME);
+		expect(mutar('--survivors').codigo).toBe(0);
+	});
+
+	it('sin una pasada completa, o si el .feature cambió después, pide una pasada normal', () => {
+		preparar();
+		const sinPasada = mutar('--survivors');
+		expect(sinPasada.codigo).toBe(1);
+		expect(sinPasada.stderr).toContain(`no hay una pasada completa de ${FEATURE_SALUDO}`);
+
+		mutar('--level', 'full');
+		writeFileSync(join(proyecto, FEATURE_SALUDO), leer(FEATURE_SALUDO).replace('| Luis   | Hola Luis |', '| Eva    | Hola Eva  |'));
+		const cambiada = mutar('--survivors');
+		expect(cambiada.codigo).toBe(1);
+		expect(cambiada.stderr).toContain(`${FEATURE_SALUDO} cambió desde la última pasada`);
+		expect(cambiada.stdout).not.toMatch(/^total=/m);
+	});
+
+	it('una pasada normal que no termina no deja la lista de la anterior', () => {
+		preparar();
+		mutar('--level', 'full');
+		expect(existsSync(join(proyecto, LISTA))).toBe(true);
+		expect(correr([FEATURE_SALUDO]).codigo).toBe(0); // the fake bb measures nothing
+		expect(existsSync(join(proyecto, LISTA))).toBe(false);
+	});
+
+	it('--survivors corre con un solo worker aunque la config pida más, y --workers le gana', () => {
+		preparar({ mutationWorkers: 3 });
+		mutar('--level', 'full');
+		expect(correr([FEATURE_SALUDO, '--survivors']).codigo).toBe(0);
+		expect(registro('bb').join(' ')).toContain('--workers 1 ');
+		expect(correr([FEATURE_SALUDO, '--survivors', '--workers', '2']).codigo).toBe(0);
+		expect(registro('bb').join(' ')).toContain('--workers 2');
+		expect(registro('bb').join(' ')).not.toContain('--workers 3');
+	});
+
+	it('--survivors con --level es un error de uso', () => {
+		preparar();
+		const r = mutar('--survivors', '--level', 'soft');
+		expect(r.codigo).toBe(2);
+		expect(r.stderr).toContain('--survivors no se combina con --level');
 	});
 });
 

@@ -67,6 +67,33 @@
          (println (str "equivalentes_omitidas=" (count drop-idx))))
        (vec (map-indexed (fn [i m] (assoc m :ID (str "m" (inc i)))) kept))))))
 
+
+;; Sobrevivientes (`acceptance-mutate --survivors`). Una pasada normal guarda en
+;; BDD_PIPELINE_SURVIVORS los mutantes que no murieron. Con
+;; BDD_PIPELINE_ONLY_SURVIVORS se corren solo los de esa lista y no se escribe
+;; nada en el .feature: el resto no se midió, y un manifest los daría por verificados.
+(let [lista (System/getenv "BDD_PIPELINE_SURVIVORS")
+      identidad (juxt :Path :Original :Mutated)]
+  (cond
+    (System/getenv "BDD_PIPELINE_ONLY_SURVIVORS")
+    (let [vivos (set (map identidad (:survivors (json/parse-string (slurp lista) true))))
+          descubrir mutation/discover]
+      (alter-var-root #'mutation/discover (fn [_] (fn [feature] (filterv (comp vivos identidad) (descubrir feature)))))
+      (alter-var-root #'mutation/write-mutation-metadata! (fn [_] (fn [& _] nil))))
+
+    lista
+    (let [escribir mutation/write-mutation-metadata!]
+      (alter-var-root
+       #'mutation/write-mutation-metadata!
+       (fn [_]
+         (fn [feature-path feature report & resto]
+           (apply escribir feature-path feature report resto)
+           (spit lista (json/generate-string
+                        {:feature_hash (System/getenv "BDD_PIPELINE_FEATURE_HASH")
+                         :survivors (->> (:results report)
+                                         (remove #(= "killed" (:Status %)))
+                                         (map #(select-keys (:Mutation %) [:Path :Original :Mutated])))}))))))))
+
 ;; El informe de texto se perdía cortado al salir con exit 1: se vacía el buffer al escribirlo.
 (let [escribir mutation/write-text-report!]
   (alter-var-root #'mutation/write-text-report! (fn [_] (fn [report] (escribir report) (flush)))))

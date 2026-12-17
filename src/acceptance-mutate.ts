@@ -1,9 +1,10 @@
 // bdd-pipeline acceptance-mutate <feature> [--level hard|soft|full] [--workers n]
+// bdd-pipeline acceptance-mutate <feature> --survivors [--workers n]
 // Runs the APS gherkin-mutator on one feature with the persistent runner adapter
 // (src/acceptance-runner-worker.ts) and the project's equivalence filter.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main as generarEnProceso } from './acceptance/build.ts';
@@ -161,23 +162,71 @@ export function tieneValoresQueMutar(feature: string): boolean {
 	return false;
 }
 
+/** The feature's text without the stamp and manifest the mutator writes in it. */
+function hashDeFeature(featurePath: string): string {
+	const texto = readFileSync(featurePath, 'utf8')
+		.replace(/^[ \t]*# mutation-stamp:.*\n/gm, '')
+		.replace(/^[ \t]*# acceptance-mutation-manifest-begin[\s\S]*?^[ \t]*# acceptance-mutation-manifest-end.*\n/gm, '');
+	return sha256Texto(texto.trim());
+}
+
+/** Why `--survivors` cannot run or has nothing to run; undefined when the last pass left survivors for this same feature. */
+function sinSobrevivientesQueCorrer(lista: string, featurePath: string, comando: string): { codigo: number; mensaje: string } | undefined {
+	const pasada = `corré ${comando} ${featurePath} --level full`;
+	if (!existsSync(lista)) return { codigo: 1, mensaje: `no hay una pasada completa de ${featurePath} que haya guardado sus sobrevivientes: ${pasada}` };
+	const { feature_hash, survivors } = JSON.parse(readFileSync(lista, 'utf8')) as { feature_hash: string; survivors: unknown[] };
+	if (feature_hash !== hashDeFeature(featurePath)) return { codigo: 1, mensaje: `${featurePath} cambió desde la última pasada: ${pasada}` };
+	if (survivors.length === 0) return { codigo: 0, mensaje: `la última pasada de ${featurePath} no dejó sobrevivientes` };
+	return undefined;
+}
+
+/** Runs the unmutated feature as one more job of the runner worker: on a red suite every mutant would look killed. */
+function suiteEnVerde(featurePath: string, featureJson: string, generatedDir: string, env: NodeJS.ProcessEnv): boolean {
+	const job = JSON.stringify({ id: 'base', feature_json: featureJson, generated_dir: generatedDir });
+	const r = spawnSync(process.execPath, [WORKER], { input: `${job}\n`, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'inherit'] });
+	let respuesta = { outcome: '', output: r.stdout ?? '', error: String(r.error ?? '') };
+	try {
+		respuesta = JSON.parse(r.stdout) as typeof respuesta;
+	} catch {
+		// A worker that did not answer is reported with whatever it printed.
+	}
+	if (respuesta.outcome === 'test_success') return true;
+	console.error(`bdd-pipeline: la suite sin mutar de ${featurePath} no está en verde, así que todos los mutantes parecerían muertos:\n${[respuesta.error, respuesta.output].filter(Boolean).join('\n')}`);
+	return false;
+}
+
 export function main(args: string[]): number {
 	const config = cargarConfig();
 	const { acceptance } = config;
 	const featureArg = args.find((arg) => !arg.startsWith('--') && args[args.indexOf(arg) - 1] !== '--level' && args[args.indexOf(arg) - 1] !== '--workers');
 	if (!featureArg) {
-		console.error(`uso: ${config.commands.acceptanceMutate} <feature> [--level hard|soft|full] [--workers n]`);
+		console.error(`uso: ${config.commands.acceptanceMutate} <feature> [--level hard|soft|full | --survivors] [--workers n]`);
+		return 2;
+	}
+	const soloSobrevivientes = args.includes('--survivors');
+	if (soloSobrevivientes && args.includes('--level')) {
+		console.error('bdd-pipeline: --survivors no se combina con --level: corre siempre los sobrevivientes de la última pasada');
 		return 2;
 	}
 	const featurePath = featureArg.includes('/') ? featureArg : join(acceptance.featuresDir, featureArg);
 	const stem = basename(featurePath).replace(/\.feature$/, '');
-	const rest = args.filter((arg) => arg !== featureArg);
+	const rest = args.filter((arg) => arg !== featureArg && arg !== '--survivors');
 	const withDefault = (flag: string, value: string) => (rest.includes(flag) ? [] : [flag, value]);
 	if (existsSync(featurePath) && !tieneValoresQueMutar(readFileSync(featurePath, 'utf8'))) {
 		console.error(
 			`bdd-pipeline: ${featurePath} no tiene valores que mutar: la mutación del Gherkin solo cambia las celdas de las tablas Examples. Escribí los valores de sus escenarios en un Scenario Outline con Examples.`
 		);
 		return 1;
+	}
+
+	const workDir = join(acceptance.mutationWorkDir, stem);
+	const lista = join(workDir, 'sobrevivientes.json');
+	if (soloSobrevivientes) {
+		const motivo = sinSobrevivientesQueCorrer(lista, featurePath, config.commands.acceptanceMutate);
+		if (motivo) {
+			console.error(`bdd-pipeline: ${motivo.mensaje}`);
+			return motivo.codigo;
+		}
 	}
 
 	const [generar, ...generarArgs] = acceptance.generateCommand;
@@ -209,22 +258,40 @@ export function main(args: string[]): number {
 		if (rtStatus !== 0) return rtStatus;
 	}
 
+	// The worker reads the same config.
+	const env: NodeJS.ProcessEnv = { ...process.env, ACCEPTANCE_FEATURE: stem, BDD_PIPELINE_CONFIG: config.archivo };
+	const envDelMutador: NodeJS.ProcessEnv = { ...env, BDD_PIPELINE_SURVIVORS: lista };
+	if (soloSobrevivientes) {
+		// The last pass left the unmutated IR of this same feature in its work-dir.
+		if (!suiteEnVerde(featurePath, join(workDir, 'base', 'feature.json'), acceptance.generatedDir, env)) return 1;
+		envDelMutador.BDD_PIPELINE_ONLY_SURVIVORS = '1';
+	} else {
+		// A pass that does not finish leaves no list, instead of an older one.
+		rmSync(lista, { force: true });
+		if (existsSync(featurePath)) envDelMutador.BDD_PIPELINE_FEATURE_HASH = hashDeFeature(featurePath);
+	}
+
 	const result = spawnSync(
 		'bb',
 		[
 			'--config', sinTilde(config.tools.apsBbEdn),
 			'-f', FILTRO,
 			'--feature', featurePath,
-			'--work-dir', join(acceptance.mutationWorkDir, stem),
+			'--work-dir', workDir,
 			'--generated-dir', acceptance.generatedDir,
 			'--runner-worker', `node ${WORKER}`,
-			...withDefault('--workers', String(acceptance.mutationWorkers ?? 4)),
+			// A survivor runs the whole suite: side by side, steps that write the same files (a build) fail each other and fake a kill.
+			...withDefault('--workers', String(soloSobrevivientes ? 1 : (acceptance.mutationWorkers ?? 4))),
 			...withDefault('--status-interval', '30s'),
 			...withDefault('--timeout', '30m'),
+			// The manifest must not skip a survivor.
+			...(soloSobrevivientes ? ['--level', 'full'] : []),
 			...rest
 		],
-		// The worker reads the same config.
-		{ stdio: 'inherit', env: { ...process.env, ACCEPTANCE_FEATURE: stem, BDD_PIPELINE_CONFIG: config.archivo } }
+		{ stdio: 'inherit', env: envDelMutador }
 	);
+	if (soloSobrevivientes) {
+		console.error(`bdd-pipeline: --survivors no registra nada como verificado; para cerrar, corré ${config.commands.acceptanceMutate} ${featurePath} --level full`);
+	}
 	return result.status ?? 1;
 }

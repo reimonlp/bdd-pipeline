@@ -122,6 +122,8 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 
 **Check:** watch memory during one `acceptance-mutate`; stay below what makes the system swap.
 
+**Watch out:** the workers share the project's directory. If a step writes fixed paths (a build into `dist/`), two workers can fail each other, and that failure counts as a killed mutant. Give each process its own output path, or use one worker.
+
 ## 7. Reuse the Gherkin mutation results: `acceptance-mutate --level`
 
 **Saves:** mutants whose result is already recorded in the feature's manifest.
@@ -131,6 +133,8 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 ```json
 "command": "npm run --silent acceptance:mutate -- {{file}} --level soft"
 ```
+
+While you strengthen the steps, `acceptance-mutate <feature> --survivors` repeats only the mutants the last pass left alive. It records nothing as verified: finish with `--level full`. Do not use it in a gate step.
 
 **Watch out:** `soft` trusts results recorded before the implementation changed. The hardener runs `hard` or `full` when it needs a fresh measurement.
 
