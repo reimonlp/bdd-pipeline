@@ -273,7 +273,7 @@ function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, fi
 		comando,
 		omitido,
 		verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
-		reuso: existsSync(file) ? huellaDeArchivo(comando, file) : undefined
+		reuso: existsSync(file) ? huellaDeArchivo(comando, file, definicion.inputs) : undefined
 	};
 }
 
@@ -299,7 +299,7 @@ function pasosDe(rol: string, nombre: string, definicion: DefinicionDePaso, paqu
 			const porCorrer: { file: string; nombre: string; huella: string }[] = [];
 			for (const file of archivos) {
 				const nombreArchivo = expandir(definicion.name, valores({ file, files: file }));
-				const huellaArchivo = huellaDeArchivo(definicion.command, file);
+				const huellaArchivo = huellaDeArchivo(definicion.command, file, definicion.inputs);
 				if (registrados[nombreArchivo] === huellaArchivo) {
 					reutilizados.push({ nombre: nombreArchivo, comando: '', reuso: huellaArchivo });
 				} else {
@@ -572,11 +572,23 @@ function huella(): string {
 	return hash.digest('hex');
 }
 
-/** What decides one file's result for a per-file step: the engine, the config, the feature base, the command and the file itself. */
-function huellaDeArchivo(comando: string, archivo: string): string {
+/**
+ * What decides one file's result for a per-file step: the engine, the config, the feature base, the command, the file
+ * itself and the step's `inputs` (git pathspecs; the index is HEAD because the tree under gate is clean).
+ */
+function huellaDeArchivo(comando: string, archivo: string, inputs?: string[]): string {
 	const hash = createHash('sha256').update(huellaDelMotor());
 	hash.update(resolverBaseSha() ?? '').update('\n');
 	if (existsSync(baseDeFeatureRuta())) hash.update(readFileSync(baseDeFeatureRuta()));
+	if (inputs) {
+		const clave = `ls-files\0${inputs.join('\0')}`;
+		let salida = cache.lsTreeExtra.get(clave);
+		if (salida === undefined) {
+			salida = git('ls-files', '-s', '--', ...inputs).salida;
+			cache.lsTreeExtra.set(clave, salida);
+		}
+		hash.update(salida).update('\n');
+	}
 	return hash.update(comando).update(readFileSync(archivo)).digest('hex');
 }
 

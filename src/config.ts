@@ -37,6 +37,8 @@ export interface PasoPorArchivo {
 	name: string;
 	command: string;
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
+	/** Optional. Git pathspecs (`src/*.test.ts`) whose content also decides a file's reuse: a change in any of them runs every file again. */
+	inputs?: string[];
 }
 
 export interface PasoPorFeatureDelPaquete {
@@ -47,6 +49,8 @@ export interface PasoPorFeatureDelPaquete {
 	command: string;
 	/** `nothingLeftToMutate`: the run's summary says `total=0`, so the feature's committed manifest covers it. */
 	check?: 'mutantsMeasured' | 'nothingLeftToMutate';
+	/** Optional. Git pathspecs (`src/*.test.ts`) whose content also decides a feature's reuse: a change in any of them runs every feature again. */
+	inputs?: string[];
 }
 
 export interface PasoPlaywright {

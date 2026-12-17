@@ -86,11 +86,14 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 	"match": "^src/.+\\.ts$",
 	"exclude": "\\.test\\.ts$",
 	"name": "mutate {{file}}",
-	"command": "bdd-pipeline mutate {{file}} --test-command '{{testCommand}}'"
+	"command": "bdd-pipeline mutate {{file}} --fresh --test-command '{{testCommand}}'",
+	"inputs": ["src/*.test.ts", "tests/hardening", "acceptance/steps"]
 }
 ```
 
-**Check:** the gate's step lines (`mutate src/…`) name only the files you expect.
+`inputs` and `--fresh` make the gate measure again when a test changes. Without `inputs`, a file that already passed is not mutated again in the feature; without `--fresh`, `mutate` does not repeat the mutants it already killed. Either one lets a test weakened later pass. List the tests that kill the mutants, as git pathspecs, and leave the features out if the mutation writes its manifest in them. The cost is that a gate after a test change runs every mutant of the changed files; the role can still iterate without `--fresh`.
+
+**Check:** the gate's step lines (`mutate src/…`) name only the files you expect, and `bdd-pipeline doctor --smoke` says that the hardener's gate fails with a weakened test.
 
 ## 5. Mutate Gherkin without restarting the runner: `acceptance.mutationRunner`
 
@@ -277,7 +280,7 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 
 ## Checklist for a new project
 
-1. `bdd-pipeline init --preset <stack>`, then `bdd-pipeline doctor`.
+1. `bdd-pipeline init --preset <stack>`, then `bdd-pipeline doctor`. Once the gate steps are written, `bdd-pipeline doctor --smoke`.
 2. Run `bdd-pipeline mutate <a source file>` once. If it prints `no sé cortar en el primer fallo`, set point 1.
 3. Write `roles.skippable` for the roles some features never touch (point 2).
 4. Add `when.paths` to every step slower than a minute that checks only one area (point 3).

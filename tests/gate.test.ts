@@ -1084,6 +1084,39 @@ describe('gate: cross-role input-hashed step caching (inputs)', () => {
 		expect(llamadas()).toEqual(['npm run unit --silent', 'npm run unit --silent']);
 	});
 
+	/** qa runs `mutar` once per changed src file that is not a test; `extra` goes into the step. */
+	function conPasoPorArchivo(extra: Record<string, unknown>): string {
+		const log = join(raiz, 'mutados');
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		const mutar = { kind: 'perChangedFile', match: '^src/[^/]+\\.ts$', exclude: '\\.test\\.ts$', name: 'mutar {{file}}', command: `echo {{file}} >> ${log}`, ...extra };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { ...gate.steps, mutar }, roles: { ...gate.roles, qa: { steps: ['mutar'] } } } }));
+		return log;
+	}
+
+	it.each([
+		['one run per file', {}],
+		['batch', { batch: true, name: 'mutar {{files}}', command: undefined }]
+	])('a per-file step with inputs runs again when a matching test changes, and only then (%s)', (_nombre, extra) => {
+		const log = conPasoPorArchivo({ inputs: ['src/*.test.ts'] });
+		if ('batch' in extra) conPasoPorArchivo({ ...extra, command: `echo {{files}} >> ${log}`, inputs: ['src/*.test.ts'] });
+		const corridos = () => readFileSync(log, 'utf8').trim().split('\n');
+		commitDeQa('src/a.ts');
+		expect(correrGate().codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts']);
+
+		commitDeQa('docs/otro.md');
+		const reuso = correrGate();
+		expect(reuso.codigo).toBe(0);
+		expect(reuso.salida).toContain('✓ mutar src/a.ts (already passed with this file)');
+		expect(corridos()).toEqual(['src/a.ts']);
+
+		commitDeQa('src/sub/a.test.ts');
+		const otraVez = correrGate();
+		expect(otraVez.codigo).toBe(0);
+		expect(otraVez.salida).not.toContain('already passed with this file');
+		expect(corridos()).toEqual(['src/a.ts', 'src/a.ts']);
+	});
+
 	it.each([[[]], [['']], ['src/']])('rejects invalid inputs %j in config', (inputs) => {
 		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
 		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { u: { command: 'true', inputs } }, roles: { ...gate.roles, qa: { steps: ['u'] } } } }));
