@@ -48,6 +48,12 @@ function commitEn(dir: string, archivo: string, texto: string, rol: string): voi
 	git(dir, 'commit', '-q', '-m', `cambio de ${rol}\n\nBy ${rol}.\n\n${FIRMA}`);
 }
 
+/** The green stamp the gate leaves for `rol` on the checkout's HEAD (it names the commit, as next requires). */
+function sello(checkout: string, rol: string): void {
+	mkdirSync(join(checkout, 'tmp'), { recursive: true });
+	writeFileSync(join(checkout, 'tmp', `gate-verde-${rol}`), `huella\n${git(checkout, 'rev-parse', 'HEAD')}\n`);
+}
+
 function crearParalelo(rol: string): string {
 	const wtRol = `${worktree}-${rol}`;
 	const ramaRol = `wt-${rol}`;
@@ -79,6 +85,7 @@ beforeEach(() => {
 	chmodSync(join(raiz, 'bin/npm'), 0o755);
 	configurar();
 	commitEn(worktree, 'src/core.ts', 'export const a = 1;\n', 'core');
+	sello(worktree, 'core');
 });
 
 describe('roles.parallel: config validation', () => {
@@ -121,6 +128,8 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		const wtUi = crearParalelo('ui');
 		commitEn(wtAcc, 'src/acc.ts', 'export const acc = 1;\n', 'acceptance');
 		commitEn(wtUi, 'src/ui.ts', 'export const ui = 1;\n', 'ui');
+		sello(wtAcc, 'acceptance');
+		sello(wtUi, 'ui');
 		writeFileSync(
 			join(wtAcc, 'tmp/tiempos.jsonl'),
 			`${JSON.stringify({ tipo: 'gate', rol: 'acceptance', inicio: 2000, fin: 3000, resultado: 'paso', pasos: { tests: 900 } })}\n${JSON.stringify({ tipo: 'parada', rol: 'acceptance', paquete: PAQUETE, agente: 'a1', inicio: 1000, fin: 61000, estado: 'DONE', minutos: 1, gate: { ejecuciones: [{ inicio: 2000, fin: 3000, resultado: 'paso', pasos: { tests: 900 } }], esperas: [] } })}\n`
