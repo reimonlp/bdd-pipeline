@@ -112,21 +112,153 @@
 - D47 (2026-12-20, analyst): the gate-result read (D19) also says, per role, whether its commit is green as `next` judges it (D40). Why: the orchestrator sees why `next` relaunches a role.
 - D48 (2026-12-20, usuario): P9 «¿Cómo arranca la implementación de una feature ya especificada?» → «next lo hace solo»: when `next` gives the first implementation role it writes the package in the worktree's `paquete-actual`; showing the specification to the user and asking for approval stays with the orchestrator (`next` keeps reminding it); the tool neither requires nor records the approval.
 - D49 (2026-12-20, analyst): `next` writes the package's path in the worktree's `<tmp>/paquete-actual` (D48) only when the worktree has no active feature, at the same moment it records `base-de-feature`, and says so in one line; with a feature active in the worktree it follows that one, as today. `next --especificacion` on a specified feature, and `start`'s refusal (D38), now say to ask `next` after the current feature's `sync` instead of telling the orchestrator to write the file. A feature «reaches the worktree» (D38) when `next` writes that pointer. Why: D48, D43 (sync clears the worktree's pointer, so the specified feature is picked up next) and D38.
-
 - D50 (2026-12-20, orquestador: coherencia con start): the «No hay feature en curso…» / «No hay feature en especificación…» messages of `next` and the «Para iniciar una feature…» one of `status` point to `start <feature> [pedido]` instead of telling to write `tmp/paquete-actual` by hand. Why: D35 to D38, `start` is now the way to begin a feature.
 
 ## Artifacts
 
+- Gherkin: `features/mcp-servidor.feature` (S5, S6, S7, S8, S9, S57), `features/mcp-lecturas.feature` (S1, S2, S3, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19), `features/mcp-acciones.feature` (S3, S4, S20, S21, S22, S23, S24, S25), `features/next-gate-verde.feature` (S27, S28, S29, S30, S31, S32, S33, S34), `features/next-implementacion.feature` (S34, S35, S36, S37), `features/start.feature` (S38, S39, S40, S41, S42, S43, S44, S58), `features/sync.feature` (S45, S46, S47, S48, S49, S50), `features/install-mcp.feature` (S26, S51, S52, S53, S54, S55, S56)
+- `mcp-servidor`: the protocol of `bdd-pipeline mcp` (usage, version, identity, instructions, methods, errors, channels, config lookup), seen from an MCP client.
+- `mcp-lecturas`: the six reads, as tools and as resources: `estado` and `etas` against the CLI's text, `paquete`, `spec`, the `gates` entries and lines, the `progreso` cursor; no state, no writes.
+- `mcp-acciones`: the action tools: the tool list, the result shape (`ok`, `codigo`, `rol`, `paso`, `bloqueado`, `texto`), where `gate` runs, `skip`, `next`'s `accion`, `start`, `reopen`, normal results against protocol errors.
+- `next-gate-verde`: `next` gives the previous role again, with its preamble line, while that role's commit is not green, in both chains (analyst after `start`, the last specification role, parallel roles before `merge`, after a `reopen`, `--auto-skip`).
+- `next-implementacion`: the pointer `next` writes in the worktree when it gives the first implementation role, and the message of a specified feature behind another.
+- `start`, `sync`, `install-mcp`: the new commands and the `.mcp.json` entry, each rule and refusal of their spec sections.
+- Conventions the scenarios use (in each feature's description): `{dir}` (the scenario's project directory, as today), `{sha:<rol>}` (abbreviated hash of the role's newest `By <rol>.` commit in the checkout where it works), `{head}` (abbreviated HEAD of the main checkout after the command), `{today}` (today's local date, `YYYY-MM-DD`). A literal that holds `"` or `<` (the usage lines with `<feature>`, the `"<pedido>"` messages, JSON arrays) lives in an Examples cell: a step capture cannot hold it.
+- Readings the scenarios fix (no decision covers them):
+  - The preamble line of the green-gate rule and the `Anoté …` line are the first output line of `next` (S33 «preceded by one line», spec «One line before the rest of the output»).
+  - `sync` with the last implementation role committed but not green refuses with `el commit de <rol> no tiene gate verde.` (sync 10); a role with no commit gives `no terminó (falta <rol>)` (sync 9). Read literally, «complete where `next` prints `SIGUIENTE: sync`» would already include the green of the last role and leave the third precondition unreachable.
+  - The gates read only lists the specification roles when the only active feature is in the main checkout (mcp-lecturas 13).
+  - `progreso`'s `lineas` are the lines without their newline (mcp-lecturas 15-19).
+- Left open on purpose (the scenarios do not check them): the `<checkout>` of the `sync` messages (path or name: sync 11-14 check the rest of the line); the format of a gates entry's `mensaje` (mcp-lecturas 10 checks that it contains the failing step's output and the line's prefix); the JSON-RPC code of a read's protocol error (`spec` heading not found, `rol` outside the chain, no config: only that it is an error, and its message where the spec gives it); the line `start` prints for a new package; the order of the `Commits integrados` lines and their count after a non-fast-forward merge; the `seccion` value the spec read returns.
+- For core: once a feature reached the worktree, judging its specification roles' green again would break the specification of the next feature in the main checkout (its spec roles' gates overwrite `gate-verde-<rol>` there, and `next` would relaunch the analyst of the feature in implementation). No scenario fixes this; next-implementacion 2 only checks that `next` writes nothing for the second feature.
+- Not covered by a scenario: the 2-minute wait of S25 and its `enCurso` answer (it takes more than 2 minutes of real waiting; the lock part of S25 is mcp-acciones 6); S32 (the absence of an override option); the mid-chain sync of S45 that stays manual; `--opus` on a relaunched role (in the scenario project the escalated and the default model are both Opus 5.5); the free wording of the `instructions` beyond the words mcp-servidor 4 checks, and of the sentence the role templates add (S55); S56 (doctor unchanged: the existing doctor tests); S57 (docs, written by core in the same commit, CLAUDE.md).
+- QA: no `qa/` procedure. This repository is a CLI with no UI, `qa` is not in its chain and `qa/` is outside gherkin-writer's surface; the scenarios drive the CLI and the MCP server end to end.
+
 ### Traceability (@s ↔ test)
 
+- S1: mcp-lecturas «mcp-lecturas 1, mcp-lecturas 2, mcp-lecturas 14»
+- S2: mcp-lecturas «mcp-lecturas 23, mcp-lecturas 24»
+- S3: mcp-lecturas «mcp-lecturas 25»; mcp-acciones «mcp-acciones 15»
+- S4: mcp-acciones «mcp-acciones 15, mcp-acciones 16, mcp-acciones 17, mcp-acciones 18, mcp-acciones 19»
+- S5: mcp-servidor «mcp-servidor 1, mcp-servidor 2, mcp-servidor 3, mcp-servidor 5»
+- S6: mcp-servidor «mcp-servidor 9»
+- S7: mcp-servidor «mcp-servidor 5, mcp-servidor 6, mcp-servidor 7, mcp-servidor 8, mcp-servidor 12, mcp-servidor 13»; mcp-lecturas «mcp-lecturas 21, mcp-lecturas 22»
+- S8: mcp-servidor «mcp-servidor 10, mcp-servidor 11, mcp-servidor 12, mcp-servidor 13, mcp-servidor 14, mcp-servidor 15»
+- S9: mcp-servidor «mcp-servidor 4»
+- S10: mcp-lecturas «mcp-lecturas 21, mcp-lecturas 22»; mcp-servidor «mcp-servidor 13»
+- S11: mcp-lecturas «mcp-lecturas 1, mcp-lecturas 2»
+- S12: mcp-lecturas «mcp-lecturas 3, mcp-lecturas 4»
+- S13: mcp-lecturas «mcp-lecturas 5, mcp-lecturas 6, mcp-lecturas 7»
+- S14: mcp-lecturas «mcp-lecturas 8, mcp-lecturas 9, mcp-lecturas 10, mcp-lecturas 13»
+- S15: mcp-lecturas «mcp-lecturas 14»
+- S16: mcp-lecturas «mcp-lecturas 15, mcp-lecturas 19, mcp-lecturas 20»
+- S17: mcp-lecturas «mcp-lecturas 8, mcp-lecturas 10, mcp-lecturas 11, mcp-lecturas 12, mcp-lecturas 13»
+- S18: mcp-lecturas «mcp-lecturas 8, mcp-lecturas 10, mcp-lecturas 11, mcp-lecturas 12, mcp-lecturas 13»
+- S19: mcp-lecturas «mcp-lecturas 15, mcp-lecturas 16, mcp-lecturas 17, mcp-lecturas 18»
+- S20: mcp-acciones «mcp-acciones 3, mcp-acciones 14, mcp-acciones 20, mcp-acciones 22, mcp-acciones 23»
+- S21: mcp-acciones «mcp-acciones 1, mcp-acciones 2»
+- S22: mcp-acciones «mcp-acciones 4, mcp-acciones 5, mcp-acciones 13»
+- S23: mcp-acciones «mcp-acciones 2, mcp-acciones 10, mcp-acciones 11, mcp-acciones 12»
+- S24: mcp-acciones «mcp-acciones 3, mcp-acciones 7, mcp-acciones 8, mcp-acciones 9, mcp-acciones 14»
+- S25: mcp-acciones «mcp-acciones 6 (the lock's result); no scenario for the 2-minute wait (see Artifacts)»
+- S26: install-mcp «install-mcp 7»
+- S27: next-gate-verde «next-gate-verde 2, next-gate-verde 5, next-gate-verde 6, next-gate-verde 7, next-gate-verde 11»
+- S28: next-gate-verde «next-gate-verde 2, next-gate-verde 5, next-gate-verde 7, next-gate-verde 10, next-gate-verde 11, next-gate-verde 12»
+- S29: next-gate-verde «next-gate-verde 8, next-gate-verde 9»
+- S30: next-gate-verde «next-gate-verde 1, next-gate-verde 2, next-gate-verde 3»
+- S31: next-gate-verde «next-gate-verde 5»
+- S32: next-gate-verde «no scenario: the absence of an override option (see Artifacts)»
+- S33: next-gate-verde «next-gate-verde 2, next-gate-verde 4, next-gate-verde 6, next-gate-verde 7, next-gate-verde 10, next-gate-verde 11»
+- S34: next-implementacion «next-implementacion 1»; next-gate-verde «next-gate-verde 3, next-gate-verde 5»
+- S35: next-implementacion «next-implementacion 2»
+- S36: next-implementacion «next-implementacion 1»
+- S37: next-implementacion «next-implementacion 3»
+- S38: start «start 2»; mcp-acciones «mcp-acciones 10»
+- S39: start «start 1, start 3»
+- S40: start «start 4, start 5, start 14»
+- S41: start «start 1, start 6, start 7»
+- S42: start «start 1»
+- S43: start «start 8, start 9, start 10, start 11»
+- S44: start «start 12, start 13, start 14»
+- S45: sync «sync 1»
+- S46: sync «sync 1, sync 4»
+- S47: sync «sync 8, sync 9, sync 10, sync 11, sync 12, sync 13, sync 14, sync 15»
+- S48: sync «sync 5, sync 6, sync 7»
+- S49: sync «sync 1, sync 3»
+- S50: sync «sync 1, sync 2»
+- S51: install-mcp «install-mcp 1, install-mcp 8»
+- S52: install-mcp «install-mcp 1, install-mcp 2, install-mcp 8»
+- S53: install-mcp «install-mcp 3, install-mcp 4»
+- S54: install-mcp «install-mcp 5»
+- S55: install-mcp «install-mcp 7»
+- S56: install-mcp «no scenario: doctor is unchanged, covered by the existing doctor tests»
+- S57: mcp-servidor «no scenario: the docs, written by core in the same commit (CLAUDE.md)»
+- S58: start «start 15»
+
 ## core
-Allowed edits:
+**Allowed edits**: `src/mcp.ts`, `src/start.ts`, `src/sync.ts`, `src/cli.ts`, `src/next.ts`, `src/status.ts`, `src/eta.ts`, `src/gate.ts`, `src/follow.ts`, `src/paralelo.ts`, `src/config.ts`, `src/install.ts`, `templates/agents/`, `tests/fixtures/tareas-hogar-agents/`, `tests/mcp.test.ts`, `tests/start.test.ts`, `tests/sync.test.ts`, `tests/next.test.ts`, `tests/status.test.ts`, `tests/eta.test.ts`, `tests/gate.test.ts`, `tests/install.test.ts`, `tests/apoyo.ts`, `docs/commands.md`, `docs/orchestration.md`, `docs/self-hosting.md`, `README.md`, `README.es.md`
+
+**Visible behavior**:
+- `mcp` (spec «`mcp`: the server», «reads», «action tools»): a stdio JSON-RPC 2.0 server, one message per line, no dependencies. Tools `estado`, `paquete`, `spec`, `gates`, `etas`, `progreso` (reads, also resources `bdd-pipeline://<read>` and the template `bdd-pipeline://progreso/{rol}`, data as `structuredContent` and as `application/json`) and `next`, `gate`, `skip`, `reopen`, `merge`, `audit`, `doctor`, `start`, `sync` (actions: the command's data plus `ok`, `codigo`, `texto`; `rol` and `paso` for gate-running tools; `bloqueado` on exit 3; `enCurso` after 2 minutes). Normal results for a failing gate or a refused precondition; `-32602`/`-32601` only for an invalid call.
+- `gates` read (spec table): per role of the active chain `verde`/`rojo`/`sin resultado` against the checkout's current commit, plus `verdeParaNext`; text `<rol>: verde en <sha>` / `<rol>: rojo en <sha> (<paso>): <mensaje>` / `<rol>: sin resultado`, then ` · verde para next` or ` · no verde para next`.
+- `next`: the green gate of the previous role in both chains (the `analyst` after `start`, the last specification role before the first implementation role, the parallel branches before `merge`), with the preamble lines of the spec's table as the first output line; writes the worktree's `<tmp>/paquete-actual` with `Anoté <paquete> en <tmp>/paquete-actual del worktree.` as first line when it gives the first implementation role to an empty worktree; the new `--especificacion` and no-feature messages (S37, S58).
+- `start <feature> [pedido]` and `sync`: the rules, refusals and outputs of their spec sections; `status`'s second no-feature line (S58).
+- `install`: `.mcp.json` entry `mcpServers.bdd-pipeline` (`${HOME}/…` under the home, absolute elsewhere), last in the output, every other key kept, invalid JSON refused before any write; the role templates' `tools:` line adds the seven `mcp__bdd-pipeline__…` tools and their body says the role may use the reads and runs only its own gate.
+
+**Rules**:
+- Output unchanged (S1): `status` and `eta` keep their output byte for byte; `estado`'s text is `status`'s output and `etas`' is `eta`'s plus an empty line and `status`'s ETA lines (mcp-lecturas 1, 2, 14 compare them with the CLI run at the same moment).
+- «The green stamp names that commit» (S29): the stamp today is a fingerprint hash (`huella()` in `src/gate.ts`); `next`, `sync` and the `gates` read need the commit it was written for, and a config change after the gate must not undo it (next-gate-verde 9). A gate run on a commit the stamp does not name still runs as today.
+- Readings in Artifacts: the preamble and `Anoté` lines are the first output line; `sync`'s third precondition applies to a last role that is committed but not green; the gates read of a feature only in specification lists the specification roles; `lineas` without their newline. Also the open point on re-judging the specification roles of a feature already in the worktree.
+- The gate tools run the gate where the role works whatever the server's directory (mcp-acciones 7 starts the session in `docs/`, 8 outside the project with `BDD_PIPELINE_CONFIG`), and a running gate outlives the session (S25).
+- `fixedSurfaces` and the gherkin-writer's gate are unchanged; `qa/` stays out (no UI).
+- Docs (S57, CLAUDE.md): `mcp`, `start`, `sync` entries in `docs/commands.md` and rows in `README.md` and `README.es.md`; the `install` and `next` entries; `docs/orchestration.md` (cycle with `start`, `sync` and the gate `next` requires); `docs/self-hosting.md` (the server from the stable copy). No new config key, so `docs/config.md` stays.
 
 ## acceptance
-Allowed edits:
+**Allowed edits**: `acceptance/steps/`, `acceptance/equivalence.ts`
+
+**Features to connect**: `features/mcp-servidor.feature`, `features/mcp-lecturas.feature`, `features/mcp-acciones.feature`, `features/next-gate-verde.feature`, `features/next-implementacion.feature`, `features/start.feature`, `features/sync.feature`, `features/install-mcp.feature`
+
+**New steps** (quoted values are captures; `<x>` comes from Examples and is always a whole capture; expected values expand `{dir}`, `{sha:<rol>}`, `{head}` and `{today}`, see Artifacts):
+- MCP session (one `bdd-pipeline mcp` process per session, kept across the scenario's steps, so S2 is checked in one process; the steps talk to the last session opened; its env drops `BDD_PIPELINE_CONFIG` and `CLAUDE_PROJECT_DIR` as `runCli` does):
+  - `Given the agent opened an MCP session in the project`, `… in the subdirectory "<dir>"` (relative to the project, created if missing), `… in a directory with no bdd-pipeline config` (a fresh directory outside the project), `… in a directory with no bdd-pipeline config, with BDD_PIPELINE_CONFIG set to "<path>"` (path relative to the project): started, `initialize` with `2025-06-18` answered, `notifications/initialized` sent.
+  - `When the agent opens an MCP session asking for the protocol version "<v>"`: starts a session whose `initialize` asks for that version (in the project).
+  - `When the agent calls the tool "<tool>"`, `When the agent calls the tool "<tool>" with the arguments "<args>"`, `Given the agent has already called the tool "<tool>"` and `… with the arguments "<args>"`: `tools/call`. `<args>` is `clave: valor, clave: valor` (pairs split on `, `, each at its first `: `); `true`/`false` are booleans, an integer is a number, anything else a string; an empty `<args>` sends no arguments. Before each When, snapshot the files of the project and its worktree as `correr` does.
+  - `When the agent reads the resource "<uri>"`, `When the agent lists the tools`, `… the resources`, `… the resource templates`, `When the agent sends a request with the method "<m>"`, `When the agent sends a notification with the method "<m>"`, `When the agent sends a line that is not valid JSON`.
+  - `Then the server answers initialize with the protocol version "<v>"`, `Then the server identifies itself as "bdd-pipeline" with the version of the tool's package.json` (`serverInfo`), `Then the server declares the capabilities "tools" and "resources"`, `Then the initialize instructions mention "<text>"` (substring of `instructions`).
+  - `Then the server answers with an empty result`, `Then the server answers with the JSON-RPC error <code>`, `Then the server answers with a JSON-RPC error` (any code), `Then the error's message is "<m>"`, `Then the error's message starts with "<p>"`, `Then the server sends no answer` (a later `ping` gets the next answer), `Then the server still answers a request with the method "<m>"`, `Then every line the server wrote to stdout is a JSON-RPC 2.0 message`.
+  - `Then the tool list is exactly "<names>"`, `Then the resource list is exactly "<uris>"`, `Then the resource template list is exactly "<uris>"`: comma-separated, any order.
+  - The last result: `Then the result's "<key>" is "<value>"` (a `structuredContent` key; a string compares as is, any other value by its JSON text, e.g. `true`, `40`, `["a","b"]`), `Then the result has no "<key>"`, `Then the result's "<key>" contains "<text>"` / `does not contain "<text>"`, `Then the result's "<key>" is the text of "<path>"` (the whole file of the main checkout), `Then the result's text has the line "<line>"` / `has a line starting with "<prefix>"` / `does not contain "<text>"` (the result's text content), `Then the result's text is its "texto"`.
+  - `Then the result's text is exactly what "<command>" prints` and `Then the result's text is what "<command>" prints, then an empty line and the ETA lines of "bdd-pipeline status"`: runs the CLI command in the project right then, stdout and stderr in the order printed (one stream), and compares; the ETA lines are those of `status` starting with `ETA de la cadena:` and `Esperas por vos`.
+  - `Then the resource is application/json with the data the tool "<tool>" returns with the arguments "<args>"`: the resource's `mimeType` is `application/json` and its JSON equals the tool's `structuredContent` for those arguments.
+  - `Then the gates entry of "<rol>" has "<key>" set to "<value>"`, `… has a "<key>" that contains "<text>"`, `Then the gates entry of "<rol>" names the commit of <rol>` (its `commit` is the role's newest commit, full or abbreviated), `Then the tool "<tool>" gives the line "<line>"` (calls the tool in the current session, checks its text).
+- Project state (the specification roles work in the main checkout and their gate needs it clean, as does `sync`: the config rewrites of «every role's gate runs the steps …» and «the config's …» must not leave the main checkout with uncommitted tracked changes, and must not move the integration branch after core merged it (sync 1 expects a fast-forward); «the config's …» changes survive the later rewrites of the eta-registro steps):
+  - `Given the project has the package template that init writes`: `docs/pipeline/paquete.plantilla.md` as `init` writes it.
+  - `Given the feature "<f>" was started with the request "<pedido>"`: runs `bdd-pipeline start <f> <pedido>` (two arguments), exit 0.
+  - `Given <rol> committed its part of the package` (`analyst`, `spec-writer`, `gherkin-writer`), in the main checkout, `By <rol>.` with the Firma trailer, changing the active package: analyst adds a decision; spec-writer fills `## Specs` with an `S1` quoting a rule of `docs/spec.md` verbatim (and the rule in the spec if needed); gherkin-writer adds a `features/<f>.feature` with one scenario, lists it in `## Artifacts` with `S1`, the traceability line, the pending entry and the `**Allowed edits**` of core (`src/`), acceptance (`acceptance/`) and ui (`ui/`). Each must pass its role's gate.
+  - `Given the package's Specs are filled in the main checkout without a commit`.
+  - `Given the feature "<f>" is specified, with a green gate on each specification role's commit`: started, then each specification role committed its part and passed its gate.
+  - `Given the roles "<roles>" each committed a change with a green gate` (comma list, implementation roles): each, in the checkout where it works (its parallel worktree when it has one), one commit with the subject `Cambio de <rol>`, `By <rol>.` and the Firma, changing `src/core.txt` for core, `acceptance/acceptance.txt`, `ui/ui.txt`, and `src/<rol>.txt` for the others; core first merges the integration branch (a fast-forward); then its gate passes.
+  - `Given the feature "<f>" went through its whole implementation chain with a green gate on each role's commit`: specified, `next` run once, then every implementation role as above: exactly one commit per role.
+  - `Given the worktree implements the feature "<f>"`: `docs/pipeline/paquetes/<f>.md` (a specified package) in the main checkout, both checkouts' `tmp/paquete-actual` naming it and the worktree's `tmp/base-de-feature`. `Given the main checkout specifies the feature "<f>"`: its package with only `L1`, the main checkout's pointer naming it. `Given the main checkout has the feature "<f>" specified, waiting for the worktree`: a specified package, the main checkout's pointer naming it.
+  - `Given the spec "docs/spec.md" is the example spec` (the text in mcp-lecturas' description), `Given the progress log of <rol> has the line "<l>"` (appends the line and a newline to `tmp/progreso.log` where the role works), `Given the progress log of <rol> ends with the unfinished line "<l>"` (no newline).
+  - `Given the config's "<dotted.key>" is "<value>"`: sets the key in the main checkout's config, creating intermediate objects; a value that parses as JSON (a number) is written as such, else as a string.
+  - `Given the main checkout has no "tmp" directory`.
+  - `Given the integration branch advanced with the commit "<subject>" that adds "<path>"`, `Given the integration branch advanced with a commit that writes other text to "<path>"` (a commit on `main` in the main checkout).
+  - `Given the main checkout is on the branch "<b>"`, `Given the worktree is on the branch "<b>"` (created at the current commit), `Given the main checkout has an uncommitted change to the tracked file "<path>"`, `Given the worktree has an uncommitted change to the tracked file "<path>"`, `Given the main checkout has the untracked file "<path>"`, `Given the worktree has the untracked file "<path>"`, `Given the worktree's "<path>" is deleted`.
+  - `Given ".mcp.json" already declares the server "<name>" with the command "<cmd>"`, `Given ".mcp.json" already has the top-level key "<key>" with the text "<text>"`.
+- CLI runs and checks:
+  - `When I run "bdd-pipeline <cmd>" with the arguments "<a>" and "<b>"` (two arguments verbatim), `When I run "bdd-pipeline install" with HOME set to the directory of the launcher under test`, `… with HOME set to a directory that does not hold the launcher under test`.
+  - `Then the command printed nothing`, `Then the first output line is "<line>"`, `Then the last output line is "<line>"` (last non-empty), `Then the output has a line starting with "<p>"`, `Then the output has a line containing "<t>"`.
+  - `Then no file of the project or its worktree changed` (no file added, removed or changed against the snapshot of the last When).
+  - `Then the first line of "<path>" is "<text>"` (main checkout), `Then the first line of the worktree's "<path>" is "<text>"`, `Then the worktree's "<path>" has the line "<text>"`, `Then "<path>" does not exist`, `Then the worktree has no "<path>"`, `Then the text of "<path>" does not contain "<text>"`.
+  - `Then the main checkout's timing record has an estimate for <rol>` (an `estimado` record of the role in the main checkout's `tmp/tiempos.jsonl`), `Then the worktree's last commit says "<line>"`.
+  - `Then the branches "<a>" and "<b>" are at the same commit`, `Then the branches "<a>" and "<b>" did not move` (against the When's snapshot), `Then the branch "<b>" has the commit "<subject>"`, `Then the main checkout has no merge in progress`.
+  - `Then ".mcp.json" declares the server "<name>" with the command "<cmd>" and the arguments "<args>"` (args comma-separated), `… with the absolute path of the launcher under test and the arguments "<args>"`, `… running the launcher under test with the arguments "<args>"` (`${HOME}/…` expanded with the run's HOME, or absolute), `Then ".mcp.json" still declares the server "<name>" with the command "<cmd>"`, `Then ".mcp.json" still has the top-level key "<key>" with the text "<text>"`, `Then the tools line of "<agent file>" lists exactly the bdd-pipeline tools "<names>"` (its `mcp__bdd-pipeline__…` entries, any order).
+
+**Reuses**: `Given a pipeline project that doctor finds healthy`, `Given the file "<path>" contains "<text>"`, `Given "bdd-pipeline <cmd>" has already run once`, `When I run "bdd-pipeline <cmd>"`, `… with the options "<options>"` (an empty value runs without arguments), `… from the subdirectory "<dir>"`, `Then the command exits with code <n>`, `Then the output has the line "<line>"`, `Then the next output line is "<line>"`, `Then the output does not contain "<text>"`, `Then the text of "<path>" contains "<text>"` (now expanding `{today}`), `Then the command left "<path>" unchanged`, `Then the command left the pipeline worktree's "<path>" unchanged`, `Then the command made no commit`; from eta-registro: `Given every role's gate runs the steps "tests" and "crap", which pass`, `Given the gate step "<name>" fails`, `Given <rol> commits a change to "<path>"` and `… without the Co-Authored-By trailer`, `Given <rol> runs "bdd-pipeline <args>" and it exits with code <n>` (now also for the specification roles, in the main checkout: the role pattern must take `spec-writer`), `Given another role's gate holds the gate lock of core's checkout`, `Given acceptance and ui run in parallel, each in its own worktree` (after core's commit); from eta-desglose: `Given core finished a run of the package "<p>" at "<time>" with real <n> min, estimated <n> min`.
 
 ## ui
-Allowed edits:
+**Allowed edits**: none (no UI in this repository; `ui` is not in its chain)
 
 ## Log
 
