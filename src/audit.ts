@@ -4,16 +4,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { tieneLineaDeSuperficie } from './marcadores.ts';
+import { leer } from './sistema.ts';
 
 interface CheckpointResult {
 	id: string;
 	nombre: string;
 	ok: boolean;
 	detalle?: string;
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
 }
 
 export function main(args: string[]): number {

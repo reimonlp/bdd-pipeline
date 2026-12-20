@@ -1,19 +1,10 @@
 // bdd-pipeline abort / reset — cleanly aborts the feature in progress or resets
 // the shared worktree back to the integration base commit, wiping ephemeral gate stamps.
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
+import { git, leer } from './sistema.ts';
 import { existeRamaParalela, ramaParalela, worktreeParalelo } from './paralelo.ts';
-
-function git(dir: string, ...args: string[]): { ok: boolean; salida: string } {
-	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
-	return { ok: r.status === 0, salida: (r.stdout || r.stderr || '').trim() };
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
-}
 
 function limpiarTemporales(dir: string, hard: boolean): string[] {
 	if (!existsSync(dir)) return [];

@@ -22,6 +22,7 @@ import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosD
 import { commitDelSelloVerde, registroRojo } from './gate.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 import { REABIERTO } from './reopen.ts';
+import { leer, salidaDeGit as git } from './sistema.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
@@ -95,14 +96,6 @@ function firma(rol: string): string {
 		return `Firma: Co-Authored-By: Google Gemini ${etiqueta} <noreply@google.com>`;
 	}
 	return claude(matchModel.replace(/^claude-/, ''));
-}
-
-function git(dir: string, ...args: string[]): string {
-	return (spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '').trim();
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
 }
 
 /** A package section has its own content (not only the template text). */

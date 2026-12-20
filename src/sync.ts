@@ -2,27 +2,18 @@
 // docs/commands.md, «sync»): merges the worktree branch into the integration branch in the main
 // checkout, fast-forwards the worktree to it and closes the feature (the pointers next and reopen
 // leave in <tmp>). The mid-chain sync of a spec rework stays a manual step.
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, publicarDatos, rutaDeCheckout } from './config.ts';
 import { faltanteDeLaImplementacion } from './next.ts';
 import { REABIERTO } from './reopen.ts';
+import { git, leer } from './sistema.ts';
 
 /** What `sync` integrated: the feature, the commit both branches ended on and the commits step 1 brought into the integration branch. */
 export interface DatosDeSync {
 	feature: string;
 	sha: string;
 	commits: { sha: string; asunto: string }[];
-}
-
-function git(dir: string, ...args: string[]): { ok: boolean; salida: string } {
-	const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
 }
 
 function fallar(mensaje: string): number {

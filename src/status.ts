@@ -2,21 +2,12 @@
 // Inspects current package, specification progress, worktree commits, and gates,
 // with the ETA of each role and of the whole chain (see eta.ts) and the waits for
 // the user apart.
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { leer, salidaDeGit as git } from './sistema.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
-
-function git(dir: string, ...args: string[]): string {
-	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
-	return (r.stdout || '').trim();
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
-}
 
 /** The ETA of each role (after « · » on its line) and the chain's and waits' lines, from the timing record and the history. */
 function etas(config: Config, principal: string, worktree: string, paquete: string, pendientes: string[]): { porRol: Map<string, string>; lineas: string[] } {

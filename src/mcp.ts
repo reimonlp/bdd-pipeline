@@ -5,7 +5,7 @@
 // from the files and the git state the CLI reads. The reads (`estado`, `paquete`, `spec`, `gates`, `etas`,
 // `progreso`) are tools and resources with the same data; the action tools run the CLI command of the
 // same name, detached, so a gate outlives the session.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import { argumentosDeEta, datosDeEta, textoDeEta } from './eta.ts';
 import { commitDelSelloVerde, registroRojo } from './gate.ts';
 import { rolesJuzgados } from './next.ts';
 import { grupoParaleloDe, worktreeParalelo } from './paralelo.ts';
+import { leer, salidaDeGit as git } from './sistema.ts';
 import { NOMBRE_DE_FEATURE, USO_DE_START } from './start.ts';
 import { datosDeStatus, textoDeStatus } from './status.ts';
 
@@ -101,12 +102,6 @@ export function dondeTrabaja(config: Config, rol: string): string {
 
 const cadenaDe = (config: Config) => [...config.roles.specification, ...config.roles.implementation];
 
-/** A git command's output in `dir`; empty when it fails (a checkout that does not exist). */
-function git(dir: string, ...args: string[]): string {
-	const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
-	return r.status === 0 ? (r.stdout ?? '').trim() : '';
-}
-
 // --- Reads -------------------------------------------------------------------------------------------------
 
 function leerEstado(): { datos: Record<string, unknown>; texto: string } {
@@ -119,9 +114,8 @@ function leerPaquete(args: Argumentos): { datos: Record<string, unknown>; texto:
 	const config = configActual();
 	const anotado = join(config.paths.tmp, 'paquete-actual');
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
-	const leer = (ruta: string) => (existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() || undefined : undefined);
-	const enPrincipal = leer(join(principal, anotado));
-	const paquete = especificacion ? enPrincipal : (leer(join(rutaDeCheckout(config, config.paths.worktree), anotado)) ?? enPrincipal);
+	const enPrincipal = leer(join(principal, anotado)) || undefined;
+	const paquete = especificacion ? enPrincipal : (leer(join(rutaDeCheckout(config, config.paths.worktree), anotado)) || enPrincipal);
 	if (!paquete) invalido(`no hay feature activa en ${anotado}`);
 	const ruta = join(principal, paquete);
 	if (!existsSync(ruta)) invalido(`el paquete ${paquete} no existe en el checkout principal`);
@@ -181,6 +175,13 @@ function mensajeDelRojo(rol: string, paso: string, falla: string): string {
 	return (lineas[0].startsWith(`GATE ${rol}: FALLA en ${paso}`) ? lineas.slice(1) : lineas).join('\n').trim();
 }
 
+/** The line's description of a role's gate result; `corto` abbreviates the commit in the role's checkout. */
+function resultadoDelGate(e: EntradaDeGates, corto: (rol: string, commit: string) => string): string {
+	if (e.estado === 'verde') return `verde en ${corto(e.rol, e.commit as string)}`;
+	if (e.estado === 'rojo') return `rojo en ${corto(e.rol, e.commit as string)} (${e.paso}): ${(e.mensaje ?? '').replace(/\s*\n\s*/g, ' / ')}`;
+	return 'sin resultado';
+}
+
 function leerGates(): { datos: Record<string, unknown>; texto: string } {
 	const config = configActual();
 	const { paquete, roles } = rolesJuzgados(config);
@@ -193,10 +194,7 @@ function leerGates(): { datos: Record<string, unknown>; texto: string } {
 		return { rol, estado: 'sin resultado', verdeParaNext };
 	});
 	const corto = (rol: string, commit: string) => git(dondeTrabaja(config, rol), 'rev-parse', '--short', commit) || commit.slice(0, 7);
-	const lineas = entradas.map((e) => {
-		const resultado = e.estado === 'verde' ? `verde en ${corto(e.rol, e.commit as string)}` : e.estado === 'rojo' ? `rojo en ${corto(e.rol, e.commit as string)} (${e.paso}): ${(e.mensaje ?? '').replace(/\s*\n\s*/g, ' / ')}` : 'sin resultado';
-		return `${e.rol}: ${resultado} · ${e.verdeParaNext ? 'verde para next' : 'no verde para next'}`;
-	});
+	const lineas = entradas.map((e) => `${e.rol}: ${resultadoDelGate(e, corto)} · ${e.verdeParaNext ? 'verde para next' : 'no verde para next'}`);
 	const texto = lineas.length > 0 ? `${lineas.join('\n')}\n` : `No hay feature activa en ${config.paths.tmp}/paquete-actual.\n`;
 	return { datos: { paquete: paquete ?? null, roles: entradas }, texto };
 }

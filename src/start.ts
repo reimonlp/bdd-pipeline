@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, type Config, publicarDatos, rutaDeCheckout } from './config.ts';
+import { leer } from './sistema.ts';
 
 export const USO_DE_START = 'uso: bdd-pipeline start <feature> [pedido]';
 
@@ -33,10 +34,6 @@ export function paqueteNuevo(plantilla: string, feature: string, pedido: string,
 	const l1 = `- L1 (${fecha}): ${pedido}`;
 	const conTitulo = plantilla.replace(/^# .*$/m, () => `# ${feature}`);
 	return /^- L1 .*$/m.test(conTitulo) ? conTitulo.replace(/^- L1 .*$/m, () => l1) : `${conTitulo.replace(/\n*$/, '\n')}\n${l1}\n`;
-}
-
-function leer(ruta: string): string | undefined {
-	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
 }
 
 const nombreDe = (paquete: string) => paquete.replace(/^.*\//, '').replace(/\.md$/, '');
