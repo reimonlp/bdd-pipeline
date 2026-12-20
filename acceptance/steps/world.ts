@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Mensaje, SesionMcp } from './sesion-mcp.ts';
 
 /**
  * The launcher of the checkout under test, never the installed `bdd-pipeline`:
@@ -34,6 +35,15 @@ export interface World {
 	corridas?: CorridaSembrada[];
 	/** What the hook and the gate work on while a role works (see eta-registro.ts). */
 	registro?: Registro;
+	/** The scenario goes through the chain of a feature: the config rewrites are committed in the main checkout (see contexto.ts). */
+	cadena?: boolean;
+	/** Local branches and their commits just before the last When. */
+	ramasAntes?: Map<string, string>;
+	/** The MCP session the steps talk to and the last answer it gave (see sesion-mcp.ts). */
+	sesion?: SesionMcp;
+	respuesta?: Mensaje;
+	/** The HOME of the last `install` run, when the scenario set it. */
+	home?: string;
 }
 
 /** A DONE run of a role, written to the timing record with its gate data (undefined: recorded before the split). */
@@ -96,6 +106,12 @@ export interface StepDefinition {
 }
 
 const temporales: string[] = [];
+const cierres: (() => void)[] = [];
+
+/** Something to undo when the test file ends, before the directories go (a process the scenario left running). */
+export function registrarCierre(cierre: () => void): void {
+	cierres.push(cierre);
+}
 
 /** A fresh directory for a scenario, removed by removeScenarioDirs when the test file ends (see acceptance/limpieza.ts). */
 export function scenarioDir(prefijo = 'bdd-pipeline-acceptance-'): string {
@@ -110,6 +126,7 @@ export function registrarTemporal(directorio: string): void {
 }
 
 export function removeScenarioDirs(): void {
+	for (const cierre of cierres.splice(0)) cierre();
 	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
 }
 

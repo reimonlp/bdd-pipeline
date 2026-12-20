@@ -1,42 +1,18 @@
 // When and Then steps: run the CLI under test and check its output, exit code, files and commits.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { confirmarConfig, expandir, head, instantanea, lineasDeLaSalida } from './contexto.ts';
 import { runCli, type Opciones, type StepDefinition, type World } from './world.ts';
 
-/** Every regular file under `raiz` (skipping git's own data), by absolute path. */
-function leerArbol(raiz: string, destino: Map<string, string>): void {
-	for (const entrada of readdirSync(raiz, { withFileTypes: true })) {
-		if (entrada.name === '.git' || entrada.name === 'node_modules') continue;
-		const ruta = join(raiz, entrada.name);
-		if (entrada.isDirectory()) leerArbol(ruta, destino);
-		else if (entrada.isFile()) destino.set(ruta, readFileSync(ruta, 'utf8'));
-	}
-}
-
-function head(world: World): string {
-	const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: world.dir, encoding: 'utf8' });
-	return r.status === 0 ? r.stdout.trim() : '';
-}
-
 /** Runs `bdd-pipeline <comando>` after snapshotting what the Then steps compare. */
-function correr(world: World, comando: string, extra: string[] = [], opciones: Opciones = {}): void {
-	world.antes = new Map();
-	leerArbol(world.dir, world.antes);
-	if (world.worktree) leerArbol(world.worktree, world.antes);
-	world.headAntes = head(world);
-	world.cursor = undefined;
+export function correr(world: World, comando: string, extra: string[] = [], opciones: Opciones = {}): void {
+	confirmarConfig(world);
+	instantanea(world);
 	runCli(world, [...comando.split(' '), ...extra], opciones);
 }
 
-function lineas(world: World): string[] {
-	if (!world.last) throw new Error('no corrió ningún comando');
-	return `${world.last.stdout}${world.last.stderr}`.split('\n');
-}
-
-function expandir(world: World, texto: string): string {
-	return texto.replaceAll('{dir}', world.dir);
-}
+const lineas = lineasDeLaSalida;
 
 function leer(world: World, ruta: string, raiz = world.dir): string {
 	return readFileSync(join(raiz, ruta), 'utf8');
@@ -65,6 +41,12 @@ export const pasosDeComando: StepDefinition[] = [
 		pattern: /^I run "bdd-pipeline ([^"]+)"$/,
 		run(world, comando) {
 			correr(world, comando);
+		}
+	},
+	{
+		pattern: /^I run "bdd-pipeline ([^"]+)" with the arguments "([^"]*)" and "([^"]*)"$/,
+		run(world, comando, uno, otro) {
+			correr(world, comando, [uno, otro]);
 		}
 	},
 	{
@@ -135,7 +117,7 @@ export const pasosDeComando: StepDefinition[] = [
 	{
 		pattern: /^the text of "([^"]+)" contains "([^"]+)"$/,
 		run(world, ruta, texto) {
-			if (!leer(world, ruta).includes(texto)) throw new Error(`"${ruta}" no contiene ${JSON.stringify(texto)}`);
+			if (!leer(world, ruta).includes(expandir(world, texto))) throw new Error(`"${ruta}" no contiene ${JSON.stringify(texto)}`);
 		}
 	},
 	{

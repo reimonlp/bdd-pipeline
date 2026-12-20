@@ -1,8 +1,0 @@
-mcp-servidor
-mcp-lecturas
-mcp-acciones
-next-gate-verde
-next-implementacion
-start
-sync
-install-mcp

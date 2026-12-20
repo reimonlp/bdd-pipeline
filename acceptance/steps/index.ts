@@ -2,9 +2,12 @@
 import { pasosDeComando } from './comando.ts';
 import { pasosDeEtaDesglose } from './eta-desglose.ts';
 import { pasosDeEtaRegistro } from './eta-registro.ts';
+import { pasosDeEspecificacion } from './especificacion.ts';
 import { pasosDeProyecto } from './proyecto.ts';
+import { pasosDeMcp } from './sesion-mcp.ts';
+import { pasosDeSalida } from './salida.ts';
 import type { StepDefinition } from './world.ts';
 
 export { createWorld, runCli, type Run, type StepDefinition, type World } from './world.ts';
 
-export const steps: StepDefinition[] = [...pasosDeProyecto, ...pasosDeComando, ...pasosDeEtaDesglose, ...pasosDeEtaRegistro];
+export const steps: StepDefinition[] = [...pasosDeProyecto, ...pasosDeComando, ...pasosDeEtaDesglose, ...pasosDeEtaRegistro, ...pasosDeEspecificacion, ...pasosDeMcp, ...pasosDeSalida];

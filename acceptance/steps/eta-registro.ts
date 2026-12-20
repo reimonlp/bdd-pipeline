@@ -1,11 +1,11 @@
 // Steps of eta-desglose-registro: a role works in its checkout while the real hook and the real gate record their runs.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { checkoutDe, compartido, confirmarConfig, FIRMA, registroDe, rutaDeConfig } from './contexto.ts';
 import { git } from './proyecto.ts';
 import { CLI, ENTORNO_GIT, registrarTemporal, runCli, scenarioDir, type Registro, type StepDefinition, type World } from './world.ts';
 
-const FIRMA = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>';
 const MINUTO_MS = 60_000;
 /** Minutes the hook gives the gate when a step is slower than it, and how long that step takes. */
 const MINUTOS_DE_GATE_CORTO = 0.05;
@@ -13,25 +13,8 @@ const SEGUNDOS_DEL_PASO_LENTO = 4;
 /** The role started working this long before its first stop: a little under 30 min, so the run still rounds to 30 min after a few seconds of scenario. */
 const MINUTOS_DE_TRABAJO = 29.75;
 
-function registroDe(world: World): Registro {
-	return (world.registro ??= { superficies: new Map(), fallan: new Set(), lentos: new Set(), extras: [], transcripts: new Map(), cambios: 0 });
-}
-
-const compartido = (world: World): string => {
-	if (!world.worktree) throw new Error('el proyecto no tiene worktree del pipeline');
-	return world.worktree;
-};
-
-/** Where the role works: its parallel worktree when it has one, else the shared worktree. */
-function checkoutDe(world: World, rol: string): string {
-	const paralelo = `${compartido(world)}-${rol}`;
-	return registroDe(world).paralelo?.some((grupo) => grupo.includes(rol)) && existsSync(paralelo) ? paralelo : compartido(world);
-}
-
-const rutaDeConfig = (world: World) => join(world.dir, 'bdd-pipeline.config.json');
-
 /** Rewrites the config from what the scenario said so far: the steps of every implementation role, their state and the hook's time. */
-function escribirConfig(world: World): void {
+export function escribirConfig(world: World): void {
 	const registro = registroDe(world);
 	const config = structuredClone((registro.base ??= JSON.parse(readFileSync(rutaDeConfig(world), 'utf8')) as Record<string, unknown>)) as {
 		roles: { implementation: string[]; parallel?: string[][] };
@@ -52,6 +35,7 @@ function escribirConfig(world: World): void {
 	else config.hook.gateMinutes = registro.gateMinutes;
 	if (registro.paralelo) config.roles.parallel = registro.paralelo;
 	writeFileSync(rutaDeConfig(world), `${JSON.stringify(config, null, '\t')}\n`);
+	confirmarConfig(world);
 }
 
 /** The package file with each role's surface, and its path noted as the current package in every checkout. */
@@ -108,9 +92,16 @@ function exigirParada(world: World, rol: string, esperado: number, resultado: { 
 
 function commitear(world: World, rol: string, ruta: string, conFirma: boolean): void {
 	const checkout = checkoutDe(world, rol);
+	if (world.cadena) integrarSiMezcla(world, rol, checkout);
 	escribirArchivo(world, checkout, ruta);
 	git(checkout, 'add', '--', ruta);
 	git(checkout, 'commit', '-q', '-m', `Cambio en ${ruta}`, '-m', `By ${rol}.`, ...(conFirma ? ['-m', FIRMA] : []));
+}
+
+/** The role that merges the integration branch does it before its commit, as its prompt says (a fast-forward while the worktree has no commits of its own). */
+export function integrarSiMezcla(world: World, rol: string, checkout: string): void {
+	const config = JSON.parse(readFileSync(rutaDeConfig(world), 'utf8')) as { roles: { mergesIntegration: string }; branches: { integration: string } };
+	if (rol === config.roles.mergesIntegration) git(checkout, 'merge', '-q', '--ff-only', config.branches.integration);
 }
 
 /** A file whose text differs each time, so every commit changes something. */
@@ -272,7 +263,7 @@ export const pasosDeEtaRegistro: StepDefinition[] = [
 		}
 	},
 	{
-		pattern: /^(\w+) runs "bdd-pipeline ([^"]+)" and it exits with code (\d+)$/,
+		pattern: /^([\w-]+) runs "bdd-pipeline ([^"]+)" and it exits with code (\d+)$/,
 		run(world, rol, comando, codigo) {
 			correrEnCheckout(world, checkoutDe(world, rol), comando, codigo);
 		}
@@ -306,6 +297,19 @@ export const pasosDeEtaRegistro: StepDefinition[] = [
 		run(world, uno, otro) {
 			const registro = registroDe(world);
 			registro.paralelo = [[uno, otro]];
+			// A feature already in the worktree: each branch starts from its HEAD with the package pointer and base, as next's prompt says.
+			const propio = registro.superficies.size === 0 && existsSync(join(compartido(world), 'tmp', 'paquete-actual'));
+			if (propio) {
+				for (const rol of [uno, otro]) {
+					const directorio = `${compartido(world)}-${rol}`;
+					registrarTemporal(directorio);
+					git(compartido(world), 'worktree', 'add', '-q', '-b', `wt/pipeline-${rol}`, directorio, 'HEAD');
+					mkdirSync(join(directorio, 'tmp'), { recursive: true });
+					for (const archivo of ['paquete-actual', 'base-de-feature']) copyFileSync(join(compartido(world), 'tmp', archivo), join(directorio, 'tmp', archivo));
+				}
+				escribirConfig(world);
+				return;
+			}
 			for (const rol of [uno, otro]) {
 				const directorio = `${compartido(world)}-${rol}`;
 				registrarTemporal(directorio);

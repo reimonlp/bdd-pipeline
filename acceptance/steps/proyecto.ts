@@ -1,9 +1,22 @@
 // Given steps: the scenario's project directory, its files, its git history and its pipeline worktree.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { configInicial } from '../../src/init.ts';
+import { configInicial, slotsDelRol } from '../../src/init.ts';
+import { plantillaQueEscribeInit, RUTA_DE_LA_PLANTILLA } from './plantilla.ts';
 import { runCli, scenarioDir, type StepDefinition, type World } from './world.ts';
+
+const PLANTILLAS_DE_ROL = new URL('../../templates/agents/', import.meta.url);
+
+/** A value for each slot the role templates ask of the project, so `install` renders them (init leaves them as overlays to fill in). */
+function conLosSlotsDeLosRoles<T extends { roles: { specification: string[]; implementation: string[] }; agents: { vars: Record<string, string> } }>(config: T): T {
+	for (const rol of [...config.roles.specification, ...config.roles.implementation]) {
+		const plantilla = new URL(`${rol}.md`, PLANTILLAS_DE_ROL);
+		if (!existsSync(plantilla)) continue;
+		for (const slot of slotsDelRol(readFileSync(plantilla, 'utf8'), config.agents.vars)) config.agents.vars[slot] = `valor de ${slot}`;
+	}
+	return config;
+}
 
 const IDENTIDAD = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
@@ -67,7 +80,8 @@ export const pasosDeProyecto: StepDefinition[] = [
 			escribir(join(world.dir, 'features', '.gitkeep'), '');
 			escribir(join(world.dir, 'docs', 'spec.md'), '# Spec\n');
 			escribir(join(world.dir, 'docs', 'pipeline', 'pendientes.txt'), '');
-			const config = { ...configInicial(world.dir, { integration: 'main', worktree }), tools: {} };
+			escribir(join(world.dir, RUTA_DE_LA_PLANTILLA), plantillaQueEscribeInit());
+			const config = { ...conLosSlotsDeLosRoles(configInicial(world.dir, { integration: 'main', worktree })), tools: {} };
 			escribir(join(world.dir, 'bdd-pipeline.config.json'), `${JSON.stringify(config, null, '\t')}\n`);
 			commit(world, 'inicio');
 			git(world.dir, 'worktree', 'add', '-q', '--force', worktree, '-b', 'wt/pipeline');
