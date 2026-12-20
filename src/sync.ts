@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { cargarConfig, publicarDatos, rutaDeCheckout } from './config.ts';
+import { cargarConfig, type Config, publicarDatos, rutaDeCheckout } from './config.ts';
 import { faltanteDeLaImplementacion } from './next.ts';
 import { REABIERTO } from './reopen.ts';
 
@@ -40,6 +40,36 @@ function integrar(principal: string, rama: string, integracion: string): string 
 	return enConflicto.length > 0 ? `conflicto al integrar ${rama} en ${integracion}: ${enConflicto.join(', ')}` : merge.salida;
 }
 
+/** The first unmet precondition of the sync (spec «sync: preconditions»), as its refusal message. */
+function precondicionFallida(config: Config, paquete: string, feature: string): string | undefined {
+	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
+	const worktree = rutaDeCheckout(config, config.paths.worktree);
+	const faltante = faltanteDeLaImplementacion(config, paquete);
+	if (faltante && !faltante.hecho) return `la cadena de ${feature} no terminó (falta ${faltante.rol}).`;
+	if (faltante) return `el commit de ${faltante.rol} no tiene gate verde.`;
+	const esperadas = [
+		[principal, config.branches.integration],
+		[worktree, config.branches.worktree]
+	];
+	for (const [checkout, esperada] of esperadas) {
+		const rama = git(checkout, 'rev-parse', '--abbrev-ref', 'HEAD').salida;
+		if (rama !== esperada) return `${checkout} está en ${rama}, no en ${esperada}.`;
+	}
+	const sucio = [principal, worktree].find((checkout) => git(checkout, 'status', '--porcelain', '--untracked-files=no').salida !== '');
+	return sucio ? `${sucio} tiene cambios sin commitear en archivos versionados.` : undefined;
+}
+
+/** The commits `desde..HEAD` of the checkout, oldest first. */
+function commitsDesde(dir: string, desde: string): DatosDeSync['commits'] {
+	return git(dir, 'log', '--reverse', '--format=%h%x1f%s', `${desde}..HEAD`)
+		.salida.split('\n')
+		.filter(Boolean)
+		.map((linea) => {
+			const [sha, asunto] = linea.split('\x1f');
+			return { sha, asunto };
+		});
+}
+
 export function main(): number {
 	const config = cargarConfig();
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
@@ -49,19 +79,8 @@ export function main(): number {
 	const paquete = leer(join(worktree, anotado));
 	if (!paquete) return fallar(`no hay feature en implementación (el worktree no tiene ${anotado}).`);
 	const feature = basename(paquete, '.md');
-	const faltante = faltanteDeLaImplementacion(config, paquete);
-	if (faltante && !faltante.hecho) return fallar(`la cadena de ${feature} no terminó (falta ${faltante.rol}).`);
-	if (faltante) return fallar(`el commit de ${faltante.rol} no tiene gate verde.`);
-	for (const [checkout, esperada] of [
-		[principal, integration],
-		[worktree, ramaWorktree]
-	]) {
-		const rama = git(checkout, 'rev-parse', '--abbrev-ref', 'HEAD').salida;
-		if (rama !== esperada) return fallar(`${checkout} está en ${rama}, no en ${esperada}.`);
-	}
-	for (const checkout of [principal, worktree]) {
-		if (git(checkout, 'status', '--porcelain', '--untracked-files=no').salida !== '') return fallar(`${checkout} tiene cambios sin commitear en archivos versionados.`);
-	}
+	const incumplida = precondicionFallida(config, paquete, feature);
+	if (incumplida) return fallar(incumplida);
 	const antes = git(principal, 'rev-parse', 'HEAD').salida;
 	const conflicto = integrar(principal, ramaWorktree, integration);
 	if (conflicto) return fallar(conflicto);
@@ -70,13 +89,7 @@ export function main(): number {
 	for (const archivo of ['paquete-actual', 'base-de-feature', REABIERTO]) rmSync(join(worktree, config.paths.tmp, archivo), { force: true });
 	if (leer(join(principal, anotado)) === paquete) rmSync(join(principal, anotado), { force: true });
 	const sha = git(principal, 'rev-parse', '--short', 'HEAD').salida;
-	const commits = git(principal, 'log', '--reverse', '--format=%h%x1f%s', `${antes}..HEAD`)
-		.salida.split('\n')
-		.filter(Boolean)
-		.map((linea) => {
-			const [corto, asunto] = linea.split('\x1f');
-			return { sha: corto, asunto };
-		});
+	const commits = commitsDesde(principal, antes);
 	console.log([`SYNC ${feature}: ${integration} y ${ramaWorktree} en ${sha}`, `Commits integrados (${commits.length}):`, ...commits.map((c) => `${c.sha} ${c.asunto}`)].join('\n'));
 	publicarDatos({ feature, sha, commits } satisfies DatosDeSync);
 	return 0;

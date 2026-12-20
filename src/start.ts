@@ -53,6 +53,24 @@ function rechazo(config: Config, principal: string, feature: string, paquete: st
 	return undefined;
 }
 
+/** Writes the package of a new feature from the template; the refusal message when the template is missing. */
+function crearPaquete(principal: string, ruta: string, feature: string, pedido: string): string | undefined {
+	const plantilla = join(principal, PLANTILLA);
+	if (!existsSync(plantilla)) return `bdd-pipeline start: no encontré ${PLANTILLA} (la escribe bdd-pipeline init)`;
+	mkdirSync(join(principal, PAQUETES), { recursive: true });
+	writeFileSync(ruta, paqueteNuevo(readFileSync(plantilla, 'utf8'), feature, pedido, hoy()));
+	return undefined;
+}
+
+/** Makes `paquete` the main checkout's active feature; true when it already was. */
+function activar(config: Config, principal: string, paquete: string): boolean {
+	const tmp = join(principal, config.paths.tmp);
+	const yaActiva = leer(join(tmp, 'paquete-actual')) === paquete;
+	mkdirSync(tmp, { recursive: true });
+	writeFileSync(join(tmp, 'paquete-actual'), `${paquete}\n`);
+	return yaActiva;
+}
+
 export function main(args: string[]): number {
 	const [feature, pedidoCrudo] = args;
 	if (args.length > 2 || !feature || !NOMBRE_DE_FEATURE.test(feature)) {
@@ -63,34 +81,20 @@ export function main(args: string[]): number {
 	const config = cargarConfig();
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
 	const paquete = `${PAQUETES}/${feature}.md`;
-	const motivo = rechazo(config, principal, feature, paquete);
+	const ruta = join(principal, paquete);
+	const existe = existsSync(ruta);
+	const motivo =
+		rechazo(config, principal, feature, paquete) ??
+		(!existe && pedido === undefined ? `bdd-pipeline start: ${feature} no tiene paquete; pasá el pedido: start ${feature} "<pedido>"` : undefined) ??
+		(!existe ? crearPaquete(principal, ruta, feature, pedido as string) : undefined);
 	if (motivo) {
 		console.error(motivo);
 		return 1;
 	}
-	const ruta = join(principal, paquete);
-	const existe = existsSync(ruta);
-	if (!existe && pedido === undefined) {
-		console.error(`bdd-pipeline start: ${feature} no tiene paquete; pasá el pedido: start ${feature} "<pedido>"`);
-		return 1;
-	}
 	const lineas: string[] = [];
-	if (!existe) {
-		const plantilla = join(principal, PLANTILLA);
-		if (!existsSync(plantilla)) {
-			console.error(`bdd-pipeline start: no encontré ${PLANTILLA} (la escribe bdd-pipeline init)`);
-			return 1;
-		}
-		mkdirSync(join(principal, PAQUETES), { recursive: true });
-		writeFileSync(ruta, paqueteNuevo(readFileSync(plantilla, 'utf8'), feature, pedido as string, hoy()));
-		lineas.push(`Creé ${paquete} con el pedido como L1.`);
-	} else if (pedido !== undefined) {
-		lineas.push(`El paquete ${paquete} ya existe: lo activé tal cual, sin escribir el pedido.`);
-	}
-	const tmp = join(principal, config.paths.tmp);
-	const yaActiva = leer(join(tmp, 'paquete-actual')) === paquete;
-	mkdirSync(tmp, { recursive: true });
-	writeFileSync(join(tmp, 'paquete-actual'), `${paquete}\n`);
+	if (!existe) lineas.push(`Creé ${paquete} con el pedido como L1.`);
+	else if (pedido !== undefined) lineas.push(`El paquete ${paquete} ya existe: lo activé tal cual, sin escribir el pedido.`);
+	const yaActiva = activar(config, principal, paquete);
 	lineas.push(yaActiva ? `${feature} ya está activa.` : `Feature activa: ${feature}`, `Pedí next (con especificacion si el worktree tiene otra feature en curso): el ${config.roles.specification[0]} arranca.`);
 	console.log(lineas.join('\n'));
 	publicarDatos({ feature, paquete, creado: !existe } satisfies DatosDeStart);
