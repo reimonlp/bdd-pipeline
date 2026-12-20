@@ -95,3 +95,212 @@ Example, role `core` with four runs that have a split, `real` of 30, 40, 25 and 
 Recording: the stop of each DONE run carries the gate data the split needs (each gate run's start, end and outcome, the time of each of its steps, and each wait for the lock). For the roles of a `roles.parallel` group, the gate data recorded in the parallel worktree travels with the rest of its `tmp/tiempos.jsonl` when `merge` consolidates it.
 
 Docs: the `eta` entry in `docs/commands.md`, its row in `README.md` and `README.es.md` (it now also says how much of each role was gate), and the two places in `docs/tuning.md` that send the reader to `eta` to find the slow roles now point to the gate part.
+
+### MCP: one data base for `status`, `eta`, `next` and the server
+
+`status`, `eta` and `next` compute their result as data first, and the text each prints is built from that data, so the CLI and the MCP server (below) cannot disagree. This changes no output by itself: for every state of a project, `status` and `eta` print byte for byte what they print today, and `next` prints what it prints today except where the rules below (the green gate of the previous role, the start of the implementation) say otherwise.
+
+| Aspect | Rule |
+|---|---|
+| Data | Keys in Spanish, like the code's identifiers. The data carries everything the text shows (roles, commits, ETAs, waits, prompts, handoff messages), so a client never has to parse the text. |
+| Text | The text of a command is a function of its data alone. |
+| No state | The server keeps no state of its own: every read is computed when it is called, from the files and the git state the CLI reads, so the CLI and the server can be used at the same time and agree. A change to the config, the package or the commits shows in the next call. |
+| Side effects | A read writes nothing. A command that writes when run from the CLI (`next` records its estimate in `<tmp>/tiempos.jsonl`) writes the same when run from the server. |
+
+`next`'s data says what `next` decided: `accion` (`rol`, `paralelo`, `merge`, `sync`, `sin-feature` or `especificacion-completa`), the roles offered, each with its launch prompt, its handoff messages (the commit messages of `roles.handoff`), its `SALTEAR:` rule when it has one, the estimate and the follow command, the roles `--auto-skip` skipped with their reason, and the preamble line of the green-gate rule when it applies.
+
+### `mcp`: the server
+
+`bdd-pipeline mcp` is an MCP server over stdio that the agent starts from its own config: nobody types it. It has no dependencies: the JSON-RPC 2.0 messages are read and written by hand, one JSON message per line.
+
+| Aspect | Rule |
+|---|---|
+| Usage | `bdd-pipeline mcp` takes no arguments; with any, it exits 1 with `uso: bdd-pipeline mcp`. It runs until its input closes and then exits 0. |
+| Channels | Only protocol messages go to stdout. Diagnostics go to stderr. The text a command would print never reaches stdout: it travels inside the tool's result. |
+| Methods | `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` and `resources/read`. Any other request is answered with the JSON-RPC error `-32601`; a line that is not valid JSON, with `-32700`; a notification gets no answer. |
+| Version | The server supports the protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`. It answers `initialize` with the client's version when it is one of them, else with `2025-06-18`. |
+| Identity | `serverInfo` is `{ "name": "bdd-pipeline", "version": <the version in the tool's package.json> }`. It declares the `tools` and `resources` capabilities. |
+| Config | The server looks for the config as every command does (`BDD_PIPELINE_CONFIG`, then the current directory and its parents), on each call. With no config it still starts and answers `initialize` and the lists; a call that needs the config is a protocol error with the CLI's message (`bdd-pipeline: no encontré …`). |
+| Instructions | `initialize` carries `instructions`, in Spanish, short, that tell an agent without the project's `CLAUDE.md` how to drive the chain: `start` to begin a feature; `next` for the role and its prompt, and the launch of each role by the orchestrator; the user's approval of the specification before the implementation, which the tools neither require nor record; `gate` and `skip` to advance; `sync` at the end (the cycle of `docs/orchestration.md`). They also say that `abort` is the user's to run in the CLI, that a role only reads and runs the gate of its own role, and that the server cannot force an agent to call the gate: the enforcement is `next` refusing to advance without a green gate, and the hook of the agent that has one. |
+
+### `mcp`: reads
+
+Every read of the pipeline's information is offered twice, with the same content: as a read-only tool (a tool is what the three agents let the model call by itself) and as a resource (`resources/read`). The tool returns the data as `structuredContent` and as text; the resource returns the same data as `application/json`.
+
+| Read | Tool and resource | Parameters | Content |
+|---|---|---|---|
+| Chain state | `estado`, `bdd-pipeline://estado` | none | What `status` reports: the active feature, the specification and implementation roles with their progress, commits and gate marks, the ETAs, the waits for the user, the pending scenarios, and the handoff commit messages `next` includes for the next role. Its text is exactly what `status` prints. |
+| Package | `paquete`, `bdd-pipeline://paquete` | `especificacion` (boolean, default false) | The package file of the feature `next` follows: the worktree's `<tmp>/paquete-actual`, else the main checkout's. With `especificacion` true, the main checkout's, as `next --especificacion` does. Data: `paquete` (path) and `texto` (the whole file, whose `## Specs` quotes each rule with its section). |
+| Spec | `spec`, `bdd-pipeline://spec` | `seccion` (a heading's text, optional) | The `paths.spec` file, whole; with `seccion`, the section under the heading whose text equals it (the `#` marks and the spaces around are ignored), up to the next heading of the same or a higher level. Data: `archivo`, `seccion` and `texto`. A heading that is not in the file is a protocol error: `no encontré la sección «<seccion>» en <paths.spec>`. |
+| Gates | `gates`, `bdd-pipeline://gates` | none | The last gate result of each role of the active chain, as the gate records it today in the checkout where the role works (see below). |
+| ETAs | `etas`, `bdd-pipeline://etas` | `rol`, `ultimas` (as `eta`) | `eta`'s data for the same runs, plus the ETA of each role, the ETA of the chain and the waits for the user that `status` shows. Its text is what `eta` prints, then an empty line, then the `ETA de la cadena: …` and `Esperas por vos …` lines of `status`. |
+| Progress | `progreso`, resource template `bdd-pipeline://progreso/{rol}` | `rol` (required), `desde` (integer, default 0) | The lines of the role's `progreso.log` that `follow <rol>` streams, from the cursor `desde`. Data: `lineas` and `cursor`. |
+
+Both `paquete` and the reads with a `rol` follow the CLI's lookup: the checkout where the role works is the main checkout for a specification role, the shared worktree for an implementation role and `<worktree>-<rol>` for a pending role of a `roles.parallel` group. A `rol` outside the chain is a protocol error with the CLI's message.
+
+The gates read has, per role, one entry:
+
+| Case | `estado` | Other keys |
+|---|---|---|
+| The green stamp (`gate-verde-<rol>`) names the checkout's current commit | `verde` | `commit` |
+| The red record (`gate-rojo-<rol>`) names the current commit | `rojo` | `commit`, `paso` (the failing step) and `mensaje` (its message) |
+| Anything else | `sin resultado` | none |
+
+A failure the gate does not record (before the steps, out of time, a busy port) shows as `sin resultado`: the read exposes what the gate records, it does not change it. Every entry also has `verdeParaNext`, true when the role's commit is green as `next` judges it (see «`next`: the green gate of the previous role»), so the orchestrator sees why `next` relaunches a role. The text of the read is one line per role: `<rol>: verde en <sha>`, `<rol>: rojo en <sha> (<paso>): <mensaje>` or `<rol>: sin resultado`, each followed by ` · verde para next` or ` · no verde para next`.
+
+The progress cursor is a byte offset into the log. A call returns only complete lines (those ending in a newline), from `desde`, and `cursor` is the offset after the last one it returned: the next call passes it back. It does not wait: with no new lines it returns an empty `lineas` and the same cursor. When `desde` is past the end of the log (the log was replaced) it reads from 0 and says `reiniciado: true`. `follow` stays the CLI's streaming command, unchanged.
+
+Example: the log of `core` holds `10:02 core: tests` and `10:09 core: mutación`. `progreso` with `rol: core` returns both lines and a `cursor` of 40. The same call with `desde: 40` returns no lines and `cursor` 40; once `10:15 core: crap` is appended, it returns that line and a new cursor.
+
+### `mcp`: action tools
+
+The action tools keep the CLI's command names and take its arguments and options as parameters. A tool does exactly what the command does, with the same effects on git and on `<tmp>`.
+
+| Tool | Parameters | Same as |
+|---|---|---|
+| `next` | `opus`, `especificacion`, `autoSkip` (booleans) | `next [--opus] [--especificacion] [--auto-skip]` |
+| `gate` | `rol` | `gate <rol>` |
+| `skip` | `rol` | `skip <rol>` |
+| `reopen` | `rol` | `reopen <rol>` |
+| `merge` | none | `merge` |
+| `audit` | `paquete` (optional) | `audit [paquete]` |
+| `doctor` | none | `doctor`, without `--smoke` |
+| `start` | `feature`, `pedido` (optional) | `start <feature> [pedido]` |
+| `sync` | none | `sync` |
+
+There is no tool for `abort` or `reset` (the agent asks the user to run it in the CLI), nor for `init`, `install`, `hook`, `follow`, `mutate`, `acceptance-mutate`, `generate` or `doctor --smoke`.
+
+The result of an action tool has the data of the command plus: `ok` (true when the command exits 0), `codigo` (its exit code) and `texto` (everything the command prints, stdout and stderr in the order printed, which is also the result's text). Gate-running tools add `rol`, and, when the gate failed on a step, `paso`.
+
+| Case | Result |
+|---|---|
+| The command exits 0 | `ok: true`. |
+| The gate (or `skip`) does not let the role through: a failed step, a failed check, the rule of `skip` not holding | A normal result: `ok: false`, `codigo` 1, `paso` when there is one, and the CLI's message in `texto`. It is not an error: an agent acts on it as on the exit 1. |
+| The lock refuses the gate (exit 3) | A normal result: `ok: false`, `codigo` 3, `bloqueado: true` and the CLI's message. |
+| A precondition of `start`, `sync`, `merge` or `next` is refused (exit 1) | A normal result: `ok: false` and the CLI's message. |
+| An invalid call: an unknown tool, a missing or mistyped parameter, a role outside the chain, a `feature` that is not kebab-case, no config found | A JSON-RPC protocol error `-32602` (`-32601` for an unknown tool) whose message is the CLI's Spanish message. |
+
+Where a gate runs: the `gate` tool runs the role's gate where the role works, whatever the server's directory: the shared worktree for an implementation role, the main checkout for a specification role, `<worktree>-<rol>` for a pending role of a `roles.parallel` group. `skip` runs where the CLI's `skip` does, in the shared worktree.
+
+Waiting for a gate: every tool that runs a gate (`gate`, `skip`, `next` with `autoSkip`) waits up to 2 minutes for it. If the gate has not finished by then, the tool answers with `enCurso: true`, `ok: false` and `texto` `El gate de <rol> sigue corriendo (más de 2 min): su resultado queda en la lectura gates cuando termine.` The gate is not cut: it runs to its end even if the server or the agent's session ends, and records its result as usual (green stamp or red record, `<tmp>/tiempos.jsonl`), which the `gates` and `progreso` reads show. A second call to run a gate while it runs gets the lock's result (exit 3).
+
+Access: the orchestrator (the main session of the agent) has every tool. The role agents `install` renders list in their `tools:` only the reads (`estado`, `paquete`, `spec`, `gates`, `etas`, `progreso`) and `gate`; `next`, `skip`, `reopen`, `merge`, `audit`, `doctor`, `start` and `sync` are not in that list. The server cannot tell who calls: that a role runs only the gate of its own role is the instruction in its template, and a gate of another role changes no commit and records only what that gate would.
+
+### `next`: the green gate of the previous role
+
+`next` (in the CLI and in the MCP tool, for every agent) refuses to offer a role while the previous role's commit has no green gate, and gives that previous role again.
+
+| Aspect | Rule |
+|---|---|
+| A role's commit | Its newest `By <rol>.` commit. For a specification role: in the main checkout, and changing the active package. For an implementation role: since the feature base, as `next` counts them today (after a `reopen`, a commit after it). For a role of a `roles.parallel` group: on its parallel branch. |
+| Green | The role's green stamp (`gate-verde-<rol>`, in the checkout where it works) names that commit. A change in the config after the gate passed does not undo it: it judges the role's work, it does not judge it again. A role with no commit is not green. |
+| Where it applies | In both chains. Walking the chain in order, a role is passed when it is done as `next` already decides (a commit since the base for an implementation role; its package section filled for `spec-writer` and `gherkin-writer`; a commit for `analyst`) and its commit is green. `next` offers the first role that is not passed. |
+| The analyst | After `start`, the first specification role `next` gives is the `analyst`, with the package as its `Paquete:`, until it has a commit with a green gate. Today `next` never names it. |
+| The last specification role | Its commit must be green before `next` says the specification is complete and before it gives the first implementation role. |
+| Parallel roles | The commits of the parallel branches are checked before `next` offers `merge`. |
+| No override | There is no option to advance without the green gate. `reopen` and `abort` already cover going back. |
+
+When the role `next` would give is done but its commit is not green, `next` prints that role's launch prompt again (`SIGUIENTE: <rol>`, `--opus` escalates it as usual, exit 0), preceded by one line with the state of the gate on that commit:
+
+| Gate state of the commit | Line |
+|---|---|
+| Red (`gate-rojo-<rol>` names it) | `El commit <sha> de <rol> tiene el gate en rojo (paso <paso>): relanzá a <rol> para que lo corrija antes de seguir.` |
+| No result | `El commit <sha> de <rol> no tiene gate verde: corré <comandos.gate> <rol> donde trabaja el rol antes de seguir; si falla, relanzá a <rol>.` |
+| The role has no commit | `<rol> no tiene commit propio: lanzalo antes de seguir.` |
+
+`<sha>` is the commit's abbreviated hash; `<comandos.gate>` is the config's `commands.gate`. The `ESTIMADO:` and `SEGUIR:` lines are those of the relaunched role.
+
+Example: `core` committed `abc1234` and its gate was never run (an agent without hooks). `next` prints `El commit abc1234 de core no tiene gate verde: corré bdd-pipeline gate core donde trabaja el rol antes de seguir; si falla, relanzá a core.` and then `SIGUIENTE: core` with its prompt; it does not give `acceptance`. After `bdd-pipeline gate core` passes, `next` gives `acceptance`.
+
+With `--auto-skip`, a role skipped by `skip` has its gate run by `skip` itself, so it is green when `next` goes on.
+
+### `next`: it starts the implementation
+
+When `next` gives the first implementation role it writes the package's path in the worktree's `<tmp>/paquete-actual`, so the orchestrator no longer does it by hand.
+
+| Aspect | Rule |
+|---|---|
+| When | Only when the worktree has no active feature, at the same moment `next` records `base-de-feature`, and only when it gives the first implementation role: not while the specification is incomplete, nor while the last specification role's commit is not green. The file holds the package path the main checkout's `<tmp>/paquete-actual` names. |
+| What it says | One line before the rest of the output: `Anoté <paquete> en <tmp>/paquete-actual del worktree.` |
+| A feature already active in the worktree | `next` follows it, as today, and writes nothing. |
+| The approval | Showing the specification to the user and asking for approval stays with the orchestrator: `next` keeps printing its reminder and neither requires nor records the approval. |
+| A specified feature behind another | `next --especificacion` on a feature already specified while the worktree implements another says: `Especificación de <feature> completa: mostrala al usuario para que la apruebe. Su <primer rol de implementación> arranca después del sync de <otra>: entonces pedí next.` (no longer to write the pointer by hand). |
+
+The main checkout's `<tmp>/paquete-actual` is not touched: `sync` clears it (see below).
+
+### `start`: begin a feature
+
+`start <feature> [pedido]` starts the specification of a feature: step 1 of `docs/orchestration.md` plus the analyst's first step, creating the package with `L1`.
+
+| Aspect | Rule |
+|---|---|
+| Name | `<feature>` is lowercase kebab-case: letters, digits and single hyphens (`^[a-z0-9]+(-[a-z0-9]+)*$`). Anything else, or a missing name, or more than two arguments, exits 1 with `uso: bdd-pipeline start <feature> [pedido]`. |
+| Where | In the main checkout (`paths.mainCheckout`), whatever the current directory. |
+| New package | When `docs/pipeline/paquetes/<feature>.md` does not exist, it creates it from `docs/pipeline/paquete.plantilla.md` with `# <feature>` as its title and the log line `- L1 (<YYYY-MM-DD, today>): <pedido>`, the request verbatim. Without a request it exits 1 and creates nothing: `bdd-pipeline start: <feature> no tiene paquete; pasá el pedido: start <feature> "<pedido>"`. |
+| Existing package | It is activated as it is: it does not write the request, and when a request was given it says so in one line: `El paquete docs/pipeline/paquetes/<feature>.md ya existe: lo activé tal cual, sin escribir el pedido.` |
+| Active feature | It writes `docs/pipeline/paquetes/<feature>.md` in the main checkout's `<tmp>/paquete-actual` (creating `<tmp>` if needed). |
+| Commit | It does not commit: the analyst's commit carries the package, as today. |
+| Output | On success, one line `Feature activa: <feature>` (after the line of the new or existing package) and the line `Pedí next (con especificacion si el worktree tiene otra feature en curso): el analyst arranca.` Exit 0. |
+
+Refusals (exit 1, nothing is written), checked in this order:
+
+| Case | Message |
+|---|---|
+| `<feature>` is the worktree's current feature (already in implementation) | `bdd-pipeline start: <feature> ya está en implementación (worktree); pedí next después de su sync para la siguiente.` |
+| The main checkout's active feature is another one that has not reached the worktree (in specification, or specified and waiting for the worktree's) | `bdd-pipeline start: ya hay otra feature en especificación (<otra>); terminá su especificación y pedí next después del sync de la feature en curso antes de empezar <feature>.` |
+
+Not a refusal: the main checkout's pointer names a feature that is also the worktree's (it is in implementation: its pointer stays until `sync`), and `start` replaces it. Starting the feature already active in the main checkout succeeds and says `<feature> ya está activa.`; with a request it also gives the line of the existing package.
+
+Example: with no active feature, `start mi-feature "quiero exportar a CSV"` on 2026-12-20 creates `docs/pipeline/paquetes/mi-feature.md` with `- L1 (2026-12-20): quiero exportar a CSV`, writes `docs/pipeline/paquetes/mi-feature.md` in the main checkout's `<tmp>/paquete-actual`, and `next --especificacion` (or `next`, with no feature in the worktree) gives the `analyst`. With `otra` in specification, the same call exits 1 with the second message.
+
+### `sync`: the final sync
+
+`sync` does the final sync of `docs/orchestration.md` and closes the feature. The sync in the middle of a chain for a spec rework («Retrabajo de specs a mitad de la cadena») stays a manual step.
+
+| Step | Rule |
+|---|---|
+| 1 | In the main checkout: `git merge --ff-only <branches.worktree>`, or `git merge --no-edit <branches.worktree>` when the integration branch advanced. |
+| 2 | In the worktree: `git merge --ff-only <branches.integration>`. |
+
+Preconditions; each refusal exits 1, names which one failed and changes nothing:
+
+| Precondition | Message |
+|---|---|
+| The worktree has an active feature | `bdd-pipeline sync: no hay feature en implementación (el worktree no tiene <tmp>/paquete-actual).` |
+| The implementation chain is complete, where `next` prints `SIGUIENTE: sync` | `bdd-pipeline sync: la cadena de <feature> no terminó (falta <rol>).` |
+| The last implementation role's commit is green (as `next` judges it) | `bdd-pipeline sync: el commit de <rol> no tiene gate verde.` |
+| The main checkout is on `branches.integration` and the worktree on `branches.worktree` | `bdd-pipeline sync: <checkout> está en <rama>, no en <rama esperada>.` |
+| Neither checkout has uncommitted changes to tracked files (untracked files do not count) | `bdd-pipeline sync: <checkout> tiene cambios sin commitear en archivos versionados.` |
+
+On a merge conflict in step 1, `sync` aborts the merge, leaves both checkouts as they were and exits 1 with `bdd-pipeline sync: conflicto al integrar <branches.worktree> en <branches.integration>: <archivos en conflicto>`. If step 2 fails, it exits 1 with git's message, step 1 stays done and the feature is not closed (a second `sync` finishes it). `sync` does not promote any other checkout: the stable copy of self-hosting stays the user's call.
+
+After a successful sync, `sync` closes the feature:
+
+| Effect | Rule |
+|---|---|
+| Worktree | It deletes `<tmp>/paquete-actual`, `<tmp>/base-de-feature` and `<tmp>/reabierto`. |
+| Main checkout | It deletes its `<tmp>/paquete-actual` only when it names the same feature: a feature specified meanwhile stays active, and the next `next` gives it to the worktree. |
+| Output | `SYNC <feature>: <branches.integration> y <branches.worktree> en <sha>`, then `Commits integrados (N):` and one line `<sha> <asunto>` for each commit step 1 brought into the integration branch (`N` is 0 and the list is empty when it brought none). Exit 0. |
+
+Example: `qa` has a green commit, the integration branch did not advance, both checkouts are clean. `sync` fast-forwards `v2` to `wt/pipeline`, then `wt/pipeline` to `v2`, clears the worktree's three files and prints the commits. A second `sync` exits 1 with `no hay feature en implementación`.
+
+### `install`: the MCP entry and the role tools
+
+`install` keeps its usage and options. Besides the role agents and the `SubagentStop` hook, it writes the server's entry in the project's `.mcp.json` (the project root, next to the config).
+
+| Aspect | Rule |
+|---|---|
+| Entry | `mcpServers.bdd-pipeline` is `{ "command": <launcher>, "args": ["mcp"] }`. The launcher is this checkout's `bdd-pipeline` file: written as `${HOME}/<relative path>` when it is under the user's home, so a committed `.mcp.json` does not carry the user name; by absolute path elsewhere. |
+| Other keys | Only our entry is added or replaced: every other server and every other key of the file stays as it was. A file that does not exist is created. |
+| Invalid file | A `.mcp.json` that is not valid JSON is not touched and `install` exits 1 with `bdd-pipeline: <ruta> no es JSON válido, no lo toco: <motivo>`, the message it already gives for `.claude/settings.json`. |
+| Order | Everything (the agents, `.claude/settings.json` and `.mcp.json`) is rendered and checked before the first write: a bad file leaves the project as it was. |
+| Output | One line per file, `escrito <archivo>` or `sin cambios <archivo>`, `.mcp.json` last. A second `install` writes nothing. |
+| Role tools | The `tools:` line of every role template adds `mcp__bdd-pipeline__estado`, `mcp__bdd-pipeline__paquete`, `mcp__bdd-pipeline__spec`, `mcp__bdd-pipeline__gates`, `mcp__bdd-pipeline__etas`, `mcp__bdd-pipeline__progreso` and `mcp__bdd-pipeline__gate`, and its body says that the role may use those reads and runs only the gate of its own role. `tests/fixtures/tareas-hogar-agents/` changes with the templates. |
+
+`doctor` is unchanged: it keeps checking Claude Code's hook and warns as today.
+
+`init --install` runs `install`, so it also writes `.mcp.json`. `install --agent`, and the files of OpenCode and Antigravity, are out of this feature.
+
+### The docs of the MCP server, `start`, `sync` and the green gate
+
+The docs change in the same commit as the behavior: the entries `mcp`, `start` and `sync` in `docs/commands.md` and their rows in `README.md` and `README.es.md`; the `install` entry (it now writes `.mcp.json`) and the `next` entry (the green gate, the pointer it writes in the worktree) in `docs/commands.md`; `docs/orchestration.md` for the cycle with `start`, `sync` and the gate `next` requires; `docs/self-hosting.md` for the server running from the stable copy; `docs/config.md` for any new key (there is none planned).
