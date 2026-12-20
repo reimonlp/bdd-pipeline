@@ -253,6 +253,14 @@ Not a refusal: the main checkout's pointer names a feature that is also the work
 
 Example: with no active feature, `start mi-feature "quiero exportar a CSV"` on 2026-12-20 creates `docs/pipeline/paquetes/mi-feature.md` with `- L1 (2026-12-20): quiero exportar a CSV`, writes `docs/pipeline/paquetes/mi-feature.md` in the main checkout's `<tmp>/paquete-actual`, and `next --especificacion` (or `next`, with no feature in the worktree) gives the `analyst`. With `otra` in specification, the same call exits 1 with the second message.
 
+The messages that tell how to begin a feature point to `start`, not to writing the pointer by hand:
+
+| Command and case | Message |
+|---|---|
+| `next`, no active feature | `No hay feature en curso: el analyst arranca una nueva con bdd-pipeline start <feature> "<pedido>".` |
+| `next --especificacion`, no feature in the main checkout | `No hay feature en especificación: el analyst arranca una nueva con bdd-pipeline start <feature> "<pedido>".` |
+| `status`, no active feature | The first line stays (`No hay feature activa en <tmp>/paquete-actual.`); the second is `Para iniciar una feature: bdd-pipeline start <feature> "<pedido>".` |
+
 ### `sync`: the final sync
 
 `sync` does the final sync of `docs/orchestration.md` and closes the feature. The sync in the middle of a chain for a spec rework («Retrabajo de specs a mitad de la cadena») stays a manual step.

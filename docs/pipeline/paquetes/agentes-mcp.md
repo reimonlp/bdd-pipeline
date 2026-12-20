@@ -59,6 +59,7 @@
 - **S55** (§ `install`: the MCP entry and the role tools): «| Role tools | The `tools:` line of every role template adds `mcp__bdd-pipeline__estado`, `mcp__bdd-pipeline__paquete`, `mcp__bdd-pipeline__spec`, `mcp__bdd-pipeline__gates`, `mcp__bdd-pipeline__etas`, `mcp__bdd-pipeline__progreso` and `mcp__bdd-pipeline__gate`, and its body says that the role may use those reads and runs only the gate of its own role. `tests/fixtures/tareas-hogar-agents/` changes with the templates. |»
 - **S56** (§ `install`: the MCP entry and the role tools): «`doctor` is unchanged: it keeps checking Claude Code's hook and warns as today.»
 - **S57** (§ The docs of the MCP server, `start`, `sync` and the green gate): «The docs change in the same commit as the behavior: the entries `mcp`, `start` and `sync` in `docs/commands.md` and their rows in `README.md` and `README.es.md`; the `install` entry (it now writes `.mcp.json`) and the `next` entry (the green gate, the pointer it writes in the worktree) in `docs/commands.md`; `docs/orchestration.md` for the cycle with `start`, `sync` and the gate `next` requires; `docs/self-hosting.md` for the server running from the stable copy; `docs/config.md` for any new key (there is none planned).»
+- **S58** (§ `start`: begin a feature): «The messages that tell how to begin a feature point to `start`, not to writing the pointer by hand:»
 
 ## Decisions
 
@@ -111,6 +112,8 @@
 - D47 (2026-12-20, analyst): the gate-result read (D19) also says, per role, whether its commit is green as `next` judges it (D40). Why: the orchestrator sees why `next` relaunches a role.
 - D48 (2026-12-20, usuario): P9 «¿Cómo arranca la implementación de una feature ya especificada?» → «next lo hace solo»: when `next` gives the first implementation role it writes the package in the worktree's `paquete-actual`; showing the specification to the user and asking for approval stays with the orchestrator (`next` keeps reminding it); the tool neither requires nor records the approval.
 - D49 (2026-12-20, analyst): `next` writes the package's path in the worktree's `<tmp>/paquete-actual` (D48) only when the worktree has no active feature, at the same moment it records `base-de-feature`, and says so in one line; with a feature active in the worktree it follows that one, as today. `next --especificacion` on a specified feature, and `start`'s refusal (D38), now say to ask `next` after the current feature's `sync` instead of telling the orchestrator to write the file. A feature «reaches the worktree» (D38) when `next` writes that pointer. Why: D48, D43 (sync clears the worktree's pointer, so the specified feature is picked up next) and D38.
+
+- D50 (2026-12-20, orquestador: coherencia con start): the «No hay feature en curso…» / «No hay feature en especificación…» messages of `next` and the «Para iniciar una feature…» one of `status` point to `start <feature> [pedido]` instead of telling to write `tmp/paquete-actual` by hand. Why: D35 to D38, `start` is now the way to begin a feature.
 
 ## Artifacts
 
