@@ -174,12 +174,14 @@ bdd-pipeline <comando> [args...]
 | | Comando | Qué hace |
 |---|---|---|
 | **Preparar un proyecto** | [`init`](docs/commands.md#cmd-init) | Genera la configuración, las plantillas de paquete y la estructura del pipeline. |
-|  | [`install`](docs/commands.md#cmd-install) | Genera los agentes de cada rol y conecta el hook `SubagentStop`. |
+|  | [`install`](docs/commands.md#cmd-install) | Genera los agentes de cada rol, conecta el hook `SubagentStop` y el servidor MCP en `.mcp.json`. |
 |  | [`doctor`](docs/commands.md#cmd-doctor) | Valida configuración, ramas, worktree, herramientas y hooks; repara restos. `--smoke` corre los gates con una feature de prueba. |
-| **Conducir la cadena** | [`next`](docs/commands.md#cmd-next) | Imprime la estimación, el comando para seguirlo y el prompt del rol siguiente. |
+| **Conducir la cadena** | [`start`](docs/commands.md#cmd-start) | Empieza una feature: crea su paquete con el pedido y la deja activa. |
+|  | [`next`](docs/commands.md#cmd-next) | Imprime la estimación, el comando para seguirlo y el prompt del rol siguiente; un rol sin gate verde se vuelve a dar. |
 |  | [`skip`](docs/commands.md#cmd-skip) | Omite un rol sin nada que hacer, con un commit vacío verificado. |
 |  | [`merge`](docs/commands.md#cmd-merge) | Integra las ramas de roles en paralelo en el worktree compartido. |
 |  | [`reopen`](docs/commands.md#cmd-reopen) | Devuelve la cadena a un rol para retrabajo. |
+|  | [`sync`](docs/commands.md#cmd-sync) | Sincronización final de una feature terminada: integra las dos ramas y la cierra. |
 |  | [`abort`](docs/commands.md#cmd-abort) | Vuelve el worktree compartido a la base de integración. |
 | **Seguir el avance** | [`follow`](docs/commands.md#cmd-follow) | Muestra el avance de un rol para un Monitor; termina cuando pasa su gate. |
 |  | [`status`](docs/commands.md#cmd-status) | Muestra la feature activa, el avance de cada rol, los gates y la ETA. |
@@ -190,6 +192,7 @@ bdd-pipeline <comando> [args...]
 |  | [`mutate`](docs/commands.md#cmd-mutate) | Hace mutation testing de las líneas que cambió la feature en un archivo. |
 | **Aceptación (APS)** | [`generate`](docs/commands.md#cmd-generate) | Parsea cada feature a IR y escribe su entrypoint de Vitest. |
 |  | [`acceptance-mutate`](docs/commands.md#cmd-acceptance-mutate) | Muta el Gherkin de una feature con el gherkin-mutator de APS. |
+| **Agentes** | [`mcp`](docs/commands.md#cmd-mcp) | El servidor MCP que arranca el agente: las lecturas y acciones del pipeline como tools. |
 
 Cada comando enlaza a su comportamiento completo (en inglés).
 

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from './apoyo.ts';
@@ -16,13 +16,20 @@ let principal: string;
 let worktree: string;
 let config: string;
 
-/** One commit by the role, `minutos` after the previous one. */
-function historia(duraciones: [string, number][]): void {
+/** One commit by the role, `minutos` after the previous one, with its green gate (the stamp names the commit) unless `sinGate`. */
+function historia(duraciones: [string, number][], sinGate = false): void {
 	let momento = INICIO;
 	for (const [rol, minutos] of duraciones) {
 		momento += minutos * 60;
 		gitConFecha(worktree, momento, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+		if (!sinGate) sello(worktree, rol);
 	}
+}
+
+/** The green stamp the gate leaves for `rol` on the checkout's HEAD. */
+function sello(checkout: string, rol: string): void {
+	mkdirSync(join(checkout, 'tmp'), { recursive: true });
+	writeFileSync(join(checkout, 'tmp', `gate-verde-${rol}`), `huella\n${git(checkout, 'rev-parse', 'HEAD')}\n`);
 }
 
 function correrPipeline(paquete: string, ...args: string[]): string {
@@ -334,6 +341,7 @@ describe('next: a role that can be skipped', () => {
 		writeFileSync(join(worktree, archivo), 'x');
 		git(worktree, 'add', '-A');
 		git(worktree, 'commit', '-q', '-m', `un cambio\n\nBy ui.\n\n${FIRMA}`);
+		sello(worktree, 'ui');
 	}
 
 	it('proposes the skip with its reason and command, and still gives the prompt in case the skip fails', () => {
@@ -380,6 +388,7 @@ describe('next: a role that can be skipped', () => {
 		writeFileSync(join(worktree, 'src/lib/core/regla.ts'), '1\n2\n3\n4\n');
 		git(worktree, 'add', '-A');
 		git(worktree, 'commit', '-q', '-m', `mas lineas\n\nBy ui.\n\n${FIRMA}`);
+		sello(worktree, 'ui');
 		expect(correrPipeline(ESPECIFICADO)).not.toContain('SALTEAR');
 	});
 
@@ -399,16 +408,30 @@ describe('next: a role that can be skipped', () => {
 describe('next --especificacion: the next feature is specified while the current one is implemented', () => {
 	const OTRO = 'docs/pipeline/paquetes/otra.md';
 
-	/** The worktree implements una; the main checkout specifies otra. */
-	function otraEnEspecificacion(contenido: string): void {
-		mkdirSync(join(principal, 'tmp'), { recursive: true });
+	/** The worktree implements una; the main checkout (a repo) specifies otra, each of `roles` committing its part with a green gate. */
+	function otraEnEspecificacion(contenido: string, roles: string[]): void {
+		repoNuevo(principal, INICIO);
+		mkdirSync(join(principal, 'docs/pipeline/paquetes'), { recursive: true });
 		writeFileSync(join(principal, 'tmp/paquete-actual'), `${OTRO}\n`);
 		writeFileSync(join(principal, OTRO), contenido.replaceAll('# una', '# otra'));
+		for (const rol of roles) {
+			writeFileSync(join(principal, OTRO), `${readFileSync(join(principal, OTRO), 'utf8')}\n<!-- ${rol} -->\n`);
+			git(principal, 'add', '-A');
+			git(principal, 'commit', '-q', '-m', `parte de ${rol}\n\nBy ${rol}.\n\n${FIRMA}`);
+			sello(principal, rol);
+		}
+	}
+
+	function siguienteDeEspecificacion(): string {
+		const r = spawnSync(process.execPath, [CLI, 'next', '--especificacion'], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		expect(r.status).toBe(0);
+		return r.stdout;
 	}
 
 	it('gives the specification role of the main checkout feature, while plain next keeps giving the chain of the worktree feature', () => {
-		otraEnEspecificacion(SIN_ESPECIFICAR);
-		const salida = correrPipeline(ESPECIFICADO, '--especificacion');
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		otraEnEspecificacion(SIN_ESPECIFICAR, ['analyst']);
+		const salida = siguienteDeEspecificacion();
 		expect(salida).toContain('SIGUIENTE: spec-writer');
 		expect(salida).toContain('Rol: spec-writer. Feature: otra.');
 		expect(salida).toContain(`Paquete: ${OTRO}`);
@@ -418,23 +441,144 @@ describe('next --especificacion: the next feature is specified while the current
 		expect(cadena).toContain('Feature: una.');
 	});
 
-	it('gives gherkin-writer once the spec-writer filled the specs', () => {
-		otraEnEspecificacion(SIN_GHERKIN);
-		expect(correrPipeline(ESPECIFICADO, '--especificacion')).toContain('Rol: gherkin-writer. Feature: otra.');
+	it('gives gherkin-writer once the spec-writer filled the specs and committed them with a green gate', () => {
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		otraEnEspecificacion(SIN_GHERKIN, ['analyst', 'spec-writer']);
+		expect(siguienteDeEspecificacion()).toContain('Rol: gherkin-writer. Feature: otra.');
 	});
 
-	it('with the specification complete it does not start the chain: approval, then core after the current feature syncs', () => {
-		otraEnEspecificacion(ESPECIFICADO);
-		const salida = correrPipeline(ESPECIFICADO, '--especificacion');
-		expect(salida).toBe(
-			`Especificación de otra completa: mostrala al usuario para que la apruebe. Su core arranca después del sync de una: entonces escribí ${OTRO} en tmp/paquete-actual del worktree y pedí next.\n`
-		);
+	it('with the specification complete it does not start the chain: approval, then next after the current feature syncs', () => {
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		otraEnEspecificacion(ESPECIFICADO, ['analyst', 'spec-writer', 'gherkin-writer']);
+		expect(siguienteDeEspecificacion()).toBe('Especificación de otra completa: mostrala al usuario para que la apruebe. Su core arranca después del sync de una: entonces pedí next.\n');
+		expect(readFileSync(join(worktree, 'tmp/paquete-actual'), 'utf8')).toBe(`${PAQUETE}\n`);
 	});
 
-	it('without a feature in the main checkout it says how to start one', () => {
-		expect(correrPipeline(ESPECIFICADO, '--especificacion')).toBe(
-			'No hay feature en especificación: el analyst arranca una nueva (escribí tmp/paquete-actual del checkout principal).\n'
-		);
+	it('without a feature in the main checkout it points to start', () => {
+		expect(correrPipeline(ESPECIFICADO, '--especificacion')).toBe('No hay feature en especificación: el analyst arranca una nueva con bdd-pipeline start <feature> "<pedido>".\n');
+	});
+});
+
+describe('next: the green gate of the previous role', () => {
+	/** The main checkout (a repo) specifies una, which the worktree does not implement yet. */
+	function enEspecificacion(contenido: string): void {
+		repoNuevo(principal, INICIO);
+		rmSync(join(worktree, 'tmp/paquete-actual'));
+		mkdirSync(join(principal, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(principal, PAQUETE), contenido);
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+	}
+
+	function commitDe(checkout: string, rol: string, contenido?: string): string {
+		if (contenido !== undefined) writeFileSync(join(checkout, PAQUETE), contenido);
+		git(checkout, 'add', '-A');
+		git(checkout, 'commit', '-q', '--allow-empty', '-m', `parte de ${rol}\n\nBy ${rol}.\n\n${FIRMA}`);
+		return git(checkout, 'rev-parse', '--short', 'HEAD');
+	}
+
+	function next(...args: string[]): string {
+		const r = spawnSync(process.execPath, [CLI, 'next', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		expect(r.stderr).toBe('');
+		expect(r.status).toBe(0);
+		return r.stdout;
+	}
+
+	it('gives the analyst, with the package, until it has a commit', () => {
+		enEspecificacion('# una\n\n## Specs\n\n## Artefactos\n\n## Log\n\n- L1 (2026-12-20): pedido\n');
+		const salida = next();
+		expect(salida).toMatch(/^ESTIMADO: analyst /);
+		expect(salida).toContain(`SIGUIENTE: analyst\n\nRol: analyst. Feature: una.\nWorktree: ${principal} (rama v2).\nPaquete: ${PAQUETE}`);
+		expect(next('--especificacion')).toContain('SIGUIENTE: analyst');
+	});
+
+	it('gives the analyst again while its commit has no green gate, saying how to run it', () => {
+		enEspecificacion(SIN_ESPECIFICAR);
+		const sha = commitDe(principal, 'analyst');
+		const salida = next();
+		expect(salida.split('\n')[0]).toBe(`El commit ${sha} de analyst no tiene gate verde: corré node scripts/gate.ts analyst donde trabaja el rol antes de seguir; si falla, relanzá a analyst.`);
+		expect(salida).toContain('SIGUIENTE: analyst');
+		expect(salida).not.toContain('SIGUIENTE: spec-writer');
+	});
+
+	it('a commit of the role that does not change the package is not its commit', () => {
+		enEspecificacion(SIN_ESPECIFICAR);
+		commitDe(principal, 'analyst');
+		sello(principal, 'analyst');
+		writeFileSync(join(principal, 'otro.txt'), 'x');
+		commitDe(principal, 'analyst');
+		expect(next()).toContain('SIGUIENTE: spec-writer');
+	});
+
+	it('a filled section without a commit of its own is not passed', () => {
+		enEspecificacion(SIN_ESPECIFICAR);
+		commitDe(principal, 'analyst');
+		sello(principal, 'analyst');
+		writeFileSync(join(principal, PAQUETE), SIN_GHERKIN);
+		const salida = next();
+		expect(salida.split('\n')[0]).toBe('spec-writer no tiene commit propio: lanzalo antes de seguir.');
+		expect(salida).toContain('SIGUIENTE: spec-writer');
+	});
+
+	it('the last specification role must be green before the specification is complete, and then next starts the implementation', () => {
+		enEspecificacion(SIN_ESPECIFICAR);
+		commitDe(principal, 'analyst');
+		sello(principal, 'analyst');
+		commitDe(principal, 'spec-writer', SIN_GHERKIN);
+		sello(principal, 'spec-writer');
+		const sha = commitDe(principal, 'gherkin-writer', ESPECIFICADO);
+		expect(next('--especificacion').split('\n')[0]).toBe(`El commit ${sha} de gherkin-writer no tiene gate verde: corré node scripts/gate.ts gherkin-writer donde trabaja el rol antes de seguir; si falla, relanzá a gherkin-writer.`);
+		expect(next()).toContain('SIGUIENTE: gherkin-writer');
+		expect(existsSync(join(worktree, 'tmp/paquete-actual'))).toBe(false);
+		sello(principal, 'gherkin-writer');
+		expect(next('--especificacion')).toBe('Especificación de una completa: mostrala al usuario para que la apruebe; después pedí next.\n');
+		const salida = next();
+		expect(salida.split('\n')[0]).toBe(`Anoté ${PAQUETE} en tmp/paquete-actual del worktree.`);
+		expect(salida).toContain('(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al core.)');
+		expect(salida).toContain('SIGUIENTE: core');
+		expect(readFileSync(join(worktree, 'tmp/paquete-actual'), 'utf8')).toBe(`${PAQUETE}\n`);
+		expect(readFileSync(join(worktree, 'tmp/base-de-feature'), 'utf8').split('\n')[0]).toBe(PAQUETE);
+		expect(readFileSync(join(principal, 'tmp/paquete-actual'), 'utf8')).toBe(`${PAQUETE}\n`);
+		expect(next()).not.toContain('Anoté');
+	});
+
+	it('once the feature is in the worktree, its specification roles are not judged again', () => {
+		enEspecificacion(ESPECIFICADO);
+		writeFileSync(join(worktree, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		expect(next()).toContain('SIGUIENTE: core');
+	});
+
+	it('gives an implementation role again while its commit has no green gate, red with its step or without a result', () => {
+		correrPipeline(ESPECIFICADO);
+		historia([['core', 10]], true);
+		const sha = git(worktree, 'rev-parse', '--short', 'HEAD');
+		let salida = next();
+		expect(salida.split('\n')[0]).toBe(`El commit ${sha} de core no tiene gate verde: corré node scripts/gate.ts core donde trabaja el rol antes de seguir; si falla, relanzá a core.`);
+		expect(salida).toMatch(/^ESTIMADO: core /m);
+		expect(salida).toContain('SIGUIENTE: core');
+		writeFileSync(join(worktree, 'tmp/gate-rojo-core'), JSON.stringify({ huella: 'h', falla: 'GATE core: FALLA en tests', commit: git(worktree, 'rev-parse', 'HEAD'), paso: 'tests' }));
+		salida = next();
+		expect(salida.split('\n')[0]).toBe(`El commit ${sha} de core tiene el gate en rojo (paso tests): relanzá a core para que lo corrija antes de seguir.`);
+		expect(salida).toContain('SIGUIENTE: core');
+		sello(worktree, 'core');
+		salida = next();
+		expect(salida).toContain('SIGUIENTE: acceptance');
+		expect(salida).not.toContain('antes de seguir');
+	});
+
+	it('a stamp of an older commit of the role does not make its newest commit green', () => {
+		correrPipeline(ESPECIFICADO);
+		historia([['core', 10]]);
+		historia([['core', 12]], true);
+		expect(next()).toContain('SIGUIENTE: core');
+	});
+
+	it('the last implementation role must be green before sync', () => {
+		correrPipeline(ESPECIFICADO);
+		historia(CADENA.slice(0, -1));
+		historia([['qa', 5]], true);
+		const salida = next();
+		expect(salida).toContain('SIGUIENTE: qa');
+		expect(salida).not.toContain('SIGUIENTE: sync');
 	});
 });
 

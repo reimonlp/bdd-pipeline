@@ -26,6 +26,12 @@ bdd-pipeline install   # from ~/Work/bdd-pipeline: agents and hook from the stab
 bdd-pipeline doctor
 ```
 
+The MCP server runs from the stable copy too: `bdd-pipeline install`, run from
+the stable copy, writes `.mcp.json` with the stable launcher
+(`${HOME}/Work/bdd-pipeline-worktrees/stable/bdd-pipeline mcp`), so the tools
+an agent calls judge with the promoted code, never with the code under change.
+A change to the server reaches the agents when it is promoted.
+
 Promote a commit to the tool only by hand, after its feature closes green on
 `main`. A role never moves the stable copy:
 

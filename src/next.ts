@@ -1,4 +1,4 @@
-// bdd-pipeline next [--opus] [--auto-skip] — which role comes next in the feature in progress, and with which prompt.
+// bdd-pipeline next [--opus] [--especificacion] [--auto-skip] — which role comes next in the feature in progress, and with which prompt.
 //
 // The orchestrator runs it after verifying a role: it looks at the current
 // package (<tmp>/paquete-actual) and the commits signed "By <rol>." in the
@@ -6,24 +6,81 @@
 // launch prompt, which includes the commit messages of the previous roles (the
 // handoff), and how long it usually takes: the active time the SubagentStop hook
 // recorded for each run (<tmp>/tiempos.jsonl), else the commit dates of each role.
-// For the specification roles it looks at the package sections.
+// For the specification roles it looks at the package sections and their commits.
+// A role whose commit has no green gate is given again before the chain goes on
+// (spec «next: the green gate of the previous role»). The decision is data first
+// (`calcularNext`), and the text is built from it (`textoDeNext`), so the MCP
+// server and the CLI cannot disagree.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, type Config, expandir, rutaDeCheckout } from './config.ts';
+import { cargarConfig, type Config, expandir, publicarDatos, rutaDeCheckout, VARIABLE_DE_DATOS } from './config.ts';
 import { type Marcador, MARCADORES, seccionDe } from './marcadores.ts';
 import { comandoDeSalto, evaluarSalto } from './salto.ts';
 import { anotarEvento, avanceDelRol, corridas, leerRegistro, minutos as minutosDe, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { commitDelSelloVerde, registroRojo } from './gate.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 import { REABIERTO } from './reopen.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
+/** What `next` decided (spec «MCP: one data base»). */
+export type AccionDeNext = 'rol' | 'paralelo' | 'merge' | 'sync' | 'sin-feature' | 'especificacion-completa';
+
+/** A role `next` offers: its launch prompt, the handoff messages it carries and its `SALTEAR:` line when it has one. */
+export interface RolDeNext {
+	rol: string;
+	prompt: string;
+	traspaso: string[];
+	saltear?: string;
+}
+
+/** The estimate of the role `next` announces and the command to follow it. */
+export interface EstimadoDeNext {
+	rol: string;
+	estimado: string;
+	esperas?: string;
+	seguir: string;
+	aprendizajes: string;
+}
+
+export interface DatosDeNext {
+	accion: AccionDeNext;
+	feature?: string;
+	paquete?: string;
+	/** The line of the green-gate rule, when a done role is given again. */
+	preambulo?: string;
+	/** The line saying `next` wrote the package in the worktree's `<tmp>/paquete-actual`. */
+	anotado?: string;
+	/** The roles `--auto-skip` skipped, with their reason. */
+	salteados: { rol: string; motivo: string }[];
+	/** The role `--auto-skip` could not skip, with the first line of why. */
+	sinSaltear?: { rol: string; motivo: string };
+	/** The reminder to show the specification to the user before the first implementation role. */
+	aprobacion?: string;
+	/** The line of an action without a role (`sync`, `merge`, `sin-feature`, `especificacion-completa`), or the closing line of `paralelo`. */
+	mensaje?: string;
+	estimado?: EstimadoDeNext;
+	roles: RolDeNext[];
+}
+
+export interface OpcionesDeNext {
+	opus?: boolean;
+	especificacion?: boolean;
+	autoSkip?: boolean;
+}
+
 let config: Config;
 let PRINCIPAL: string;
 let WORKTREE: string;
 let escalado = false;
+
+function iniciar(c: Config): void {
+	config = c;
+	PRINCIPAL = rutaDeCheckout(config, config.paths.mainCheckout);
+	WORKTREE = rutaDeCheckout(config, config.paths.worktree);
+}
 
 /** The tracking trailer with the role's model (frontmatter of <agents>/<rol>.md, or the escalated model on an escalated retry); empty when the project's trailer asks for no Co-Authored-By line (`gate.trailer` empty, or e.g. `^By [\w-]+\.$`). */
 function firma(rol: string): string {
@@ -59,37 +116,94 @@ function llena(paquete: string, marcador: Marcador, marca: RegExp): boolean {
 	return marca.test(seccionDe(secciones, marcador) ?? '');
 }
 
-function siguienteDeEspecificacion(paquete: string): string | undefined {
-	if (!llena(paquete, MARCADORES.specs, /\*\*S\d+\*\*[^«]*«/)) return 'spec-writer';
-	const features = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	if (!llena(paquete, MARCADORES.artefactos, new RegExp(`\`${features}\\/[^\`]+\\.feature\``))) return 'gherkin-writer';
+/** The package section a specification role fills, as `next` has always judged it; undefined for a role judged by its commit (the analyst). */
+function seccionDelRol(rol: string, paquete: string): boolean | undefined {
+	if (rol === 'spec-writer') return llena(paquete, MARCADORES.specs, /\*\*S\d+\*\*[^«]*«/);
+	if (rol === 'gherkin-writer') {
+		const features = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return llena(paquete, MARCADORES.artefactos, new RegExp(`\`${features}\\/[^\`]+\\.feature\``));
+	}
+	return undefined;
+}
+
+/** A specification role's commit: its newest `By <rol>.` commit in the main checkout that changes the package. */
+function commitDeEspecificacion(rol: string, paquete: string): string | undefined {
+	const salida = spawnSync('git', ['-C', PRINCIPAL, 'log', '--format=%H%x1f%B%x00', '--', paquete], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '';
+	const firmaDelRol = new RegExp(`^By ${rol}\\.$`, 'm');
+	for (const registro of salida.split('\0')) {
+		const separador = registro.indexOf('\x1f');
+		if (separador >= 0 && firmaDelRol.test(registro.slice(separador + 1))) return registro.slice(0, separador).trim();
+	}
+	return undefined;
+}
+
+/** The gate of a role's commit as `next` judges it: green when the green stamp names the commit, red when the red record does. */
+export function juicioDelGate(tmpDir: string, rol: string, commit: string | undefined): { verde: boolean; rojo?: { paso: string; mensaje: string } } {
+	if (!commit) return { verde: false };
+	if (commitDelSelloVerde(tmpDir, rol) === commit) return { verde: true };
+	const rojo = registroRojo(tmpDir, rol);
+	return { verde: false, rojo: rojo?.commit === commit ? { paso: rojo.paso, mensaje: rojo.mensaje } : undefined };
+}
+
+/** The line before a role given again because its commit has no green gate (spec «next: the green gate of the previous role»); undefined when it is green. */
+function preambuloDelGate(rol: string, commit: string | undefined, checkout: string): string | undefined {
+	if (!commit) return `${rol} no tiene commit propio: lanzalo antes de seguir.`;
+	const juicio = juicioDelGate(join(checkout, config.paths.tmp), rol, commit);
+	if (juicio.verde) return undefined;
+	const sha = git(checkout, 'rev-parse', '--short', commit) || commit.slice(0, 7);
+	if (juicio.rojo) return `El commit ${sha} de ${rol} tiene el gate en rojo (paso ${juicio.rojo.paso}): relanzá a ${rol} para que lo corrija antes de seguir.`;
+	return `El commit ${sha} de ${rol} no tiene gate verde: corré ${config.commands.gate} ${rol} donde trabaja el rol antes de seguir; si falla, relanzá a ${rol}.`;
+}
+
+/**
+ * The first specification role that is not passed, with the preamble line when it is done but not green; undefined when the
+ * specification is complete. Its gates are judged only while the feature is in specification (D51): once in the worktree,
+ * only the package sections count, as before.
+ */
+function pendienteDeEspecificacion(paquete: string, juzgarGates: boolean): { rol: string; preambulo?: string } | undefined {
+	const ruta = join(PRINCIPAL, paquete);
+	for (const rol of config.roles.specification) {
+		const seccion = seccionDelRol(rol, ruta);
+		if (!juzgarGates) {
+			if (seccion === false) return { rol };
+			continue;
+		}
+		const commit = commitDeEspecificacion(rol, paquete);
+		if (seccion === false || (seccion === undefined && !commit)) return { rol };
+		const preambulo = preambuloDelGate(rol, commit, PRINCIPAL);
+		if (preambulo) return { rol, preambulo };
+	}
 	return undefined;
 }
 
 /** The integration branch when the feature reached implementation, recorded next to the package: a rework moves it mid-chain and the merge-base would move. */
-function baseDeLaFeature(paquete: string): string {
+function baseDeLaFeature(paquete: string, anotar = true): string {
 	const ruta = join(WORKTREE, config.paths.tmp, 'base-de-feature');
 	const [anotado, sha] = (leer(ruta) ?? '').split('\n');
 	if (sha && anotado === paquete) return sha;
 	const base = git(WORKTREE, 'rev-parse', config.branches.integration);
-	writeFileSync(ruta, `${paquete}\n${base}\n`);
+	if (anotar) writeFileSync(ruta, `${paquete}\n${base}\n`);
 	return base;
 }
 
-/** The feature's commit messages in the worktree, by role, in order. */
-function commitsPorRol(base: string): Map<string, string[]> {
-	const salida = spawnSync('git', ['-C', WORKTREE, 'log', '--reverse', '--format=%B%x00', `${base}..HEAD`], {
+/** The feature's commits in the worktree since `base`: the messages by role, in order, and each role's newest commit. */
+function commitsPorRol(base: string): { mensajes: Map<string, string[]>; ultimos: Map<string, string> } {
+	const salida = spawnSync('git', ['-C', WORKTREE, 'log', '--reverse', '--format=%H%x1f%B%x00', `${base}..HEAD`], {
 		encoding: 'utf8',
 		maxBuffer: 64 * 1024 * 1024
 	}).stdout ?? '';
-	const porRol = new Map<string, string[]>();
+	const mensajes = new Map<string, string[]>();
+	const ultimos = new Map<string, string>();
 	for (const crudo of salida.split('\0')) {
-		const mensaje = crudo.trim();
-		if (!mensaje) continue;
+		const separador = crudo.indexOf('\x1f');
+		if (separador < 0) continue;
+		const mensaje = crudo.slice(separador + 1).trim();
 		const rol = /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
-		if (rol) porRol.set(rol, [...(porRol.get(rol) ?? []), mensaje.replace(/^(By [\w-]+\.|Co-Authored-By:.*)$/gm, '').replace(/\n{3,}/g, '\n\n').trim()]);
+		if (!rol) continue;
+		mensajes.set(rol, [...(mensajes.get(rol) ?? []), mensaje.replace(/^(By [\w-]+\.|Co-Authored-By:.*)$/gm, '').replace(/\n{3,}/g, '\n\n').trim()]);
+		ultimos.set(rol, crudo.slice(0, separador).trim());
 	}
-	return porRol;
+	return { mensajes, ultimos };
 }
 
 /**
@@ -99,9 +213,30 @@ function commitsPorRol(base: string): Map<string, string[]> {
 function reabiertos(paquete: string, implementacion: string[]): ((rol: string) => boolean) | undefined {
 	const [anotado, rol, sha] = (leer(join(WORKTREE, config.paths.tmp, REABIERTO)) ?? '').split('\n');
 	if (anotado !== paquete || !rol || !sha || !implementacion.includes(rol)) return undefined;
-	const despues = commitsPorRol(sha);
+	const despues = commitsPorRol(sha).mensajes;
 	const desde = implementacion.indexOf(rol);
 	return (r) => implementacion.indexOf(r) < desde || despues.has(r);
+}
+
+/** The implementation chain of a package as `next` judges it: which roles are done, each one's commit and whether it is green. */
+interface Cadena {
+	base: string;
+	mensajes: Map<string, string[]>;
+	commitDe: (rol: string) => string | undefined;
+	pendiente: (rol: string) => boolean;
+	verde: (rol: string) => boolean;
+	/** The first role that is not passed (pending, or done without a green gate). */
+	siguiente: string | undefined;
+}
+
+function cadenaDe(paquete: string, base: string): Cadena {
+	const IMPLEMENTACION = config.roles.implementation;
+	const { mensajes, ultimos } = commitsPorRol(base);
+	const rehechos = reabiertos(paquete, IMPLEMENTACION);
+	const pendiente = (r: string) => !mensajes.has(r) || (rehechos !== undefined && !rehechos(r));
+	const commitDe = (r: string) => ultimos.get(r);
+	const verde = (r: string) => juicioDelGate(join(WORKTREE, config.paths.tmp), r, commitDe(r)).verde;
+	return { base, mensajes, commitDe, pendiente, verde, siguiente: IMPLEMENTACION.find((r) => pendiente(r) || !verde(r)) };
 }
 
 /** With an absolute path: in a subagent cd does not persist between calls and a relative path would write in the main checkout. */
@@ -142,7 +277,7 @@ function prompt(rol: string, feature: string, paquete: string, traspaso: string[
 const checkoutDelRol = (rol: string) => (config.roles.specification.includes(rol) ? PRINCIPAL : WORKTREE);
 
 /** To announce and follow the role: how long it usually takes, what it already worked if it is resuming, and when what is left would end. The estimate is recorded to compare it with the actual time. */
-function estimacion(rol: string, siguen: string[], paquete: string): string {
+function estimacion(rol: string, siguen: string[], paquete: string): EstimadoDeNext {
 	const tmp = join(checkoutDelRol(rol), config.paths.tmp);
 	const eventos = leerRegistro(join(PRINCIPAL, config.paths.tmp), join(WORKTREE, config.paths.tmp), ...tmpsParalelos(config, WORKTREE));
 	const minutos = muestrasPorRol(WORKTREE, eventos, [rol, ...siguen]);
@@ -166,41 +301,43 @@ function estimacion(rol: string, siguen: string[], paquete: string): string {
 		...(medidas.length > 0 ? [`esperas por vos: ${medidas.join('; ')}`] : []),
 		...(siguen.includes(config.roles.implementation[0]) ? [`la aprobación de la especificación antes de ${config.roles.implementation[0]} (no se mide)`] : [])
 	];
-	return [
-		`ESTIMADO: ${rol} ${delRol}${lleva ? ` Lleva ${lleva}.` : ''}${cadena ? ` Lo que falta de la cadena: ${cadena}.` : ''}`,
-		...(esperas.length > 0 ? [`ESPERAS: aparte de la ETA, ${esperas.join('; ')}.`] : []),
-		`SEGUIR: ${config.commands.follow} ${rol}${tipico === undefined ? '' : ` ${tipico}`}`,
-		expandir(config.prompts.learnings, { role: rol }),
-		''
-	].join('\n');
+	return {
+		rol,
+		estimado: `ESTIMADO: ${rol} ${delRol}${lleva ? ` Lleva ${lleva}.` : ''}${cadena ? ` Lo que falta de la cadena: ${cadena}.` : ''}`,
+		...(esperas.length > 0 ? { esperas: `ESPERAS: aparte de la ETA, ${esperas.join('; ')}.` } : {}),
+		seguir: `SEGUIR: ${config.commands.follow} ${rol}${tipico === undefined ? '' : ` ${tipico}`}`,
+		aprendizajes: expandir(config.prompts.learnings, { role: rol })
+	};
 }
 
-function imprimirDeEspecificacion(rol: string, paquete: string): void {
+function deEspecificacion(rol: string, paquete: string, preambulo: string | undefined): DatosDeNext {
 	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
-	console.log(estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION], paquete));
-	console.log(`SIGUIENTE: ${rol}\n\nRol: ${rol}. Feature: ${basename(paquete, '.md')}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${[firma(rol), lineaDeProgreso(rol, PRINCIPAL)].filter((linea) => linea !== '').join('\n')}`);
+	const feature = basename(paquete, '.md');
+	const estimado = estimacion(rol, [...ESPECIFICACION.slice(ESPECIFICACION.indexOf(rol) + 1), ...IMPLEMENTACION], paquete);
+	const texto = `Rol: ${rol}. Feature: ${feature}.\nWorktree: ${PRINCIPAL} (rama ${config.branches.integration}).\nPaquete: ${paquete}\n${[firma(rol), lineaDeProgreso(rol, PRINCIPAL)].filter((linea) => linea !== '').join('\n')}`;
+	return { accion: 'rol', feature, paquete, ...(preambulo ? { preambulo } : {}), salteados: [], estimado, roles: [{ rol, prompt: texto, traspaso: [] }] };
 }
+
+const COMO_EMPEZAR = 'bdd-pipeline start <feature> "<pedido>"';
 
 /** The next specification role of the main checkout's package; once specified, its chain waits for the worktree's feature. */
-function siguienteDelPrincipal(anotado: string, enImplementacion: string | undefined): number {
+function siguienteDelPrincipal(anotado: string, enImplementacion: string | undefined): DatosDeNext {
 	const paquete = leer(join(PRINCIPAL, anotado));
-	if (!paquete) {
-		console.log(`No hay feature en especificación: el ${config.roles.specification[0]} arranca una nueva (escribí ${anotado} del checkout principal).`);
-		return 0;
-	}
-	const rol = siguienteDeEspecificacion(join(PRINCIPAL, paquete));
-	if (rol) {
-		imprimirDeEspecificacion(rol, paquete);
-		return 0;
-	}
+	if (!paquete) return { accion: 'sin-feature', salteados: [], roles: [], mensaje: `No hay feature en especificación: el ${config.roles.specification[0]} arranca una nueva con ${COMO_EMPEZAR}.` };
+	const pendiente = pendienteDeEspecificacion(paquete, paquete !== enImplementacion);
+	if (pendiente) return deEspecificacion(pendiente.rol, paquete, pendiente.preambulo);
 	const feature = basename(paquete, '.md');
 	const otra = enImplementacion && enImplementacion !== paquete ? basename(enImplementacion, '.md') : undefined;
-	console.log(
-		otra
-			? `Especificación de ${feature} completa: mostrala al usuario para que la apruebe. Su ${config.roles.implementation[0]} arranca después del sync de ${otra}: entonces escribí ${paquete} en ${anotado} del worktree y pedí next.`
+	return {
+		accion: 'especificacion-completa',
+		feature,
+		paquete,
+		salteados: [],
+		roles: [],
+		mensaje: otra
+			? `Especificación de ${feature} completa: mostrala al usuario para que la apruebe. Su ${config.roles.implementation[0]} arranca después del sync de ${otra}: entonces pedí next.`
 			: `Especificación de ${feature} completa: mostrala al usuario para que la apruebe; después pedí next.`
-	);
-	return 0;
+	};
 }
 
 /** Parses `git diff --numstat -z` into total changed lines and exact destination paths (handles renames & spaces). */
@@ -228,108 +365,194 @@ function analizarNumstatZ(salida: string): { lineas: number; archivos: string[] 
 	return { lineas, archivos };
 }
 
-export function main(args: string[]): number {
-	config = cargarConfig();
-	PRINCIPAL = rutaDeCheckout(config, config.paths.mainCheckout);
-	WORKTREE = rutaDeCheckout(config, config.paths.worktree);
-	escalado = args.includes('--opus');
-	const { specification: ESPECIFICACION, implementation: IMPLEMENTACION } = config.roles;
+/** Runs `skip <rol>` in the worktree for `--auto-skip`; the first line of why it failed, or undefined when it skipped. */
+function saltear(rol: string): { ok: true } | { ok: false; motivo: string } {
+	const env: NodeJS.ProcessEnv = { ...process.env, BDD_PIPELINE_CONFIG: config.archivo };
+	delete env[VARIABLE_DE_DATOS];
+	const r = spawnSync(process.execPath, [CLI, 'skip', rol], { cwd: WORKTREE, encoding: 'utf8', env });
+	if (r.status === 0) return { ok: true };
+	return { ok: false, motivo: (r.stderr || r.stdout).trim().split('\n')[0] };
+}
+
+/** `next`'s decision for the project of `c` (spec «next»): what it would print, as data. It writes what `next` writes (the estimate, the feature base, the worktree's pointer) and, with `autoSkip`, runs `skip`. */
+export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeNext {
+	iniciar(c);
+	escalado = opciones.opus === true;
+	const { implementation: IMPLEMENTACION } = config.roles;
 	const anotado = join(config.paths.tmp, 'paquete-actual');
 	const enImplementacion = leer(join(WORKTREE, anotado));
 	// --especificacion: the main checkout's feature, specified while the worktree implements another one.
-	if (args.includes('--especificacion')) return siguienteDelPrincipal(anotado, enImplementacion);
+	if (opciones.especificacion) return siguienteDelPrincipal(anotado, enImplementacion);
 	const paquete = enImplementacion ?? leer(join(PRINCIPAL, anotado));
-	if (!paquete) {
-		console.log(`No hay feature en curso: el ${ESPECIFICACION[0]} arranca una nueva (escribí ${anotado}).`);
-		return 0;
-	}
+	if (!paquete) return { accion: 'sin-feature', salteados: [], roles: [], mensaje: `No hay feature en curso: el ${config.roles.specification[0]} arranca una nueva con ${COMO_EMPEZAR}.` };
 	const feature = basename(paquete, '.md');
-	const deEspecificacion = siguienteDeEspecificacion(join(PRINCIPAL, paquete));
-	if (deEspecificacion) {
-		imprimirDeEspecificacion(deEspecificacion, paquete);
-		return 0;
+	const deEspec = pendienteDeEspecificacion(paquete, enImplementacion === undefined);
+	if (deEspec) return deEspecificacion(deEspec.rol, paquete, deEspec.preambulo);
+	const datos: DatosDeNext = { accion: 'rol', feature, paquete, salteados: [], roles: [] };
+	// The specified feature reaches the worktree when its first implementation role is given (spec «next: it starts the implementation»).
+	if (enImplementacion === undefined) {
+		mkdirSync(join(WORKTREE, config.paths.tmp), { recursive: true });
+		writeFileSync(join(WORKTREE, anotado), `${paquete}\n`);
+		datos.anotado = `Anoté ${paquete} en ${anotado} del worktree.`;
 	}
-	const autoSkip = args.includes('--auto-skip');
 	const base = baseDeLaFeature(paquete);
 	const textoPaquete = leer(join(PRINCIPAL, paquete));
-	let hechos = commitsPorRol(base);
-	let rehechos = reabiertos(paquete, IMPLEMENTACION);
-	let pendiente = (r: string) => !hechos.has(r) || (rehechos !== undefined && !rehechos(r));
-	let siguiente = IMPLEMENTACION.find(pendiente);
+	let cadena = cadenaDe(paquete, base);
 	const numstatCrudo = spawnSync('git', ['-C', WORKTREE, 'diff', '--numstat', '-z', base, 'HEAD'], {
 		encoding: 'utf8',
 		maxBuffer: 64 * 1024 * 1024
 	}).stdout ?? '';
 	const { lineas: numstat, archivos: archivosCambiados } = analizarNumstatZ(numstatCrudo);
 	const diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
-	const saltosFallidos = new Set<string>();
 
-	if (autoSkip) {
-		while (siguiente) {
-			const grupoActual = grupoParaleloDe(config, siguiente);
-			const hayRamaParalela = grupoActual ? grupoActual.filter(pendiente).some((r) => existeRamaParalela(WORKTREE, config, r)) : false;
+	if (opciones.autoSkip) {
+		while (cadena.siguiente && cadena.pendiente(cadena.siguiente)) {
+			const actual = cadena.siguiente;
+			const grupoActual = grupoParaleloDe(config, actual);
+			const hayRamaParalela = grupoActual ? grupoActual.filter(cadena.pendiente).some((r) => existeRamaParalela(WORKTREE, config, r)) : false;
 			if (hayRamaParalela) break;
-			const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
+			const salto = evaluarSalto(config, actual, textoPaquete, archivosCambiados, numstat);
 			if (!salto.saltear) break;
-			const r = spawnSync(process.execPath, [CLI, 'skip', siguiente], {
-				cwd: WORKTREE,
-				encoding: 'utf8',
-				env: { ...process.env, BDD_PIPELINE_CONFIG: config.archivo }
-			});
-			if (r.status !== 0) {
-				saltosFallidos.add(siguiente);
-				const motivo = (r.stderr || r.stdout).trim().split('\n')[0];
-				console.log(`AUTO-SKIP ${siguiente}: no se pudo saltear${motivo ? ` (${motivo})` : ''} (lanzar el rol).\n`);
+			const resultado = saltear(actual);
+			if (!resultado.ok) {
+				datos.sinSaltear = { rol: actual, motivo: resultado.motivo };
 				break;
 			}
-			console.log(`SALTEADO: ${siguiente} — ${salto.motivo}\n`);
+			datos.salteados.push({ rol: actual, motivo: salto.motivo });
 			// Skip leaves an empty commit, so diff stats and changed files are unchanged.
-			hechos = commitsPorRol(base);
-			rehechos = reabiertos(paquete, IMPLEMENTACION);
-			pendiente = (r2: string) => !hechos.has(r2) || (rehechos !== undefined && !rehechos(r2));
-			siguiente = IMPLEMENTACION.find(pendiente);
+			cadena = cadenaDe(paquete, base);
 		}
 	}
 
+	const siguiente = cadena.siguiente;
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
-		console.log(`SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.`);
-		return 0;
+		return { ...datos, accion: 'sync', mensaje: `SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.` };
 	}
-	if (siguiente === IMPLEMENTACION[0] && !hechos.size) console.log(`(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al ${siguiente}.)\n`);
+	if (siguiente === IMPLEMENTACION[0] && !cadena.mensajes.size) datos.aprobacion = `(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al ${siguiente}.)`;
 	const traspasoDe = (rol: string) =>
 		(config.roles.handoff[rol] ?? [])
-			.filter((r) => hechos.has(r))
-			.flatMap((r) => (hechos.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
+			.filter((r) => cadena.mensajes.has(r))
+			.flatMap((r) => (cadena.mensajes.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
+	const lineaDeSalto = (rol: string) => {
+		const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
+		if (!salto.saltear || datos.sinSaltear?.rol === rol) return {};
+		return { saltear: `SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.` };
+	};
 
-	const grupo = grupoParaleloDe(config, siguiente);
+	const grupo = cadena.pendiente(siguiente) ? grupoParaleloDe(config, siguiente) : undefined;
 	if (grupo) {
-		const pendientesDelGrupo = grupo.filter(pendiente);
-		const listosEnParalelo = pendientesDelGrupo.filter((r) => commitEnRamaParalela(WORKTREE, config, r, base) !== undefined);
-		const faltanEnParalelo = pendientesDelGrupo.filter((r) => !listosEnParalelo.includes(r));
+		const pendientesDelGrupo = grupo.filter(cadena.pendiente);
+		const enParalelo = new Map(pendientesDelGrupo.map((r) => [r, commitEnRamaParalela(WORKTREE, config, r, base)]));
+		const verdeEnParalelo = (r: string) => juicioDelGate(join(worktreeParalelo(WORKTREE, r), config.paths.tmp), r, enParalelo.get(r)?.completo).verde;
+		const faltanEnParalelo = pendientesDelGrupo.filter((r) => !verdeEnParalelo(r));
 		const hayRama = pendientesDelGrupo.some((r) => existeRamaParalela(WORKTREE, config, r));
+		const indiceUltimo = Math.max(...grupo.map((r) => IMPLEMENTACION.indexOf(r)));
+		const despues = IMPLEMENTACION.slice(indiceUltimo + 1);
 		if (pendientesDelGrupo.length > 0 && faltanEnParalelo.length === 0) {
-			console.log(`SIGUIENTE: merge — terminaron ${pendientesDelGrupo.join(', ')} en paralelo. Correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE} (${config.branches.worktree}).`);
-			return 0;
+			return { ...datos, accion: 'merge', mensaje: `SIGUIENTE: merge — terminaron ${pendientesDelGrupo.join(', ')} en paralelo. Correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE} (${config.branches.worktree}).` };
+		}
+		// The parallel commits are judged before merge: a done role without a green gate goes again, in its own worktree.
+		const noVerde = faltanEnParalelo.find((r) => enParalelo.get(r) !== undefined);
+		const preambulo = noVerde ? preambuloDelGate(noVerde, enParalelo.get(noVerde)?.completo, worktreeParalelo(WORKTREE, noVerde)) : undefined;
+		const rolParalelo = (rol: string): RolDeNext => ({ rol, prompt: prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol)), traspaso: traspasoDe(rol), ...(enParalelo.get(rol) ? {} : lineaDeSalto(rol)) });
+		if (noVerde && faltanEnParalelo.every((r) => enParalelo.get(r) !== undefined)) {
+			return { ...datos, preambulo, estimado: estimacion(noVerde, [...faltanEnParalelo.filter((r) => r !== noVerde), ...despues], paquete), roles: [rolParalelo(noVerde)] };
 		}
 		if (pendientesDelGrupo.length > 1 || hayRama) {
-			const indiceUltimo = Math.max(...grupo.map((r) => IMPLEMENTACION.indexOf(r)));
-			const siguen = [...faltanEnParalelo.slice(1), ...IMPLEMENTACION.slice(indiceUltimo + 1)];
-			console.log(`PARALELO: ${faltanEnParalelo.join(', ')}\n`);
-			console.log(estimacion(faltanEnParalelo[0], siguen, paquete));
-			for (const rol of faltanEnParalelo) {
-				const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
-				if (salto.saltear && !saltosFallidos.has(rol)) console.log(`SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
-				console.log(`SIGUIENTE: ${rol}\n\n${prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol))}\n`);
-			}
-			console.log(`Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`);
-			return 0;
+			const siguen = [...faltanEnParalelo.slice(1), ...despues];
+			return {
+				...datos,
+				accion: 'paralelo',
+				...(preambulo ? { preambulo } : {}),
+				estimado: estimacion(faltanEnParalelo[0], siguen, paquete),
+				roles: faltanEnParalelo.map(rolParalelo),
+				mensaje: `Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`
+			};
 		}
 	}
 
-	console.log(estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete));
-	const salto = evaluarSalto(config, siguiente, textoPaquete, archivosCambiados, numstat);
-	if (salto.saltear && !saltosFallidos.has(siguiente)) console.log(`SALTEAR: ${siguiente} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${siguiente}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.\n`);
-	console.log(`SIGUIENTE: ${siguiente}\n\n${prompt(siguiente, feature, paquete, traspasoDe(siguiente), diffStat)}`);
+	const preambulo = cadena.pendiente(siguiente) ? undefined : preambuloDelGate(siguiente, cadena.commitDe(siguiente), WORKTREE);
+	return {
+		...datos,
+		...(preambulo ? { preambulo } : {}),
+		estimado: estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete),
+		roles: [{ rol: siguiente, prompt: prompt(siguiente, feature, paquete, traspasoDe(siguiente), diffStat), traspaso: traspasoDe(siguiente), ...(cadena.pendiente(siguiente) ? lineaDeSalto(siguiente) : {}) }]
+	};
+}
+
+function textoDelEstimado(estimado: EstimadoDeNext): string {
+	return [estimado.estimado, ...(estimado.esperas ? [estimado.esperas] : []), estimado.seguir, estimado.aprendizajes, ''].join('\n');
+}
+
+/** What `next` prints: a function of its data alone. */
+export function textoDeNext(datos: DatosDeNext): string {
+	const bloques: string[] = [];
+	if (datos.preambulo) bloques.push(datos.preambulo);
+	if (datos.anotado) bloques.push(datos.anotado);
+	for (const { rol, motivo } of datos.salteados) bloques.push(`SALTEADO: ${rol} — ${motivo}\n`);
+	if (datos.sinSaltear) bloques.push(`AUTO-SKIP ${datos.sinSaltear.rol}: no se pudo saltear${datos.sinSaltear.motivo ? ` (${datos.sinSaltear.motivo})` : ''} (lanzar el rol).\n`);
+	if (datos.aprobacion) bloques.push(`${datos.aprobacion}\n`);
+	if (datos.accion === 'paralelo') bloques.push(`PARALELO: ${datos.roles.map((r) => r.rol).join(', ')}\n`);
+	if (datos.estimado) bloques.push(textoDelEstimado(datos.estimado));
+	const separador = datos.accion === 'paralelo' ? '\n' : '';
+	for (const rol of datos.roles) {
+		if (rol.saltear) bloques.push(`${rol.saltear}\n`);
+		bloques.push(`SIGUIENTE: ${rol.rol}\n\n${rol.prompt}${separador}`);
+	}
+	if (datos.mensaje) bloques.push(datos.mensaje);
+	return bloques.map((bloque) => `${bloque}\n`).join('');
+}
+
+/** A role of the chain `next` follows, with the commit it judges and whether that commit is green as `next` judges it. */
+export interface RolJuzgado {
+	rol: string;
+	/** The checkout where the role works. */
+	checkout: string;
+	commit?: string;
+	verdeParaNext: boolean;
+}
+
+/**
+ * The roles of the active chain as `next` judges them, without writing anything: the implementation chain when the worktree
+ * has a feature, else the specification chain of the main checkout's feature; no roles without a feature.
+ */
+export function rolesJuzgados(c: Config): { paquete?: string; roles: RolJuzgado[] } {
+	iniciar(c);
+	const anotado = join(config.paths.tmp, 'paquete-actual');
+	const enImplementacion = leer(join(WORKTREE, anotado));
+	if (enImplementacion) {
+		const cadena = cadenaDe(enImplementacion, baseDeLaFeature(enImplementacion, false));
+		const roles = config.roles.implementation.map((rol): RolJuzgado => {
+			const paralelo = grupoParaleloDe(config, rol) && cadena.pendiente(rol) ? commitEnRamaParalela(WORKTREE, config, rol, cadena.base) : undefined;
+			const wtParalelo = worktreeParalelo(WORKTREE, rol);
+			if (paralelo || (grupoParaleloDe(config, rol) && cadena.pendiente(rol) && existsSync(wtParalelo))) {
+				const commit = paralelo?.completo;
+				return { rol, checkout: wtParalelo, commit, verdeParaNext: juicioDelGate(join(wtParalelo, config.paths.tmp), rol, commit).verde };
+			}
+			return { rol, checkout: WORKTREE, commit: cadena.commitDe(rol), verdeParaNext: !cadena.pendiente(rol) && cadena.verde(rol) };
+		});
+		return { paquete: enImplementacion, roles };
+	}
+	const paquete = leer(join(PRINCIPAL, anotado));
+	if (!paquete) return { roles: [] };
+	const roles = config.roles.specification.map((rol): RolJuzgado => {
+		const commit = commitDeEspecificacion(rol, paquete);
+		return { rol, checkout: PRINCIPAL, commit, verdeParaNext: juicioDelGate(join(PRINCIPAL, config.paths.tmp), rol, commit).verde };
+	});
+	return { paquete, roles };
+}
+
+/** Where the implementation chain of the worktree's feature stands, without writing anything: undefined when every role is done and green. */
+export function faltanteDeLaImplementacion(c: Config, paquete: string): { rol: string; hecho: boolean } | undefined {
+	iniciar(c);
+	const cadena = cadenaDe(paquete, baseDeLaFeature(paquete, false));
+	return cadena.siguiente === undefined ? undefined : { rol: cadena.siguiente, hecho: !cadena.pendiente(cadena.siguiente) };
+}
+
+export function main(args: string[]): number {
+	const datos = calcularNext(cargarConfig(), { opus: args.includes('--opus'), especificacion: args.includes('--especificacion'), autoSkip: args.includes('--auto-skip') });
+	process.stdout.write(textoDeNext(datos));
+	publicarDatos(datos);
 	return 0;
 }

@@ -18,7 +18,6 @@ function leer(ruta: string): string | undefined {
 	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : undefined;
 }
 
-
 /** The ETA of each role (after « · » on its line) and the chain's and waits' lines, from the timing record and the history. */
 function etas(config: Config, principal: string, worktree: string, paquete: string, pendientes: string[]): { porRol: Map<string, string>; lineas: string[] } {
 	const ahora = Date.now();
@@ -62,57 +61,64 @@ function etas(config: Config, principal: string, worktree: string, paquete: stri
 	};
 }
 
-export function main(): number {
-	const cwd = process.cwd();
-	let config: ReturnType<typeof cargarConfig>;
-	try {
-		config = cargarConfig(encontrarConfig(cwd));
-	} catch (error) {
-		console.error(`bdd-pipeline status: ${(error as Error).message}`);
-		return 1;
-	}
+/** One role's line in `status`: its mark, what it did or waits for and its ETA. */
+export interface LineaDeRol {
+	rol: string;
+	marca: '[✓]' | '[→]' | '[ ]';
+	detalle: string;
+	eta?: string;
+}
 
+/** What `status` reports (spec «MCP: one data base»): the text is a function of this alone. */
+export interface DatosDeStatus {
+	/** `paths.tmp`, as the messages name it. */
+	tmp: string;
+	feature?: string;
+	paquete?: string;
+	/** The package the pointer names is not on disk. */
+	paqueteFaltante?: boolean;
+	/** The feature base commit, `git log --oneline` style. */
+	base?: string;
+	ramas: { integracion: string; worktree: string };
+	especificacion: LineaDeRol[];
+	implementacion: LineaDeRol[];
+	/** The chain's ETA line and the waits for the user. */
+	etaDeLaCadena: string[];
+	archivoDePendientes: string;
+	pendientes: string[];
+	/** The handoff commit messages `next` includes for the next implementation role. */
+	traspaso: { rol: string; mensajes: string[] } | undefined;
+}
+
+/** `status`'s data for the project of `config`, seen from `cwd` (whose tmp pointer comes first). It writes nothing. */
+export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
 	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const tmpPrincipal = join(principal, config.paths.tmp);
 	const tmpWorktree = join(worktree, config.paths.tmp);
+	const datos: DatosDeStatus = {
+		tmp: config.paths.tmp,
+		ramas: { integracion: config.branches.integration, worktree: config.branches.worktree },
+		especificacion: [],
+		implementacion: [],
+		etaDeLaCadena: [],
+		archivoDePendientes: config.paths.pending,
+		pendientes: [],
+		traspaso: undefined
+	};
 
-	// Buscar paquete actual en el directorio actual, en principal o en worktree
-	const paqueteRel =
-		leer(join(cwd, config.paths.tmp, 'paquete-actual')) ||
-		leer(join(tmpPrincipal, 'paquete-actual')) ||
-		leer(join(tmpWorktree, 'paquete-actual'));
-
-	console.log('\n=== BDD Pipeline Status ===');
-
-	if (!paqueteRel) {
-		console.log(`No hay feature activa en ${config.paths.tmp}/paquete-actual.`);
-		console.log(`Para iniciar una feature, anotá la ruta del paquete en ${config.paths.tmp}/paquete-actual.\n`);
-		return 0;
-	}
-
+	// The current package: in the current directory, in the main checkout or in the worktree.
+	const paqueteRel = leer(join(cwd, config.paths.tmp, 'paquete-actual')) || leer(join(tmpPrincipal, 'paquete-actual')) || leer(join(tmpWorktree, 'paquete-actual'));
+	if (!paqueteRel) return datos;
+	datos.paquete = paqueteRel;
 	const rutaPaqueteAbs = existsSync(join(principal, paqueteRel)) ? join(principal, paqueteRel) : join(cwd, paqueteRel);
-	if (!existsSync(rutaPaqueteAbs)) {
-		console.log(`El paquete actual '${paqueteRel}' no existe en disco.`);
-		return 0;
-	}
+	if (!existsSync(rutaPaqueteAbs)) return { ...datos, paqueteFaltante: true };
+	datos.feature = basename(paqueteRel, '.md');
 
-	const nombreFeature = basename(paqueteRel, '.md');
-	console.log(`Feature: ${paqueteRel} (${nombreFeature})`);
-
-	// Base de feature si existe
 	const baseInfo = leer(join(tmpWorktree, 'base-de-feature')) || leer(join(tmpPrincipal, 'base-de-feature'));
-	if (baseInfo) {
-		const [paq, sha] = baseInfo.split('\n');
-		if (sha) {
-			const infoCommit = git(worktree, 'log', '-1', '--oneline', sha) || sha;
-			console.log(`Base de feature: ${infoCommit}`);
-		}
-	}
-	console.log(`Ramas: ${config.branches.integration} (integración) | ${config.branches.worktree} (worktree)\n`);
+	const baseSha = baseInfo?.split('\n')[1];
+	if (baseSha) datos.base = git(worktree, 'log', '-1', '--oneline', baseSha) || baseSha;
 
-	// 1. Fase de especificación
-	console.log('Fase de Especificación (checkout principal):');
 	const textoPaquete = readFileSync(rutaPaqueteAbs, 'utf8');
 	const tieneL1 = /- L1 /m.test(textoPaquete);
 	const tieneSpecs = /\*\*S\d+\*\*[^\u00ab]*\u00ab/.test(textoPaquete);
@@ -120,9 +126,8 @@ export function main(): number {
 	const tieneGherkin = new RegExp(`\`${featuresDirEscaped}\\/[^\`]+\\.feature\``).test(textoPaquete);
 
 	// Implementation commits are needed for the ETA of the spec lines: gather them in one git log call.
-	const commitsPorRol = new Map<string, { sha: string; mensaje: string }>();
-	const baseSha = baseInfo?.split('\n')[1]?.trim();
-	const desde = baseSha || config.branches.integration;
+	const commitsPorRol = new Map<string, { sha: string; mensaje: string; completo: string }>();
+	const desde = baseSha?.trim() || config.branches.integration;
 	if (existsSync(worktree)) {
 		const registro = git(worktree, 'log', '--reverse', '--format=%h%x09%s%n%b%x00', `${desde}..HEAD`);
 		for (const crudo of registro.split('\0')) {
@@ -133,9 +138,7 @@ export function main(): number {
 			const sha = entrada.slice(0, tab);
 			const msg = entrada.slice(tab + 1);
 			const matchRol = /^By ([\w-]+)\.$/m.exec(msg);
-			if (matchRol) {
-				commitsPorRol.set(matchRol[1], { sha, mensaje: msg.split('\n')[0] });
-			}
+			if (matchRol) commitsPorRol.set(matchRol[1], { sha, mensaje: msg.split('\n')[0], completo: msg.trim() });
 		}
 	}
 	const especificado: Record<string, boolean> = { analyst: tieneL1, 'spec-writer': tieneSpecs, 'gherkin-writer': tieneGherkin };
@@ -144,27 +147,21 @@ export function main(): number {
 		...config.roles.implementation.filter((r) => !commitsPorRol.has(r))
 	];
 	const eta = etas(config, principal, worktree, paqueteRel, pendientes);
-	const conEta = (rol: string) => (eta.porRol.has(rol) ? ` · ${eta.porRol.get(rol)}` : '');
+	datos.etaDeLaCadena = eta.lineas;
+	const linea = (rol: string, marca: LineaDeRol['marca'], detalle: string): LineaDeRol => ({ rol, marca, detalle, ...(eta.porRol.has(rol) ? { eta: eta.porRol.get(rol) } : {}) });
 
-	const iconAnalyst = tieneL1 ? '[✓]' : '[→]';
-	const iconSpec = tieneSpecs ? '[✓]' : tieneL1 ? '[→]' : '[ ]';
-	const iconGherkin = tieneGherkin ? '[✓]' : tieneSpecs ? '[→]' : '[ ]';
+	datos.especificacion = [
+		linea('analyst', tieneL1 ? '[✓]' : '[→]', tieneL1 ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial'),
+		linea('spec-writer', tieneSpecs ? '[✓]' : tieneL1 ? '[→]' : '[ ]', tieneSpecs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación'),
+		linea('gherkin-writer', tieneGherkin ? '[✓]' : tieneSpecs ? '[→]' : '[ ]', tieneGherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin')
+	];
 
-	console.log(`  ${iconAnalyst} analyst        - ${tieneL1 ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial'}${conEta('analyst')}`);
-	console.log(`  ${iconSpec} spec-writer    - ${tieneSpecs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación'}${conEta('spec-writer')}`);
-	console.log(`  ${iconGherkin} gherkin-writer - ${tieneGherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin'}${conEta('gherkin-writer')}\n`);
-
-	// 2. Fase de implementación
-	console.log('Fase de Implementación (worktree compartido):');
 	let primerPendiente = true;
 	for (const rol of config.roles.implementation) {
 		const commit = commitsPorRol.get(rol);
-		const verdeRuta = join(tmpWorktree, `gate-verde-${rol}`);
-		const gateOk = existsSync(verdeRuta);
-
 		if (commit) {
-			const detalleGate = gateOk ? '(gate OK)' : '(sin gate verde)';
-			console.log(`  [✓] ${rol.padEnd(14)} - commit ${commit.sha} ${detalleGate}${conEta(rol)}`);
+			const detalleGate = existsSync(join(tmpWorktree, `gate-verde-${rol}`)) ? '(gate OK)' : '(sin gate verde)';
+			datos.implementacion.push(linea(rol, '[✓]', `commit ${commit.sha} ${detalleGate}`));
 		} else if (grupoParaleloDe(config, rol) && (existsSync(worktreeParalelo(worktree, rol)) || existeRamaParalela(worktree, config, rol))) {
 			const wtRol = worktreeParalelo(worktree, rol);
 			const commitParalelo = commitEnRamaParalela(worktree, config, rol, desde);
@@ -173,31 +170,66 @@ export function main(): number {
 				? `commit ${commitParalelo.sha} en paralelo (${ramaParalela(config, rol)}, ${gateParalelo ? 'gate OK' : 'sin gate verde'}, pendiente de merge)`
 				: `en progreso en worktree paralelo (${ramaParalela(config, rol)})`;
 			primerPendiente = false;
-			console.log(`  [→] ${rol.padEnd(14)} - ${detalle}${conEta(rol)}`);
+			datos.implementacion.push(linea(rol, '[→]', detalle));
 		} else if (tieneGherkin && primerPendiente) {
 			primerPendiente = false;
-			console.log(`  [→] ${rol.padEnd(14)} - en progreso / siguiente rol${conEta(rol)}`);
+			datos.implementacion.push(linea(rol, '[→]', 'en progreso / siguiente rol'));
 		} else {
-			console.log(`  [ ] ${rol.padEnd(14)} - pendiente${conEta(rol)}`);
+			datos.implementacion.push(linea(rol, '[ ]', 'pendiente'));
 		}
 	}
-	if (eta.lineas.length > 0) console.log(`\n${eta.lineas.join('\n')}`);
+	const siguiente = config.roles.implementation.find((r) => !commitsPorRol.has(r));
+	if (siguiente) {
+		const mensajes = (config.roles.handoff[siguiente] ?? []).flatMap((r) => {
+			const commit = commitsPorRol.get(r);
+			return commit ? [`--- ${r} ---\n${commit.completo}`] : [];
+		});
+		datos.traspaso = { rol: siguiente, mensajes };
+	}
 
-	// 3. Pendientes
 	const pendingRuta = join(principal, config.paths.pending);
 	if (existsSync(pendingRuta)) {
-		const lista = readFileSync(pendingRuta, 'utf8')
+		datos.pendientes = readFileSync(pendingRuta, 'utf8')
 			.split('\n')
 			.map((l) => l.trim())
 			.filter((l) => l && !l.startsWith('#'));
-		if (lista.length > 0) {
-			console.log('\nEscenarios pendientes en ' + config.paths.pending + ':');
-			for (const p of lista) {
-				console.log(`  - ${p}`);
-			}
-		}
 	}
+	return datos;
+}
 
-	console.log('');
+const textoDeLinea = (l: LineaDeRol) => `  ${l.marca} ${l.rol.padEnd(14)} - ${l.detalle}${l.eta === undefined ? '' : ` · ${l.eta}`}`;
+
+/** What `status` prints: a function of its data alone. */
+export function textoDeStatus(datos: DatosDeStatus): string {
+	const lineas = ['', '=== BDD Pipeline Status ==='];
+	if (!datos.paquete) {
+		lineas.push(`No hay feature activa en ${datos.tmp}/paquete-actual.`, 'Para iniciar una feature: bdd-pipeline start <feature> "<pedido>".', '');
+		return `${lineas.join('\n')}\n`;
+	}
+	if (datos.paqueteFaltante) {
+		lineas.push(`El paquete actual '${datos.paquete}' no existe en disco.`);
+		return `${lineas.join('\n')}\n`;
+	}
+	lineas.push(`Feature: ${datos.paquete} (${datos.feature})`);
+	if (datos.base) lineas.push(`Base de feature: ${datos.base}`);
+	lineas.push(`Ramas: ${datos.ramas.integracion} (integración) | ${datos.ramas.worktree} (worktree)`, '');
+	lineas.push('Fase de Especificación (checkout principal):', ...datos.especificacion.map(textoDeLinea), '');
+	lineas.push('Fase de Implementación (worktree compartido):', ...datos.implementacion.map(textoDeLinea));
+	if (datos.etaDeLaCadena.length > 0) lineas.push('', ...datos.etaDeLaCadena);
+	if (datos.pendientes.length > 0) lineas.push('', `Escenarios pendientes en ${datos.archivoDePendientes}:`, ...datos.pendientes.map((p) => `  - ${p}`));
+	lineas.push('');
+	return `${lineas.join('\n')}\n`;
+}
+
+export function main(): number {
+	const cwd = process.cwd();
+	let config: Config;
+	try {
+		config = cargarConfig(encontrarConfig(cwd));
+	} catch (error) {
+		console.error(`bdd-pipeline status: ${(error as Error).message}`);
+		return 1;
+	}
+	process.stdout.write(textoDeStatus(datosDeStatus(config, cwd)));
 	return 0;
 }

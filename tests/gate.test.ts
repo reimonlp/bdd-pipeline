@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { commitDelSelloVerde, registroRojo } from '../src/gate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
 
 let raiz: string;
@@ -82,6 +83,33 @@ beforeEach(() => {
 	npmFalso(join(raiz, 'bin'));
 	npxFalso(join(raiz, 'bin'));
 	commitDeQa();
+});
+
+describe('the gate records the commit it judged', () => {
+	it('the green stamp names the commit the gate passed on, and still reuses it', () => {
+		expect(correrGate().codigo).toBe(0);
+		const head = git(repo, 'rev-parse', 'HEAD');
+		expect(commitDelSelloVerde(join(repo, 'tmp'), 'qa')).toBe(head);
+		expect(correrGate().salida).toContain('GATE qa: OK (ya pasó en este commit)');
+	});
+
+	it('the red record names the commit and the failing step', () => {
+		writeFileSync(join(raiz, 'falla'), '');
+		writeFileSync(join(raiz, 'salida'), 'el test X falló\n');
+		expect(correrGate().codigo).toBe(1);
+		const rojo = registroRojo(join(repo, 'tmp'), 'qa');
+		expect(rojo?.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
+		expect(rojo?.mensaje).toContain('el test X falló');
+		expect(rojo?.mensaje).toContain(`GATE qa: FALLA en ${rojo?.paso}`);
+	});
+
+	it('a stamp or record from before (no commit in it) names no commit', () => {
+		writeFileSync(join(repo, 'tmp', 'gate-verde-qa'), 'huella');
+		writeFileSync(join(repo, 'tmp', 'gate-rojo-qa'), JSON.stringify({ huella: 'h', falla: 'f' }));
+		expect(commitDelSelloVerde(join(repo, 'tmp'), 'qa')).toBeUndefined();
+		expect(registroRojo(join(repo, 'tmp'), 'qa')).toBeUndefined();
+		expect(commitDelSelloVerde(join(repo, 'tmp'), 'core')).toBeUndefined();
+	});
 });
 
 describe('el gate no repite lo que ya falló', () => {

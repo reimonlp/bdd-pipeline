@@ -55,8 +55,8 @@ export function existeRamaParalela(worktree: string, config: Config, rol: string
 	return r.status === 0;
 }
 
-/** The last commit signed `By <rol>.` on the role's parallel branch since `base`, if any. */
-export function commitEnRamaParalela(worktree: string, config: Config, rol: string, base: string): { sha: string; mensaje: string } | undefined {
+/** The last commit signed `By <rol>.` on the role's parallel branch since `base`, if any: abbreviated (`sha`) and whole (`completo`). */
+export function commitEnRamaParalela(worktree: string, config: Config, rol: string, base: string): { sha: string; completo: string; mensaje: string } | undefined {
 	if (!existeRamaParalela(worktree, config, rol)) return undefined;
 	const rama = ramaParalela(config, rol);
 	const r = spawnSync('git', ['log', '--reverse', '--format=%H%x1f%B%x00', `${base}..${rama}`], {
@@ -66,13 +66,13 @@ export function commitEnRamaParalela(worktree: string, config: Config, rol: stri
 	});
 	if (r.status !== 0) return undefined;
 	const firma = new RegExp(`^By ${rol}\\.$`, 'm');
-	let ultimo: { sha: string; mensaje: string } | undefined;
+	let ultimo: { sha: string; completo: string; mensaje: string } | undefined;
 	for (const registro of (r.stdout ?? '').split('\0')) {
 		const sep = registro.indexOf('\x1f');
 		if (sep < 0) continue;
 		const sha = registro.slice(0, sep).trim();
 		const msg = registro.slice(sep + 1).trim();
-		if (firma.test(msg)) ultimo = { sha: sha.slice(0, 7), mensaje: msg.split('\n')[0] };
+		if (firma.test(msg)) ultimo = { sha: sha.slice(0, 7), completo: sha, mensaje: msg.split('\n')[0] };
 	}
 	return ultimo;
 }

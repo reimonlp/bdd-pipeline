@@ -21,7 +21,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { cargarConfig, rutaDeCheckout } from './config.ts';
+import { cargarConfig, type Config, rutaDeCheckout } from './config.ts';
 import { MARCA_DE_SALTO } from './salto.ts';
 
 export const REGISTRO = 'tiempos.jsonl';
@@ -495,40 +495,76 @@ function resumenDelDesglose(desgloses: Desglose[]): string[] {
 	];
 }
 
-/** `bdd-pipeline eta [rol] [--ultimas N]`: whether the estimates hit, from the DONE stops of the timing record. */
-export function main(args: string[]): number {
-	const config = cargarConfig();
+/** One role in `eta`: its measured runs against their estimates (each with its split), the mean error and the mean split. */
+export interface RolDeEta {
+	rol: string;
+	corridas: { linea: string; desglose: string }[];
+	errorMedio?: string;
+	resumen: string[];
+}
+
+/** What `eta` reports for the last `ultimas` runs of `rol` (every role of the chain without one). */
+export interface DatosDeEta {
+	ultimas: number;
+	roles: RolDeEta[];
+}
+
+/** `eta`'s data (spec «eta»): from the DONE stops of the timing record of both checkouts. It writes nothing. */
+export function datosDeEta(config: Config, rol: string | undefined, ultimas: number): DatosDeEta {
+	const cadena = [...config.roles.specification, ...config.roles.implementation];
+	const eventos = leerRegistro(join(rutaDeCheckout(config, config.paths.mainCheckout), config.paths.tmp), join(rutaDeCheckout(config, config.paths.worktree), config.paths.tmp));
+	const medidas = eventos.filter((e): e is Parada & { minutos: number } => e.tipo === 'parada' && e.estado === 'DONE' && typeof e.minutos === 'number');
+	const roles = (rol ? [rol] : cadena).map((nombre): RolDeEta => {
+		const mostradas = medidas.filter((p) => p.rol === nombre).slice(-ultimas);
+		const lineas = mostradas.map(lineaDeCorrida);
+		const desgloses = mostradas.map(desgloseDe);
+		const errores = lineas.flatMap((l) => (l.error ? [l.error] : []));
+		const porcentajes = errores.flatMap((e) => (e.porcentaje === undefined ? [] : [e.porcentaje]));
+		const relativo = porcentajes.length > 0 ? ` (${Math.round(media(porcentajes))}%)` : '';
+		return {
+			rol: nombre,
+			corridas: lineas.map((l, i) => ({ linea: l.texto, desglose: lineaDeDesglose(desgloses[i]) })),
+			...(errores.length > 0 ? { errorMedio: `  error medio: ${Math.round(media(errores.map((e) => e.minutos)))} min${relativo} en ${errores.length} corridas` } : {}),
+			resumen: resumenDelDesglose(desgloses.filter((d) => d !== undefined))
+		};
+	});
+	return { ultimas, roles };
+}
+
+/** What `eta` prints: a function of its data alone. */
+export function textoDeEta(datos: DatosDeEta): string {
+	const salida = [`=== Estimado contra real (últimas ${datos.ultimas} corridas por rol) ===`];
+	for (const { rol, corridas, errorMedio, resumen } of datos.roles) {
+		if (corridas.length === 0) {
+			salida.push(`${rol}: sin corridas medidas.`);
+			continue;
+		}
+		salida.push(`${rol}:`, ...corridas.flatMap((c) => [c.linea, c.desglose]), ...(errorMedio ? [errorMedio] : []), ...resumen);
+	}
+	return `${salida.join('\n')}\n`;
+}
+
+/** The arguments of `eta [rol] [--ultimas N]`; undefined when they are not valid. */
+export function argumentosDeEta(config: Config, args: string[]): { rol?: string; ultimas: number } | undefined {
 	const cadena = [...config.roles.specification, ...config.roles.implementation];
 	let ultimas = 5;
 	let rol: string | undefined;
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === '--ultimas') {
 			ultimas = Number(args[++i]);
-			if (!Number.isInteger(ultimas) || ultimas < 1) return uso();
+			if (!Number.isInteger(ultimas) || ultimas < 1) return undefined;
 		} else if (cadena.includes(args[i]) && rol === undefined) rol = args[i];
-		else return uso();
+		else return undefined;
 	}
-	const eventos = leerRegistro(join(rutaDeCheckout(config, config.paths.mainCheckout), config.paths.tmp), join(rutaDeCheckout(config, config.paths.worktree), config.paths.tmp));
-	const medidas = eventos.filter((e): e is Parada & { minutos: number } => e.tipo === 'parada' && e.estado === 'DONE' && typeof e.minutos === 'number');
-	const salida = [`=== Estimado contra real (últimas ${ultimas} corridas por rol) ===`];
-	for (const nombre of rol ? [rol] : cadena) {
-		const mostradas = medidas.filter((p) => p.rol === nombre).slice(-ultimas);
-		if (mostradas.length === 0) {
-			salida.push(`${nombre}: sin corridas medidas.`);
-			continue;
-		}
-		const lineas = mostradas.map(lineaDeCorrida);
-		const desgloses = mostradas.map(desgloseDe);
-		salida.push(`${nombre}:`, ...lineas.flatMap((l, i) => [l.texto, lineaDeDesglose(desgloses[i])]));
-		const errores = lineas.flatMap((l) => (l.error ? [l.error] : []));
-		if (errores.length > 0) {
-			const porcentajes = errores.flatMap((e) => (e.porcentaje === undefined ? [] : [e.porcentaje]));
-			const relativo = porcentajes.length > 0 ? ` (${Math.round(media(porcentajes))}%)` : '';
-			salida.push(`  error medio: ${Math.round(media(errores.map((e) => e.minutos)))} min${relativo} en ${errores.length} corridas`);
-		}
-		salida.push(...resumenDelDesglose(desgloses.filter((d) => d !== undefined)));
-	}
-	console.log(salida.join('\n'));
+	return { rol, ultimas };
+}
+
+/** `bdd-pipeline eta [rol] [--ultimas N]`: whether the estimates hit, from the DONE stops of the timing record. */
+export function main(args: string[]): number {
+	const config = cargarConfig();
+	const argumentos = argumentosDeEta(config, args);
+	if (!argumentos) return uso();
+	process.stdout.write(textoDeEta(datosDeEta(config, argumentos.rol, argumentos.ultimas)));
 	return 0;
 }
 

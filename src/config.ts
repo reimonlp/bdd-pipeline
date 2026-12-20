@@ -2,7 +2,7 @@
 // roles, gate steps, tools, models) lives in `bdd-pipeline.config.json` at the
 // project root. See docs/config.md for the schema.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ReglaDeSalto } from './salto.ts';
@@ -338,4 +338,13 @@ export function expandir(plantilla: string, valores: Valores, pila: string[] = [
 /** HOME as it is now (os.homedir() does not see changes to process.env inside a worker thread). */
 export function casa(): string {
 	return process.env.HOME || homedir();
+}
+
+/** Where a command run by the MCP server leaves its data (spec «MCP: one data base»): the file BDD_PIPELINE_DATOS names. */
+export const VARIABLE_DE_DATOS = 'BDD_PIPELINE_DATOS';
+
+/** Leaves a command's data as JSON where the MCP server asked for it; nothing when run from the CLI. */
+export function publicarDatos(datos: object): void {
+	const ruta = process.env[VARIABLE_DE_DATOS];
+	if (ruta) writeFileSync(ruta, JSON.stringify(datos));
 }

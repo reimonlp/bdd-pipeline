@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoDelHook } from '../src/install.ts';
+import { comandoDelHook, lanzadorDelMcp } from '../src/install.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
 
 const FIXTURES = resolve('tests/fixtures/tareas-hogar-agents');
@@ -207,5 +207,48 @@ describe('install: idempotence', () => {
 		writeFileSync(join(proyecto, '.claude/settings.json'), texto);
 		expect(install().codigo).toBe(0);
 		expect(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8')).toBe(texto);
+	});
+});
+
+describe('install: the MCP entry in .mcp.json', () => {
+	const mcp = () => JSON.parse(readFileSync(join(proyecto, '.mcp.json'), 'utf8'));
+	const escribirMcp = (texto: string) => writeFileSync(join(proyecto, '.mcp.json'), texto);
+
+	it('creates .mcp.json with the server by absolute path outside $HOME, written last', () => {
+		const r = install();
+		expect(r.codigo).toBe(0);
+		expect(mcp()).toEqual({ mcpServers: { 'bdd-pipeline': { command: resolve('bdd-pipeline'), args: ['mcp'] } } });
+		expect(r.stdout.trim().split('\n').at(-1)).toBe('escrito .mcp.json');
+	});
+
+	it('writes the launcher as ${HOME}/… under the home, so the file carries no user name', () => {
+		const casa = resolve('..');
+		expect(install(casa).codigo).toBe(0);
+		expect(mcp().mcpServers['bdd-pipeline'].command).toBe(`\${HOME}/${basename(resolve('.'))}/bdd-pipeline`);
+		expect(lanzadorDelMcp('/home/user2/bdd-pipeline', '/home/user')).toBe('/home/user2/bdd-pipeline');
+	});
+
+	it('adds or replaces only its entry, keeping every other server and key', () => {
+		escribirMcp(JSON.stringify({ comentario: 'no tocar', mcpServers: { otro: { command: 'otro-mcp' }, 'bdd-pipeline': { command: '/viejo/bdd-pipeline' } } }));
+		const r = install();
+		expect(r.codigo).toBe(0);
+		expect(mcp()).toEqual({ comentario: 'no tocar', mcpServers: { otro: { command: 'otro-mcp' }, 'bdd-pipeline': { command: resolve('bdd-pipeline'), args: ['mcp'] } } });
+		expect(r.stdout).toContain('escrito .mcp.json');
+	});
+
+	it('refuses a .mcp.json that is not JSON before writing anything', () => {
+		escribirMcp('{ roto');
+		const r = install();
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toContain(`bdd-pipeline: ${join(proyecto, '.mcp.json')} no es JSON válido, no lo toco: `);
+		expect(readFileSync(join(proyecto, '.mcp.json'), 'utf8')).toBe('{ roto');
+		expect(existsSync(join(proyecto, '.claude'))).toBe(false);
+	});
+
+	it('a second run leaves .mcp.json unchanged', () => {
+		expect(install().codigo).toBe(0);
+		const r = install();
+		expect(r.stdout.trim().split('\n').at(-1)).toBe('sin cambios .mcp.json');
+		expect(r.stdout).not.toContain('escrito');
 	});
 });

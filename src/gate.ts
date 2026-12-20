@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete } from './config.ts';
+import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete, publicarDatos } from './config.ts';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, plazo, sinTiempo, tomarBloqueo } from './bloqueo.ts';
 import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
@@ -508,6 +508,26 @@ function saltoInvalido(rol: string): string | undefined {
 	return salto.saltear ? undefined : `el commit dice Skipped-By pero el rol no se puede saltear: ${salto.motivo}`;
 }
 
+/** The commit a role's green stamp (`<tmp>/gate-verde-<rol>`) was written for; undefined without a stamp or for a stamp that names none. */
+export function commitDelSelloVerde(tmpDir: string, rol: string): string | undefined {
+	const ruta = join(tmpDir, `gate-verde-${rol}`);
+	if (!existsSync(ruta)) return undefined;
+	return readFileSync(ruta, 'utf8').split('\n')[1]?.trim() || undefined;
+}
+
+/** A role's red record (`<tmp>/gate-rojo-<rol>`): the commit it failed on, the failing step and its message; undefined when there is none or it names no commit. */
+export function registroRojo(tmpDir: string, rol: string): { commit: string; paso: string; mensaje: string } | undefined {
+	const ruta = join(tmpDir, `gate-rojo-${rol}`);
+	if (!existsSync(ruta)) return undefined;
+	try {
+		const anotado = JSON.parse(readFileSync(ruta, 'utf8')) as { commit?: unknown; paso?: unknown; falla?: unknown };
+		if (typeof anotado.commit !== 'string' || typeof anotado.paso !== 'string') return undefined;
+		return { commit: anotado.commit, paso: anotado.paso, mensaje: typeof anotado.falla === 'string' ? anotado.falla : '' };
+	} catch {
+		return undefined;
+	}
+}
+
 /** The failure a step gave on this same fingerprint (commit, engine, config, package, base), if one did. */
 function fallaDelCommit(ruta: string, actual: string): string | undefined {
 	if (!existsSync(ruta)) return undefined;
@@ -707,8 +727,10 @@ export async function main(args: string[]): Promise<number> {
 		return CODIGO_OCUPADO;
 	}
 	const ejecucion: EjecucionDeGate = { inicio: Date.now(), fin: 0, resultado: 'fallo', pasos: {} };
+	pasoFallido = undefined;
 	try {
 		const codigo = await correrGate(rol, ejecucion);
+		publicarDatos({ rol, ...(codigo !== 0 && pasoFallido ? { paso: pasoFallido } : {}) });
 		if (ejecucion.resultado !== 'reuso') ejecucion.resultado = codigo === 0 ? 'paso' : 'fallo';
 		return codigo;
 	} finally {
@@ -716,6 +738,9 @@ export async function main(args: string[]): Promise<number> {
 		bloqueo.liberar();
 	}
 }
+
+/** The step the current run failed on, for the data the MCP server reads (`paso`). */
+let pasoFallido: string | undefined;
 
 /** Adds a step's run time to its `gate.steps` name. */
 function medirPaso(ejecucion: EjecucionDeGate, paso: Paso, desde: number): void {
@@ -739,7 +764,7 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 	}
 	const verde = tmp(`gate-verde-${rol}`);
 	const actual = huella();
-	if (existsSync(verde) && readFileSync(verde, 'utf8') === actual) {
+	if (existsSync(verde) && readFileSync(verde, 'utf8').split('\n')[0] === actual) {
 		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya pasó en este commit, no se repite');
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
@@ -752,6 +777,7 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 	if (fallaAnotada !== undefined) {
 		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya falló en este commit, no se repite');
+		pasoFallido = registroRojo(config.paths.tmp, rol)?.paso;
 		console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${fallaAnotada}`);
 		return 1;
 	}
@@ -776,7 +802,8 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 			restaurar?.();
 			const falla = `GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}${ofensores}`;
 			console.error(falla);
-			if (existsSync(config.paths.tmp)) writeFileSync(rojo, JSON.stringify({ huella: actual, falla }));
+			pasoFallido = paso.nombre;
+			if (existsSync(config.paths.tmp)) writeFileSync(rojo, JSON.stringify({ huella: actual, falla, commit: headSha(), paso: paso.nombre }));
 			return 1;
 		}
 		restaurar?.();
@@ -902,7 +929,7 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 			}
 		}
 	}
-	if (existsSync(config.paths.tmp)) writeFileSync(verde, actual);
+	if (existsSync(config.paths.tmp)) writeFileSync(verde, `${actual}\n${headSha()}\n`);
 	rmSync(rojo, { force: true });
 	anotarCubierto();
 	anotar(rol, 'OK');

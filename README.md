@@ -170,12 +170,14 @@ bdd-pipeline <command> [args...]
 | | Command | Does |
 |---|---|---|
 | **Set up a project** | [`init`](docs/commands.md#cmd-init) | Scaffold the config, package templates and pipeline structure. |
-|  | [`install`](docs/commands.md#cmd-install) | Render the role agents and wire the `SubagentStop` hook. |
+|  | [`install`](docs/commands.md#cmd-install) | Render the role agents, wire the `SubagentStop` hook and the MCP server in `.mcp.json`. |
 |  | [`doctor`](docs/commands.md#cmd-doctor) | Validate config, branches, worktree, tools and hooks; repair leftovers. `--smoke` runs the gates on a toy feature. |
-| **Drive the chain** | [`next`](docs/commands.md#cmd-next) | Print the estimate, the follow command and the next role's launch prompt. |
+| **Drive the chain** | [`start`](docs/commands.md#cmd-start) | Begin a feature: create its package with the request and make it active. |
+|  | [`next`](docs/commands.md#cmd-next) | Print the estimate, the follow command and the next role's launch prompt; a role without a green gate goes again. |
 |  | [`skip`](docs/commands.md#cmd-skip) | Skip a role with nothing to do, with an empty checked commit. |
 |  | [`merge`](docs/commands.md#cmd-merge) | Integrate completed parallel role branches into the shared worktree. |
 |  | [`reopen`](docs/commands.md#cmd-reopen) | Send the chain back to a role for rework. |
+|  | [`sync`](docs/commands.md#cmd-sync) | Final sync of a finished feature: integrate both branches and close it. |
 |  | [`abort`](docs/commands.md#cmd-abort) | Reset the shared worktree to the integration base. |
 | **Watch progress** | [`follow`](docs/commands.md#cmd-follow) | Stream a role's progress for a Monitor; exit when its gate passes. |
 |  | [`status`](docs/commands.md#cmd-status) | Show the active feature, each role's progress, gates and ETA. |
@@ -186,6 +188,7 @@ bdd-pipeline <command> [args...]
 |  | [`mutate`](docs/commands.md#cmd-mutate) | Mutation-test the lines a feature changed in one source file. |
 | **Acceptance (APS)** | [`generate`](docs/commands.md#cmd-generate) | Parse each feature to IR and write its Vitest entrypoint. |
 |  | [`acceptance-mutate`](docs/commands.md#cmd-acceptance-mutate) | Mutate one feature's Gherkin with the APS gherkin-mutator. |
+| **Agents** | [`mcp`](docs/commands.md#cmd-mcp) | The MCP server the agent starts: the pipeline's reads and actions as tools. |
 
 Click a command for its full behavior.
 

@@ -28,7 +28,10 @@ const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number 
 	reset: () => import('./abort.ts'),
 	audit: () => import('./audit.ts'),
 	mutate: () => import('./mutate.ts'),
-	reopen: () => import('./reopen.ts')
+	reopen: () => import('./reopen.ts'),
+	start: () => import('./start.ts'),
+	sync: () => import('./sync.ts'),
+	mcp: () => import('./mcp.ts')
 };
 
 const [comando, ...args] = process.argv.slice(2);

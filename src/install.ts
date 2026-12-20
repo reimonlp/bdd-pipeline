@@ -1,6 +1,6 @@
 // bdd-pipeline install — renders the role agents into the project's agents
-// directory and wires the SubagentStop hook in `.claude/settings.json`
-// (see docs/commands.md, «install»). Run it from the project root.
+// directory, wires the SubagentStop hook in `.claude/settings.json` and the MCP
+// server in `.mcp.json` (see docs/commands.md, «install»). Run it from the project root.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +15,17 @@ export const PLANTILLAS = join(RAIZ, 'templates/agents');
  * Elsewhere, by absolute path.
  */
 export function comandoDelHook(lanzador: string, home: string): string {
-	const dentro = home !== '' && home !== sep && lanzador.startsWith(home.endsWith(sep) ? home : `${home}${sep}`);
-	if (!dentro) return `${lanzador} hook`;
+	if (!bajoElHome(lanzador, home)) return `${lanzador} hook`;
 	return `"$HOME/${relative(home, lanzador)}" hook`;
+}
+
+function bajoElHome(lanzador: string, home: string): boolean {
+	return home !== '' && home !== sep && lanzador.startsWith(home.endsWith(sep) ? home : `${home}${sep}`);
+}
+
+/** The MCP server's launcher in `.mcp.json` (spec «install: the MCP entry»): `${HOME}/<relative path>` under the user's home, else absolute. */
+export function lanzadorDelMcp(lanzador: string, home: string): string {
+	return bajoElHome(lanzador, home) ? `\${HOME}/${relative(home, lanzador)}` : lanzador;
 }
 /** Any `bdd-pipeline hook` command, wherever that checkout lives: it is this command's own entry. */
 export const PROPIO = /(^|[/"'\s])bdd-pipeline["']?\s+hook\s*$/;
@@ -104,18 +112,33 @@ function hookDe(config: Config): Hook {
 
 type Escritura = { ruta: string; texto: string };
 
-/** The settings file to write, or undefined when it already holds the same settings. */
-function settingsNuevos(ruta: string, config: Config): Escritura | undefined {
-	let actuales: Settings = {};
-	if (existsSync(ruta)) {
-		try {
-			actuales = JSON.parse(readFileSync(ruta, 'utf8'));
-		} catch (error) {
-			throw new Error(`bdd-pipeline: ${ruta} no es JSON válido, no lo toco: ${(error as Error).message}`);
-		}
+/** A JSON file the user shares with us: `{}` when it does not exist; one that is not valid JSON is never touched. */
+function leerJsonCompartido(ruta: string): Record<string, unknown> {
+	if (!existsSync(ruta)) return {};
+	try {
+		return JSON.parse(readFileSync(ruta, 'utf8'));
+	} catch (error) {
+		throw new Error(`bdd-pipeline: ${ruta} no es JSON válido, no lo toco: ${(error as Error).message}`);
 	}
-	const nuevos = conectarHook(actuales, hookDe(config), config.hook.replaces ?? []);
-	return JSON.stringify(nuevos) === JSON.stringify(actuales) ? undefined : { ruta, texto: `${JSON.stringify(nuevos, null, 2)}\n` };
+}
+
+/** The shared file to write: unchanged text when it already holds the same data. */
+function escrituraDe(ruta: string, actuales: Record<string, unknown>, nuevos: Record<string, unknown>): Escritura {
+	const igual = existsSync(ruta) && JSON.stringify(nuevos) === JSON.stringify(actuales);
+	return { ruta, texto: igual ? readFileSync(ruta, 'utf8') : `${JSON.stringify(nuevos, null, 2)}\n` };
+}
+
+function settingsNuevos(ruta: string, config: Config): Escritura {
+	const actuales = leerJsonCompartido(ruta) as Settings;
+	return escrituraDe(ruta, actuales, conectarHook(actuales, hookDe(config), config.hook.replaces ?? []));
+}
+
+/** `.mcp.json` with only `mcpServers.bdd-pipeline` added or replaced: every other server and key stays. */
+function mcpNuevo(ruta: string): Escritura {
+	const actuales = leerJsonCompartido(ruta);
+	const servidores = typeof actuales.mcpServers === 'object' && actuales.mcpServers !== null ? (actuales.mcpServers as Record<string, unknown>) : {};
+	const nuestro = { command: lanzadorDelMcp(join(RAIZ, 'bdd-pipeline'), casa()), args: ['mcp'] };
+	return escrituraDe(ruta, actuales, { ...actuales, mcpServers: { ...servidores, 'bdd-pipeline': nuestro } });
 }
 
 export function main(): number {
@@ -132,7 +155,7 @@ export function main(): number {
 		return { ruta: join(proyecto, config.paths.agents, `${rol}.md`), texto: renderizarAgente(config, rol, readFileSync(plantilla, 'utf8'), slots) };
 	});
 	const settings = join(proyecto, '.claude/settings.json');
-	const escrituras = [...agentes, settingsNuevos(settings, config) ?? { ruta: settings, texto: readFileSync(settings, 'utf8') }];
+	const escrituras = [...agentes, settingsNuevos(settings, config), mcpNuevo(join(proyecto, '.mcp.json'))];
 	for (const { ruta, texto } of escrituras) {
 		const nombre = relative(proyecto, ruta);
 		if (existsSync(ruta) && readFileSync(ruta, 'utf8') === texto) {
