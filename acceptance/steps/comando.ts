@@ -78,18 +78,11 @@ export const pasosDeComando: StepDefinition[] = [
 		}
 	},
 	{
-		pattern: /^the output has the line "([^"<]*)"$/,
+		pattern: /^the output has the line "([^"]*)"$/,
 		run(world, linea) {
 			tieneLaLinea(world, linea);
 		}
 	},
-	// The same step with 1 to 3 `<name>` placeholders inside the line: the runtime only resolves a capture that is a whole placeholder, so each one is its own group.
-	...[1, 2, 3].map((cuantos): StepDefinition => ({
-		pattern: new RegExp(`^the output has the line "([^"<]*)${'(<[A-Za-z0-9_]+>)([^"<]*)'.repeat(cuantos)}"$`),
-		run(world, ...partes) {
-			tieneLaLinea(world, partes.join(''));
-		}
-	})),
 	{
 		pattern: /^the next output line is "([^"]*)"$/,
 		run(world, linea) {

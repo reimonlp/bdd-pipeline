@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { correr } from './comando.ts';
-import { compartido, expandir, leerArbol, lineasDeLaSalida, ramas } from './contexto.ts';
+import { cambiosDeArchivos, compartido, expandir, leerEn, lineasDeLaSalida, ramas } from './contexto.ts';
 import { git } from './proyecto.ts';
 import { CLI, scenarioDir, type StepDefinition, type World } from './world.ts';
 
@@ -13,12 +13,6 @@ function conLaLinea(world: World, que: string, coincide: (linea: string) => bool
 
 function primeraLinea(texto: string): string {
 	return texto.split('\n')[0];
-}
-
-function leerEn(raiz: string, ruta: string): string {
-	const archivo = join(raiz, ruta);
-	if (!existsSync(archivo)) throw new Error(`"${ruta}" no existe en ${raiz}`);
-	return readFileSync(archivo, 'utf8');
 }
 
 interface ConfigMcp {
@@ -43,7 +37,7 @@ function argumentosIguales(entrada: { args?: string[] }, args: string): void {
 
 /** The launcher a command names, with `${HOME}` expanded as the run saw it. */
 function lanzadorDe(world: World, comando: string): string {
-	return realpathSync(comando.replaceAll('${HOME}', world.home ?? process.env.HOME ?? ''));
+	return realpathSync(comando.replaceAll('${HOME}', world.home ?? ''));
 }
 
 function escribirMcp(world: World, cambio: (config: ConfigMcp) => void): void {
@@ -55,7 +49,7 @@ function escribirMcp(world: World, cambio: (config: ConfigMcp) => void): void {
 
 function instalar(world: World, home: string): void {
 	world.home = home;
-	correr(world, 'install', [], { env: { HOME: home } });
+	correr(world, 'install');
 }
 
 function salidaCompleta(world: World): string {
@@ -112,18 +106,10 @@ export const pasosDeSalida: StepDefinition[] = [
 	{
 		pattern: /^no file of the project or its worktree changed$/,
 		run(world) {
-			if (!world.antes) throw new Error('ningún comando corrió antes');
 			// A call the server refused did nothing to write: that nothing changed says nothing about the tool.
 			if (world.respuesta?.error) throw new Error(`la llamada MCP contestó con un error: ${JSON.stringify(world.respuesta.error)}`);
-			const antes = world.antes;
-			const ahora = new Map<string, string>();
-			leerArbol(world.dir, ahora);
-			if (world.worktree) leerArbol(world.worktree, ahora);
-			const cambios = [
-				...[...ahora].filter(([ruta, texto]) => antes.get(ruta) !== texto).map(([ruta]) => (antes.has(ruta) ? `cambió ${ruta}` : `apareció ${ruta}`)),
-				...[...antes].filter(([ruta]) => !ahora.has(ruta)).map(([ruta]) => `desapareció ${ruta}`)
-			];
-			if (cambios.length > 0) throw new Error(`cambiaron archivos:\n${cambios.join('\n')}`);
+			const cambios = cambiosDeArchivos(world);
+			if (cambios.length > 0) throw new Error(`cambiaron archivos:\n${cambios.map((c) => `${c.que} ${c.ruta}`).join('\n')}`);
 		}
 	},
 	{

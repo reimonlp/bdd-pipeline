@@ -131,19 +131,13 @@ function sembrarPrincipal(world: World, feature: string, especificada: boolean):
 	escribir(join(world.dir, 'tmp', 'paquete-actual'), `${ruta}\n`);
 }
 
-/** Sets `valor` at the dotted `clave` of the scenario's config, in the main checkout, keeping it through the later config rewrites. */
-function ponerEnConfig(world: World, clave: string, valor: string): void {
-	let convertido: unknown = valor;
-	try {
-		convertido = JSON.parse(valor);
-	} catch {
-		// Not JSON: a string.
-	}
+/** Changes the dotted `clave` of the scenario's config, in the main checkout, keeping it through the later config rewrites. */
+function cambiarConfig(world: World, clave: string, cambio: (seccion: Record<string, unknown>, ultima: string) => void): void {
 	const poner = (objeto: Record<string, unknown>) => {
 		const partes = clave.split('.');
 		let actual = objeto;
 		for (const parte of partes.slice(0, -1)) actual = (actual[parte] ??= {}) as Record<string, unknown>;
-		actual[partes[partes.length - 1]] = convertido;
+		cambio(actual, partes[partes.length - 1]);
 	};
 	const config = JSON.parse(readFileSync(rutaDeConfig(world), 'utf8')) as Record<string, unknown>;
 	poner(config);
@@ -154,6 +148,15 @@ function ponerEnConfig(world: World, clave: string, valor: string): void {
 		escribirConfig(world);
 	}
 	confirmarConfig(world);
+}
+
+/** A cell of the scenario as the config value it stands for: JSON data, or else a string. */
+function valorDeCelda(valor: string): unknown {
+	try {
+		return JSON.parse(valor);
+	} catch {
+		return valor;
+	}
 }
 
 const EJEMPLO_DE_SPEC = ['## Reglas', 'Texto de reglas.', '', '### `start`: begin a feature', 'Texto de start.', '', '#### Detalle de start', 'Texto del detalle.', '', '### `sync`: the final sync', 'Texto de sync.', '', '## Otra parte', 'Texto de otra parte.', ''].join('\n');
@@ -258,7 +261,18 @@ export const pasosDeEspecificacion: StepDefinition[] = [
 		pattern: /^the config's "([^"]+)" is "([^"]*)"$/,
 		run(world, clave, valor) {
 			prepararCadena(world);
-			ponerEnConfig(world, clave, valor);
+			cambiarConfig(world, clave, (seccion, ultima) => {
+				seccion[ultima] = valorDeCelda(valor);
+			});
+		}
+	},
+	{
+		pattern: /^the config has no "([^"]+)"$/,
+		run(world, clave) {
+			prepararCadena(world);
+			cambiarConfig(world, clave, (seccion, ultima) => {
+				delete seccion[ultima];
+			});
 		}
 	},
 	{

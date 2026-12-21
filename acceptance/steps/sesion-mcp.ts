@@ -4,7 +4,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } f
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { commitDe, expandir, instantanea } from './contexto.ts';
-import { cerrarPendientes, CLI, ENTORNO_GIT, raizDelCheckout, registrarCierre, scenarioDir, type StepDefinition, type World } from './world.ts';
+import { CLI, ENTORNO_GIT, raizDelCheckout, registrarCierre, scenarioDir, type StepDefinition, type World } from './world.ts';
 
 export interface Mensaje {
 	jsonrpc?: string;
@@ -44,12 +44,7 @@ function vivo(pid: number): boolean {
 	}
 }
 
-/** The scenario that opened the last session: the next one to open a session closes the servers it left. */
-let mundoDeLaSesion: World | undefined;
-
 function abrirSesion(world: World, cwd: string, env: Record<string, string> = {}): SesionMcp {
-	if (mundoDeLaSesion !== world) cerrarPendientes();
-	mundoDeLaSesion = world;
 	const dir = scenarioDir('bdd-pipeline-acceptance-mcp-');
 	const fifo = join(dir, 'entrada');
 	const mk = spawnSync('mkfifo', [fifo]);

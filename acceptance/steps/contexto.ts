@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './proyecto.ts';
-import type { Registro, World } from './world.ts';
+import { CLI, type Registro, type World } from './world.ts';
 
 export const FIRMA = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>';
 
@@ -50,10 +50,11 @@ export function hoy(): string {
 	return `${ahora.getFullYear()}-${dosDigitos(ahora.getMonth() + 1)}-${dosDigitos(ahora.getDate())}`;
 }
 
-/** `{dir}`, `{today}`, `{head}` and `{sha:<rol>}` in an expected value. */
+/** `{dir}`, `{launcher}`, `{today}`, `{head}` and `{sha:<rol>}` in an expected value (`{env:HOME}` and `$HOME` are literal text). */
 export function expandir(world: World, texto: string): string {
 	return texto
 		.replaceAll('{dir}', () => world.dir)
+		.replaceAll('{launcher}', () => CLI)
 		.replaceAll('{today}', () => hoy())
 		.replace(/\{head\}/g, () => git(world.dir, 'rev-parse', '--short', 'HEAD'))
 		.replace(/\{sha:([\w-]+)\}/g, (_, rol: string) => commitDe(world, rol));
@@ -82,6 +83,26 @@ export function leerArbol(raiz: string, destino: Map<string, string>): void {
 		if (entrada.isDirectory()) leerArbol(ruta, destino);
 		else if (entrada.isFile()) destino.set(ruta, readFileSync(ruta, 'utf8'));
 	}
+}
+
+/** The text of a file the scenario expects to exist. */
+export function leerEn(raiz: string, ruta: string): string {
+	const archivo = join(raiz, ruta);
+	if (!existsSync(archivo)) throw new Error(`"${ruta}" no existe en ${raiz}`);
+	return readFileSync(archivo, 'utf8');
+}
+
+/** Every file of the project and its worktree written, created or deleted since the last When started, by absolute path. */
+export function cambiosDeArchivos(world: World): { que: 'cambió' | 'apareció' | 'desapareció'; ruta: string }[] {
+	const antes = world.antes;
+	if (!antes) throw new Error('ningún comando corrió antes');
+	const ahora = new Map<string, string>();
+	leerArbol(world.dir, ahora);
+	if (world.worktree) leerArbol(world.worktree, ahora);
+	return [
+		...[...ahora].filter(([ruta, texto]) => antes.get(ruta) !== texto).map(([ruta]) => ({ que: antes.has(ruta) ? ('cambió' as const) : ('apareció' as const), ruta })),
+		...[...antes].filter(([ruta]) => !ahora.has(ruta)).map(([ruta]) => ({ que: 'desapareció' as const, ruta }))
+	];
 }
 
 export function head(world: World): string {

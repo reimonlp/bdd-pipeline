@@ -56,8 +56,10 @@ export interface World {
 	/** The MCP session the steps talk to and the last answer it gave (see sesion-mcp.ts). */
 	sesion?: SesionMcp;
 	respuesta?: Mensaje;
-	/** The HOME of the last `install` run, when the scenario set it. */
+	/** The HOME of the runs: an empty directory of the scenario (see casaDe) unless a step chose another. Never the user's. */
 	home?: string;
+	/** `disabledTools` of the MCP server the last Then read in an Antigravity agent. */
+	toolsNegadas?: string[];
 }
 
 /** A DONE run of a role, written to the timing record with its gate data (undefined: recorded before the split). */
@@ -127,7 +129,7 @@ export function registrarCierre(cierre: () => void): void {
 	cierres.push(cierre);
 }
 
-/** A fresh directory for a scenario, removed by removeScenarioDirs when the test file ends (see acceptance/limpieza.ts). */
+/** A fresh directory for a scenario, removed by removeScenarioDirs when the scenario ends. */
 export function scenarioDir(prefijo = 'bdd-pipeline-acceptance-'): string {
 	const directorio = realpathSync(mkdtempSync(join(tmpdir(), prefijo)));
 	temporales.push(directorio);
@@ -139,18 +141,25 @@ export function registrarTemporal(directorio: string): void {
 	temporales.push(directorio);
 }
 
-/** Undoes what earlier scenarios registered. `acceptance-mutate` runs the scenarios without the test file's end, so each one cleans up after the last. */
-export function cerrarPendientes(): void {
-	for (const cierre of cierres.splice(0)) cierre();
-}
-
+/** Undoes what the scenario registered and removes its directories. */
 export function removeScenarioDirs(): void {
-	cerrarPendientes();
-	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
+	for (const cierre of cierres.splice(0)) cierre();
+	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+/**
+ * Cleans up after the previous scenario first, and after this one as soon as it ends (a scenario runs in one go, so
+ * nothing else runs before): `acceptance-mutate` runs them without the test file's end.
+ */
 export function createWorld(): World {
+	removeScenarioDirs();
+	setImmediate(removeScenarioDirs);
 	return { dir: scenarioDir() };
+}
+
+/** The HOME the scenario's runs see. */
+export function casaDe(world: World): string {
+	return (world.home ??= scenarioDir('bdd-pipeline-acceptance-home-'));
 }
 
 /** Runs the CLI under test in the scenario's project, isolated from the pipeline that runs the suite. */
@@ -159,7 +168,7 @@ export function runCli(world: World, args: string[], opciones: Opciones = {}): R
 	// The gate and the hook export these for the real project: the CLI under test must find the scenario's config.
 	delete env.BDD_PIPELINE_CONFIG;
 	delete env.CLAUDE_PROJECT_DIR;
-	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...ENTORNO_GIT, ...opciones.env } });
+	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...ENTORNO_GIT, HOME: casaDe(world), ...opciones.env } });
 	world.last = { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 	return world.last;
 }

@@ -1,6 +1,7 @@
 // Project filter for equivalent mutations (mutator-spec.md, "Equivalent Mutation Filters").
-// A mutation is equivalent when the scenario's Then steps cannot tell it from the original because the CLI or the
-// MCP server treats both values alike: every rule names the steps it relies on and the class of values it covers.
+// A mutation is equivalent when the scenario's Then steps cannot tell it from the original because the CLI, the
+// hook or the MCP server treats both values alike: every rule names the steps it relies on and the class of values it covers.
+import { isDeepStrictEqual } from 'node:util';
 import { configInicial } from '../src/init.ts';
 import type { Example, Feature, Scenario } from '../src/acceptance/ir.ts';
 
@@ -49,6 +50,110 @@ function comandoConOpciones(escenario: Scenario, fila: Example, clave: string): 
 	return undefined;
 }
 
+/** The value a cell stands for in a config or a JSON file: JSON data, or undefined when it is not JSON. */
+function comoJson(celda: string): unknown {
+	try {
+		return JSON.parse(celda);
+	} catch {
+		return undefined;
+	}
+}
+
+const esMapa = (valor: unknown): valor is Record<string, unknown> => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+
+/** `install`'s arguments are valid: none, or one `--agent` with a known agent (spec «install --agent»: Usage). */
+const installAcepta = (opciones: string) => /^(--agent (claude|opencode|antigravity))?$/.test(opciones.split(' ').filter(Boolean).join(' '));
+
+/** The files each agent's `install` writes or reads (spec «install --agent»: the table of files); any other is the user's. */
+function esDeInstall(agente: string, ruta: string): boolean {
+	const roles = CADENA.join('|');
+	const propios: Record<string, RegExp> = {
+		opencode: new RegExp(`^\\.opencode/(agents/(${roles})\\.md|plugins/bdd-pipeline\\.ts|opencode\\.jsonc?)$`),
+		antigravity: new RegExp(`^\\.agents/(agents/(${roles})\\.md|hooks/(${roles})\\.json|mcp_config\\.json)$`)
+	};
+	return !propios[agente] || propios[agente].test(ruta);
+}
+
+/** Antigravity's tier of a model id, in the spec's order; undefined when only the letter case decides it, which the spec does not settle. */
+function nivel(modelo: string): string | undefined {
+	const de = (id: string) => (/opus|pro/.test(id) ? 'pro' : /sonnet|haiku|flash/.test(id) ? 'flash' : 'inherit');
+	return de(modelo) === de(modelo.toLowerCase()) ? de(modelo) : undefined;
+}
+
+/** What `install --agent opencode` makes of `agents.opencodeModels`: the model of each role or its error (undefined: several errors, whose order the spec does not say). */
+function modelosDeOpencode(celda: string): { error?: string; modelos?: Record<string, unknown> } | undefined {
+	const valor = comoJson(celda);
+	if (!esMapa(valor)) return { error: 'no es un objeto' };
+	const errores = Object.entries(valor).flatMap(([rol, modelo]) => {
+		if (!CADENA.includes(rol)) return [`${rol} no es un rol`];
+		return typeof modelo === 'string' && /^[^/\s]+\/\S+$/.test(modelo) ? [] : [`${rol} no tiene la forma`];
+	});
+	if (errores.length > 1) return undefined;
+	return errores.length === 1 ? { error: errores[0] } : { modelos: valor };
+}
+
+/** The value at a dotted path, or undefined. */
+const enRuta = (valor: unknown, camino: string): unknown => camino.split('.').reduce<unknown>((actual, clave) => (esMapa(actual) ? actual[clave] : undefined), valor);
+
+/** The runs of the install and hook features whose Then steps cannot tell `mutada` from `original`. */
+function equivaleEnInstalacion(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
+	const original = fila[key];
+	const celda = `"<${key}>"`;
+	const pasos = textos(escenario);
+	const corre = (opciones: string) => pasos.some((t) => t.startsWith(`I run "bdd-pipeline install" with the options "${opciones}"`));
+
+	// JSON cells compare as data.
+	if (/^[[{"]/.test(original) && comoJson(original) !== undefined && isDeepStrictEqual(comoJson(original), comoJson(mutada))) return true;
+	// Any wrong arguments give the usage and write nothing.
+	if (corre(`<${key}>`) && tiene(escenario, 'the output has the line "uso: bdd-pipeline install [--agent claude|opencode|antigravity]"')) return !installAcepta(original) && !installAcepta(mutada);
+	// A run for one agent does not look at the other agents' files, and leaves the user's own in its directories.
+	if (pasos.some((t) => t.startsWith(`the files ${celda} each contain `)) && tiene(escenario, 'the command changed only files under "<propios>"')) {
+		return mutada.split(',').every((ruta) => !fila.propios.split(',').some((p) => ruta.trim().startsWith(p.trim())));
+	}
+	if (pasos.some((t) => t.startsWith(`the file ${celda} contains `)) && tiene(escenario, `the command left ${celda} unchanged`)) return !esDeInstall(fila.agente, original) && !esDeInstall(fila.agente, mutada);
+
+	// agents.opencodeModels is read only by install --agent opencode; there, equal errors or an equal model for the role read.
+	if (tiene(escenario, `the config's "agents.opencodeModels" is ${celda}`)) {
+		if (!corre('--agent opencode')) return fila.comando !== undefined && !fila.comando.includes('opencode');
+		const [a, b] = [modelosDeOpencode(original), modelosDeOpencode(mutada)];
+		if (!a || !b || a.error !== b.error) return false;
+		const rol = fila.rol ?? 'core';
+		return a.error !== undefined || a.modelos?.[rol] === b.modelos?.[rol];
+	}
+	// agents.roles.<rol>.model does not reach OpenCode's files; in Antigravity's only its tier does.
+	if (tiene(escenario, `the config's "agents.roles.core.model" is ${celda}`) && mutada.trim() !== '' && comoJson(mutada) === undefined) {
+		if (corre('--agent opencode')) return true;
+		if (corre('--agent antigravity')) return nivel(original) !== undefined && nivel(original) === nivel(mutada);
+	}
+	// hook.timeout is written as it is, and the Then expects the same cell.
+	if (tiene(escenario, `the config's "hook.timeout" is ${celda}`) && pasos.some((t) => t.startsWith('the JSON of ') && t.includes(` has ${celda} at `))) return /^[1-9]\d*$/.test(mutada);
+
+	const archivo = pasos.map((t) => /^the file "([^"]+)" contains "<([^>]+)>"$/.exec(t)).find((p) => p?.[2] === key);
+	if (archivo) {
+		// With opencode.json present, opencode.jsonc is not read.
+		if (archivo[1] === '.opencode/opencode.jsonc' && pasos.some((t) => t.startsWith('the file ".opencode/opencode.json" contains '))) return true;
+		// Any text that is not valid JSON is refused with the same message, up to its reason.
+		if (pasos.some((t) => t.includes('no es JSON válido, no lo toco: '))) return comoJson(original) === undefined && comoJson(mutada) === undefined;
+		// Our entry is replaced whatever it held: only the paths the Then steps read have to be the same.
+		const [a, b] = [comoJson(original), comoJson(mutada)];
+		const leidas = pasos.flatMap((t) => /^the JSON of "[^"]+" has "[^"]+" at "([^"]+)"$/.exec(t)?.[1] ?? []);
+		const deMapas = (valor: unknown) => esMapa(valor) && ['mcp', 'mcp.servers', 'mcpServers'].every((r) => enRuta(valor, r) === undefined || esMapa(enRuta(valor, r)));
+		return deMapas(a) && deMapas(b) && leidas.every((r) => isDeepStrictEqual(enRuta(a, r), enRuta(b, r)));
+	}
+
+	// A stop whose agent is not a role of the chain runs nothing, whatever its name.
+	const parada = pasos.some((t) => t.startsWith(`the OpenCode plugin runs the hook for the agent ${celda} `) || t.startsWith(`Antigravity's Stop hook of the role ${celda} `));
+	if (parada && tiene(escenario, 'no file of the project or its worktree changed')) return !CADENA.includes(original) && !CADENA.includes(mutada);
+	// The hook waits what the config says for another gate's lock, which the scenario holds for 20 s, and says how long.
+	if (tiene(escenario, `the config's "hook.waitMinutes" is ${celda}`) && pasos.some((t) => t.includes(`otro gate sigue corriendo tras <${key}> min`))) return Number(mutada) > 0 && Number(mutada) < 0.3 && String(Number(mutada)) === mutada;
+	// hook.maxBlocks is how many blocks the role gets at most: with one or none, its second stop is let through.
+	if (tiene(escenario, `the config's "hook.maxBlocks" is ${celda}`) && tiene(escenario, 'the command printed nothing')) {
+		const paradas = pasos.filter((t) => t.startsWith("Antigravity's Stop hook ") || t.startsWith('the OpenCode plugin runs the hook ')).length;
+		return paradas === 2 && /^-?\d+$/.test(mutada) && Number(mutada) <= 1;
+	}
+	return false;
+}
+
 export function isEquivalent(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean {
 	const escenario = feature.scenarios[candidata.scenario];
 	const fila = escenario?.examples[candidata.example];
@@ -56,6 +161,7 @@ export function isEquivalent(feature: Feature, candidata: { scenario: number; ex
 	const { key, mutated } = candidata;
 	const original = fila[key];
 	const celda = `"<${key}>"`;
+	if (equivaleEnInstalacion(escenario, fila, key, mutated)) return true;
 
 	// A notification never gets an answer, whatever its method.
 	if (tiene(escenario, `the agent sends a notification with the method ${celda}`) && tiene(escenario, 'the server sends no answer')) return true;

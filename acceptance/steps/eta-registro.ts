@@ -4,12 +4,14 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSy
 import { dirname, join } from 'node:path';
 import { checkoutDe, compartido, confirmarConfig, FIRMA, registroDe, rutaDeConfig } from './contexto.ts';
 import { git } from './proyecto.ts';
-import { CLI, ENTORNO_GIT, registrarTemporal, runCli, scenarioDir, type Registro, type StepDefinition, type World } from './world.ts';
+import { casaDe, CLI, ENTORNO_GIT, registrarCierre, registrarTemporal, runCli, scenarioDir, type Registro, type StepDefinition, type World } from './world.ts';
 
 const MINUTO_MS = 60_000;
 /** Minutes the hook gives the gate when a step is slower than it, and how long that step takes. */
 const MINUTOS_DE_GATE_CORTO = 0.05;
 const SEGUNDOS_DEL_PASO_LENTO = 4;
+/** How long another role's gate holds the lock when nothing releases it: more than any scenario waits, less than a run may take. */
+const SEGUNDOS_DEL_BLOQUEO = 20;
 /** The role started working this long before its first stop: a little under 30 min, so the run still rounds to 30 min after a few seconds of scenario. */
 const MINUTOS_DE_TRABAJO = 29.75;
 
@@ -64,8 +66,10 @@ function transcriptDe(world: World, rol: string): string {
 
 const entrada = (momento: number) => `${JSON.stringify({ type: 'user', timestamp: new Date(momento).toISOString() })}\n`;
 
-function envDelHook(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env, ...ENTORNO_GIT };
+/** What the hook's process sees when an agent runs it, without the variables of the pipeline that runs the suite. */
+export function envDelHook(world: World): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...process.env, ...ENTORNO_GIT, HOME: casaDe(world) };
+	delete env.CLAUDE_PROJECT_DIR;
 	delete env.BDD_PIPELINE_CONFIG;
 	delete env.BDD_PIPELINE_DEADLINE;
 	return env;
@@ -74,11 +78,21 @@ function envDelHook(): NodeJS.ProcessEnv {
 /** Runs `bdd-pipeline hook` as the SubagentStop event of `rol` (the real hook, which runs the real gate). `liberar` frees the gate lock that many seconds after it starts. */
 function correrHook(world: World, rol: string, liberar?: { pid: number; segundos: number }): { status: number | null; stderr: string } {
 	const evento = JSON.stringify({ agent_type: rol, agent_id: `agente-${rol}`, agent_transcript_path: transcriptDe(world, rol) });
-	const env = { ...envDelHook(), CLAUDE_PROJECT_DIR: world.dir };
+	const env = { ...envDelHook(world), CLAUDE_PROJECT_DIR: world.dir };
 	const r = liberar
 		? spawnSync('bash', ['-c', '(sleep "$1"; kill "$2" 2>/dev/null) & "$3" hook; codigo=$?; wait; exit $codigo', 'bash', String(liberar.segundos), String(liberar.pid), CLI], { cwd: world.dir, input: evento, encoding: 'utf8', env, timeout: 60_000 })
 		: spawnSync(CLI, ['hook'], { cwd: world.dir, input: evento, encoding: 'utf8', env, timeout: 60_000 });
 	return { status: r.status, stderr: r.stderr ?? '' };
+}
+
+/** The role's report where it works, dated after its last commit. */
+export function escribirReporte(world: World, rol: string, estado: string): void {
+	const reporte = join(checkoutDe(world, rol), 'tmp', `reporte-${rol}.txt`);
+	mkdirSync(dirname(reporte), { recursive: true });
+	writeFileSync(reporte, `STATUS: ${estado}\n`);
+	// The commit's date has a resolution of seconds, so push the report's ahead.
+	const futuro = new Date(Date.now() + MINUTO_MS);
+	utimesSync(reporte, futuro, futuro);
 }
 
 function progreso(world: World, rol: string): string[] {
@@ -242,12 +256,7 @@ export const pasosDeEtaRegistro: StepDefinition[] = [
 	{
 		pattern: /^(\w+) stops with STATUS: QUESTION$/,
 		run(world, rol) {
-			const reporte = join(checkoutDe(world, rol), 'tmp', `reporte-${rol}.txt`);
-			mkdirSync(dirname(reporte), { recursive: true });
-			writeFileSync(reporte, 'STATUS: QUESTION\n');
-			// Written after the last commit: its mtime is in seconds' resolution, so push it ahead.
-			const futuro = new Date(Date.now() + MINUTO_MS);
-			utimesSync(reporte, futuro, futuro);
+			escribirReporte(world, rol, 'QUESTION');
 			exigirParada(world, rol, 0, correrHook(world, rol));
 			if (!progreso(world, rol).at(-1)?.includes('el rol reportó STATUS: QUESTION')) throw new Error('el hook no registró la pregunta del rol');
 		}
@@ -284,8 +293,15 @@ export const pasosDeEtaRegistro: StepDefinition[] = [
 		pattern: /^another role's gate holds the gate lock of (\w+)'s checkout$/,
 		run(world, rol) {
 			// A live process that is nobody's child once the shell ends, so it never lingers as a zombie the hook would take for a live gate.
-			const r = spawnSync('bash', ['-c', 'sleep 60 </dev/null >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' });
+			const r = spawnSync('bash', ['-c', `sleep ${SEGUNDOS_DEL_BLOQUEO} </dev/null >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' });
 			const pid = Number(r.stdout.trim());
+			registrarCierre(() => {
+				try {
+					process.kill(pid);
+				} catch {
+					// Already gone.
+				}
+			});
 			const tmp = join(checkoutDe(world, rol), 'tmp');
 			mkdirSync(tmp, { recursive: true });
 			writeFileSync(join(tmp, 'gate.lock'), JSON.stringify({ pid, role: 'acceptance', since: Date.now() }));
