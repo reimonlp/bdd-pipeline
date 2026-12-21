@@ -1,6 +1,6 @@
 # mutation-stamp: sha256=8e36f3897b1177244a80cb63ee1b49bb28a8a627f96d46f639b38235296affd1
 # acceptance-mutation-manifest-begin
-# {"version":1,"tested_at":"2026-12-21T03:35:38.691013856Z","feature_name":"sync","feature_path":"features/sync.feature","background_hash":"4eba19b5eb0a3387b662e03691ba33dbd3e943a978d4ca86ea7f2c6e15d101b6","implementation_hash":"sha256:6b3247a40d6e6caf298eb66ae99dc15b1f199afb0916d11a0a37643e64409138","scenarios":[{"index":8,"name":"sync 9","scenario_hash":"cd7c1992341bd35a823a506124437d2bd500b976aecab72e0d26339dc7468068","mutation_count":4,"result":{"Total":4,"Killed":4,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:38.691013856Z"}]}
+# {"version":1,"tested_at":"2026-12-21T18:18:24.868692638Z","feature_name":"sync","feature_path":"features/sync.feature","background_hash":"4eba19b5eb0a3387b662e03691ba33dbd3e943a978d4ca86ea7f2c6e15d101b6","implementation_hash":"sha256:6b3247a40d6e6caf298eb66ae99dc15b1f199afb0916d11a0a37643e64409138","scenarios":[{"index":8,"name":"sync 9","scenario_hash":"cd7c1992341bd35a823a506124437d2bd500b976aecab72e0d26339dc7468068","mutation_count":4,"result":{"Total":4,"Killed":4,"Survived":0,"Errors":0},"tested_at":"2026-12-21T18:18:24.868692638Z"}]}
 # acceptance-mutation-manifest-end
 
 Feature: sync

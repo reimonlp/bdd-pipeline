@@ -153,6 +153,31 @@ function equivaleEnInstalacion(escenario: Scenario, fila: Example, key: string, 
 	return false;
 }
 
+/**
+ * `eta`'s split line rounds the gate and the wait to whole minutes, and the model part is what is left of the shown real
+ * (spec «eta: the gate and model split», eta-desglose 2 and 3): a number of seconds that rounds to the same minutes, and
+ * leaves the same model part, prints the same line. The rule holds only far from a half minute, where the steps' split
+ * of the seconds into runs could round either way.
+ */
+function equivaleEnElDesglose(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
+	const pasos = textos(escenario);
+	const real = pasos.map((t) => /with real <([^>]+)> min/.exec(t)?.[1]).find(Boolean);
+	const segundos = pasos.map((t) => /^in the run of "[^"]+" the gate ran \S+ times, \S+ of them failed, for <([^>]+)> s in all$/.exec(t)?.[1]).find(Boolean);
+	const espera = pasos.map((t) => /^in the run of "[^"]+" the hook waited <([^>]+)> s for another role's gate$/.exec(t)?.[1]).find(Boolean);
+	if (real === undefined || segundos === undefined || (key !== segundos && key !== espera)) return false;
+	if (!/^\d+(\.\d+)?$/.test(mutada)) return false;
+	const lejosDeMedio = (s: number) => Math.abs((s / 60) % 1 - 0.5) > 0.01;
+	const linea = (celdas: Example) => {
+		const gate = Number(celdas[segundos]);
+		const esperando = espera === undefined ? 0 : Number(celdas[espera]);
+		if (![gate, esperando].every(lejosDeMedio)) return undefined;
+		const [g, e] = [Math.round(gate / 60), Math.round(esperando / 60)];
+		return [g, e, Math.max(0, Math.round(Number(celdas[real])) - g - e)].join(' ');
+	};
+	const original = linea(fila);
+	return original !== undefined && original === linea({ ...fila, [key]: mutada });
+}
+
 export function isEquivalent(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean {
 	const escenario = feature.scenarios[candidata.scenario];
 	const fila = escenario?.examples[candidata.example];
@@ -161,6 +186,7 @@ export function isEquivalent(feature: Feature, candidata: { scenario: number; ex
 	const original = fila[key];
 	const celda = `"<${key}>"`;
 	if (equivaleEnInstalacion(escenario, fila, key, mutated)) return true;
+	if (equivaleEnElDesglose(escenario, fila, key, mutated)) return true;
 
 	// A notification never gets an answer, whatever its method.
 	if (tiene(escenario, `the agent sends a notification with the method ${celda}`) && tiene(escenario, 'the server sends no answer')) return true;

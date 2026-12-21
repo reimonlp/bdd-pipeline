@@ -1,6 +1,6 @@
 # mutation-stamp: sha256=3408fcbe5ee161a4e1aa2d679cd77d177d00a9fa7e8b1d4cb5b086ba451c653b
 # acceptance-mutation-manifest-begin
-# {"version":1,"tested_at":"2026-12-21T03:35:40.126005786Z","feature_name":"install-mcp","feature_path":"features/install-mcp.feature","background_hash":"2a4a285b543ec090a743aea0d0a8c8edefeca1f53002699cac6d7d43df74b342","implementation_hash":"sha256:78ee06c258b845450080b49edc80c3dc36a0ad890f4f1c22ddc496cea921a954","scenarios":[{"index":6,"name":"install-mcp 7","scenario_hash":"142f0c9452fddc9d70f656ccc845ecac7096126a5c5445ac8abb6ed3cc89c0e0","mutation_count":10,"result":{"Total":10,"Killed":10,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:40.126005786Z"}]}
+# {"version":1,"tested_at":"2026-12-21T18:19:03.937071710Z","feature_name":"install-mcp","feature_path":"features/install-mcp.feature","background_hash":"2a4a285b543ec090a743aea0d0a8c8edefeca1f53002699cac6d7d43df74b342","implementation_hash":"sha256:78ee06c258b845450080b49edc80c3dc36a0ad890f4f1c22ddc496cea921a954","scenarios":[{"index":6,"name":"install-mcp 7","scenario_hash":"142f0c9452fddc9d70f656ccc845ecac7096126a5c5445ac8abb6ed3cc89c0e0","mutation_count":10,"result":{"Total":10,"Killed":10,"Survived":0,"Errors":0},"tested_at":"2026-12-21T18:19:03.937071710Z"}]}
 # acceptance-mutation-manifest-end
 
 Feature: install-mcp

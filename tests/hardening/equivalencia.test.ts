@@ -70,6 +70,36 @@ describe('oráculo de mutantes equivalentes del Gherkin', () => {
 		expect(equivale(distintas, 'opciones', '--opus')).toBe(false);
 	});
 
+	it('los segundos del gate y de la espera que redondean a los mismos minutos, y dejan el mismo modelo, dan la misma línea de eta', () => {
+		const pasos = [
+			'core finished a run of the package "a" at "2026-12-14 10:00" with real <real> min, estimated 30 min',
+			'in the run of "a" the gate ran 3 times, 2 of them failed, for <segundos> s in all',
+			'in the run of "a" the hook waited <espera> s for another role\'s gate',
+			'the output has the line "    gate <gate> min (3 corridas, 2 fallidas), modelo <modelo> min, esperando otro gate <esperando> min"'
+		];
+		const f = feature(pasos, [{ real: '32', segundos: '720', espera: '40', gate: '12', modelo: '19', esperando: '1' }, { real: '2.4', segundos: '100', espera: '40', gate: '2', modelo: '0', esperando: '1' }]);
+		expect(equivale(f, 'segundos', '715')).toBe(true);
+		expect(equivale(f, 'espera', '44')).toBe(true);
+		expect(equivale(f, 'espera', '85')).toBe(true);
+		// Within a hundredth of a minute of a half the rule does not decide.
+		expect(equivale(f, 'espera', '89.5')).toBe(false);
+		expect(equivale(f, 'segundos', '750')).toBe(false);
+		expect(equivale(f, 'espera', '29')).toBe(false);
+		expect(equivale(f, 'espera', '0')).toBe(false);
+		expect(equivale(f, 'espera', '90')).toBe(false);
+		expect(equivale(f, 'segundos', '-715')).toBe(false);
+		expect(equivale(f, 'segundos', 'x')).toBe(false);
+		expect(equivale(f, 'real', '32.2')).toBe(false);
+		// The model part stays at 0 when the gate and the wait already pass the shown real, but the gate's minutes show.
+		expect(equivale(f, 'segundos', '110', 1)).toBe(true);
+		expect(equivale(f, 'segundos', '80', 1)).toBe(false);
+		expect(equivale(f, 'segundos', '170', 1)).toBe(false);
+		const sinEspera = feature(pasos.filter((p) => !p.includes('waited')), [{ real: '30', segundos: '89', gate: '1', modelo: '29' }]);
+		expect(equivale(sinEspera, 'segundos', '80')).toBe(true);
+		expect(equivale(sinEspera, 'segundos', '91')).toBe(false);
+		expect(equivale(feature(pasos.slice(1), [{ segundos: '720', espera: '40' }]), 'segundos', '715')).toBe(false);
+	});
+
 	it('un valor que ninguna regla cubre no es equivalente', () => {
 		expect(equivale(feature(['the result\'s "texto" does not contain "<fuera>"'], [{ fuera: 'Texto' }]), 'fuera', 'TExto')).toBe(false);
 		expect(isEquivalent(feature([], [{ a: 'b' }]), { scenario: 3, example: 0, key: 'a', mutated: 'c' })).toBe(false);
