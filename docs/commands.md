@@ -111,7 +111,7 @@ Streams the role's `progreso.log` and, every 5 minutes, a summary only when some
 <details id="cmd-status">
 <summary><code>status</code></summary>
 
-Shows the active feature, specification and implementation role progress, commits, and gates. Each role line ends with its ETA after ` · `, then `ETA de la cadena: …` (without the waits for the user) and `Esperas por vos (aparte de la ETA): …` when there are any.
+Shows the active feature, specification and implementation role progress, commits, and gates. A role's gate is that of its newest commit, judged as `next` does: `gate OK`, `gate en rojo: <step>` or `sin gate verde` (no result for that commit). Each role line ends with its ETA after ` · `, then `ETA de la cadena: …` (without the waits for the user) and `Esperas por vos (aparte de la ETA): …` when there are any.
 
 </details>
 

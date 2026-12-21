@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { juicioDelGate } from './next.ts';
 import { leer, salidaDeGit as git } from './sistema.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
 
@@ -81,6 +82,13 @@ export interface DatosDeStatus {
 	traspaso: { rol: string; mensajes: string[] } | undefined;
 }
 
+/** The gate of a role's newest commit, as `next` judges it. */
+function marcaDelGate(tmpDir: string, rol: string, commit: string): string {
+	const { verde, rojo } = juicioDelGate(tmpDir, rol, commit);
+	if (verde) return 'gate OK';
+	return rojo ? `gate en rojo: ${rojo.paso}` : 'sin gate verde';
+}
+
 /** `status`'s data for the project of `config`, seen from `cwd` (whose tmp pointer comes first). It writes nothing. */
 export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
@@ -117,19 +125,19 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	const tieneGherkin = new RegExp(`\`${featuresDirEscaped}\\/[^\`]+\\.feature\``).test(textoPaquete);
 
 	// Implementation commits are needed for the ETA of the spec lines: gather them in one git log call.
-	const commitsPorRol = new Map<string, { sha: string; mensaje: string; completo: string }>();
+	const commitsPorRol = new Map<string, { sha: string; hash: string; completo: string }>();
 	const desde = baseSha?.trim() || config.branches.integration;
 	if (existsSync(worktree)) {
-		const registro = git(worktree, 'log', '--reverse', '--format=%h%x09%s%n%b%x00', `${desde}..HEAD`);
+		const registro = git(worktree, 'log', '--reverse', '--format=%h %H%x09%s%n%b%x00', `${desde}..HEAD`);
 		for (const crudo of registro.split('\0')) {
 			const entrada = crudo.trim();
 			if (!entrada) continue;
 			const tab = entrada.indexOf('\t');
 			if (tab < 0) continue;
-			const sha = entrada.slice(0, tab);
+			const [sha, hash] = entrada.slice(0, tab).split(' ');
 			const msg = entrada.slice(tab + 1);
 			const matchRol = /^By ([\w-]+)\.$/m.exec(msg);
-			if (matchRol) commitsPorRol.set(matchRol[1], { sha, mensaje: msg.split('\n')[0], completo: msg.trim() });
+			if (matchRol) commitsPorRol.set(matchRol[1], { sha, hash, completo: msg.trim() });
 		}
 	}
 	const especificado: Record<string, boolean> = { analyst: tieneL1, 'spec-writer': tieneSpecs, 'gherkin-writer': tieneGherkin };
@@ -151,14 +159,12 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	for (const rol of config.roles.implementation) {
 		const commit = commitsPorRol.get(rol);
 		if (commit) {
-			const detalleGate = existsSync(join(tmpWorktree, `gate-verde-${rol}`)) ? '(gate OK)' : '(sin gate verde)';
-			datos.implementacion.push(linea(rol, '[✓]', `commit ${commit.sha} ${detalleGate}`));
+			datos.implementacion.push(linea(rol, '[✓]', `commit ${commit.sha} (${marcaDelGate(tmpWorktree, rol, commit.hash)})`));
 		} else if (grupoParaleloDe(config, rol) && (existsSync(worktreeParalelo(worktree, rol)) || existeRamaParalela(worktree, config, rol))) {
 			const wtRol = worktreeParalelo(worktree, rol);
 			const commitParalelo = commitEnRamaParalela(worktree, config, rol, desde);
-			const gateParalelo = existsSync(join(wtRol, config.paths.tmp, `gate-verde-${rol}`));
 			const detalle = commitParalelo
-				? `commit ${commitParalelo.sha} en paralelo (${ramaParalela(config, rol)}, ${gateParalelo ? 'gate OK' : 'sin gate verde'}, pendiente de merge)`
+				? `commit ${commitParalelo.sha} en paralelo (${ramaParalela(config, rol)}, ${marcaDelGate(join(wtRol, config.paths.tmp), rol, commitParalelo.completo)}, pendiente de merge)`
 				: `en progreso en worktree paralelo (${ramaParalela(config, rol)})`;
 			primerPendiente = false;
 			datos.implementacion.push(linea(rol, '[→]', detalle));

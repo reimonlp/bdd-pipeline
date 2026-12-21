@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig } from '../../src/config.ts';
@@ -49,6 +49,53 @@ describe('bdd-pipeline status: paquete y base de feature', () => {
 		expect(r.codigo).toBe(0);
 		expect(r.stdout).toContain(`Base de feature: ${git(worktree, 'log', '-1', '--oneline', base)}\n`);
 		expect(git(worktree, 'log', '-1', '--oneline', base)).toMatch(/^[0-9a-f]{7,} inicio$/);
+	});
+});
+
+describe('bdd-pipeline status: the gate of each role\'s newest commit', () => {
+	const commit = (repo: string, rol: string) => {
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const verde = (repo: string, rol: string, sha: string) => writeFileSync(join(repo, `tmp/gate-verde-${rol}`), `huella\n${sha}\n`);
+	const rojo = (repo: string, rol: string, sha: string) => writeFileSync(join(repo, `tmp/gate-rojo-${rol}`), JSON.stringify({ huella: 'h', falla: 'x', commit: sha, paso: 'test:unit' }));
+	const linea = (rol: string) => new RegExp(`${rol} +- (commit [^·\\n]*?)(?: ·.*)?$`, 'm').exec(status().stdout)?.[1];
+
+	beforeEach(() => {
+		for (const checkout of [principal, worktree]) writeFileSync(join(checkout, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		writeFileSync(join(principal, PAQUETE), '# login\n');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+	});
+
+	it('is OK only when the green stamp names that commit; an older green does not count, and a red names its step', () => {
+		const primero = commit(worktree, 'core');
+		verde(worktree, 'core', primero);
+		expect(linea('core')).toBe(`commit ${git(worktree, 'rev-parse', '--short', primero)} (gate OK)`);
+		const segundo = commit(worktree, 'core');
+		const corto = git(worktree, 'rev-parse', '--short', segundo);
+		expect(linea('core')).toBe(`commit ${corto} (sin gate verde)`);
+		rojo(worktree, 'core', segundo);
+		expect(linea('core')).toBe(`commit ${corto} (gate en rojo: test:unit)`);
+	});
+
+	it('judges a parallel role in its own worktree the same way', () => {
+		const ejemplo = configEjemplo();
+		const config = join(principal, 'bdd-pipeline.config.json');
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown>;
+		escribirConfig(config, { ...actual, roles: { ...ejemplo.roles, parallel: [['core', 'acceptance']] } });
+		const paralelo = `${worktree}-core`;
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-core', paralelo);
+		mkdirSync(join(paralelo, 'tmp'));
+		try {
+			verde(paralelo, 'core', commit(paralelo, 'core'));
+			expect(linea('core')).toMatch(/^commit \w+ en paralelo \(wt\/pipeline-core, gate OK, pendiente de merge\)$/);
+			const segundo = commit(paralelo, 'core');
+			expect(linea('core')).toContain('(wt/pipeline-core, sin gate verde, pendiente de merge)');
+			rojo(paralelo, 'core', segundo);
+			expect(linea('core')).toContain('(wt/pipeline-core, gate en rojo: test:unit, pendiente de merge)');
+		} finally {
+			rmSync(paralelo, { recursive: true, force: true });
+		}
 	});
 });
 
