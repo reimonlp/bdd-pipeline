@@ -730,7 +730,8 @@ export async function main(args: string[]): Promise<number> {
 	pasoFallido = undefined;
 	try {
 		const codigo = await correrGate(rol, ejecucion);
-		publicarDatos({ rol, ...(codigo !== 0 && pasoFallido ? { paso: pasoFallido } : {}) });
+		// pasoFallido is only set on a failure.
+		publicarDatos({ rol, ...(pasoFallido ? { paso: pasoFallido } : {}) });
 		if (ejecucion.resultado !== 'reuso') ejecucion.resultado = codigo === 0 ? 'paso' : 'fallo';
 		return codigo;
 	} finally {

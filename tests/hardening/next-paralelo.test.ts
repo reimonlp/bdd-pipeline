@@ -12,7 +12,7 @@ const ESPECIFICADO = '# una\n\n## Specs\n- **S1**: «regla»\n\n## Artefactos\n-
 /** A previous feature's chain, in minutes per role: what the estimates of this one are made of. */
 const ANTERIOR: [string, number][] = [
 	['core', 10],
-	['acceptance', 20],
+	['acceptance', 60],
 	['ui', 30],
 	['cleaner', 5],
 	['architect', 5],
@@ -87,7 +87,7 @@ describe('next: un rol paralelo hecho sin gate verde', () => {
 		expect(salida).not.toContain('PARALELO');
 		expect(salida).not.toContain('SIGUIENTE: acceptance');
 		expect(salida).toContain(`SIGUIENTE: ui\n\nRol: ui. Feature: una.\nWorktree: ${ui} (rama wt-ui).`);
-		// ui (30) and then cleaner, architect, hardener and qa (5 + 5 + 40 + 50).
+		// ui (30) and then cleaner, architect, hardener and qa (5 + 5 + 40 + 50); acceptance, green, adds nothing (it would be 60).
 		expect(salida).toContain('Lo que falta de la cadena: unos 130 min');
 	});
 

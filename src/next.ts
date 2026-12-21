@@ -404,7 +404,8 @@ export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeN
 			const hayRamaParalela = grupoActual ? grupoActual.filter(cadena.pendiente).some((r) => existeRamaParalela(WORKTREE, config, r)) : false;
 			if (hayRamaParalela) break;
 			const salto = evaluarSalto(config, actual, textoPaquete, archivosCambiados, numstat);
-			if (!salto.saltear) break;
+			// A role still pending after its skip did not get skipped: stop rather than skip it again forever.
+			if (!salto.saltear || datos.salteados.some((s) => s.rol === actual)) break;
 			const motivo = saltear(actual);
 			if (motivo !== undefined) {
 				datos.sinSaltear = { rol: actual, motivo };
@@ -449,7 +450,7 @@ export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeN
 		const preambulo = noVerde ? preambuloDelGate(noVerde, enParalelo.get(noVerde)?.completo, worktreeParalelo(WORKTREE, noVerde)) : undefined;
 		const rolParalelo = (rol: string): RolDeNext => ({ rol, prompt: prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol)), traspaso: traspasoDe(rol), ...(enParalelo.get(rol) ? {} : lineaDeSalto(rol)) });
 		if (noVerde && faltanEnParalelo.every((r) => enParalelo.get(r) !== undefined)) {
-			return { ...datos, preambulo, estimado: estimacion(noVerde, [...faltanEnParalelo.filter((r) => r !== noVerde), ...despues], paquete), roles: [rolParalelo(noVerde)] };
+			return { ...datos, preambulo, estimado: estimacion(noVerde, [...faltanEnParalelo, ...despues], paquete), roles: [rolParalelo(noVerde)] };
 		}
 		if (pendientesDelGrupo.length > 1 || hayRama) {
 			const siguen = [...faltanEnParalelo.slice(1), ...despues];
