@@ -8,6 +8,8 @@ Feature: install-antigravity
   Antigravity ignores without a message a hook written in the frontmatter
   itself or nested in a «hooks» list, and cuts at 30 s a hook with no
   timeout: the exact shape of these files is what makes the gate run.
+  A role agent with no «tools» can neither edit files nor run commands, and
+  one with a name Antigravity does not know does not start.
   The project's hook config has timeout 1800 and a statusMessage.
   «The launcher under test» is the bdd-pipeline file of the checkout under
   test; {launcher} in an expected value is its absolute path. «The HOME of
@@ -25,8 +27,8 @@ Feature: install-antigravity
     And the frontmatter of ".agents/agents/core.md" has exactly the keys "<claves>"
 
     Examples:
-      | claves                                      |
-      | name, description, model, mcpServers, hooks |
+      | claves                                             |
+      | name, description, model, tools, mcpServers, hooks |
 
   # install-antigravity 2
   Scenario Outline: install-antigravity 2
@@ -185,3 +187,22 @@ Feature: install-antigravity
     Then the command exits with code 0
     And the only MCP server in the frontmatter of ".agents/agents/core.md" is "bdd-pipeline", with the command and the arguments it has in ".agents/mcp_config.json"
     And the text of ".agents/agents/core.md" does not contain the HOME of the run
+
+  # install-antigravity 16
+  Scenario Outline: install-antigravity 16
+    When I run "bdd-pipeline install" with the options "--agent antigravity"
+    Then the command exits with code 0
+    And the frontmatter of "<archivo>" has "tools" set to the list "read_file, edit_file, write_file, run_command, send_message, grep_search, list_dir"
+
+    Examples:
+      | archivo                          |
+      | .agents/agents/analyst.md        |
+      | .agents/agents/spec-writer.md    |
+      | .agents/agents/gherkin-writer.md |
+      | .agents/agents/core.md           |
+      | .agents/agents/acceptance.md     |
+      | .agents/agents/ui.md             |
+      | .agents/agents/cleaner.md        |
+      | .agents/agents/architect.md      |
+      | .agents/agents/hardener.md       |
+      | .agents/agents/qa.md             |

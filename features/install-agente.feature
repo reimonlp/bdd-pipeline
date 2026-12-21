@@ -47,13 +47,13 @@ Feature: install-agente
   # install-agente 3
   Scenario Outline: install-agente 3
     Given "bdd-pipeline <antes>" has already run once
-    When I run "bdd-pipeline <despues>"
+    When I run "bdd-pipeline <comando>"
     Then the command exits with code 0
     And the output lists, in this order, with "sin cambios", exactly the files "<archivos>"
     And no file of the project or its worktree changed
 
     Examples:
-      | antes                       | despues                     | archivos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+      | antes                       | comando                     | archivos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
       | install                     | install --agent claude      | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json                                                                                                                                                                                                                                                                                    |
       | install --agent claude      | install                     | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json                                                                                                                                                                                                                                                                                    |
       | install --agent opencode    | install --agent opencode    | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json                                                                                                                                                                                                                                      |
@@ -173,3 +173,21 @@ Feature: install-agente
       | opencode    | .opencode/plugins/propio.ts |
       | antigravity | .agents/agents/propio.md    |
       | antigravity | .agents/hooks/propio.json   |
+
+  # install-agente 13
+  Scenario Outline: install-agente 13
+    Given the config's "agents.opencodeModels" is "<modelos>"
+    When I run "bdd-pipeline <comando>"
+    Then the command exits with code 0
+    And the output does not contain "opencodeModels"
+
+    Examples:
+      | modelos                     | comando                     |
+      | {"revisor": "openai/gpt-5"} | install --agent claude      |
+      | {"core": "gpt-5"}           | install --agent claude      |
+      | openai/gpt-5                | install                     |
+      | {"revisor": "openai/gpt-5"} | install --agent antigravity |
+      | {"core": "gpt-5"}           | install --agent antigravity |
+      | openai/gpt-5                | install --agent antigravity |
+      | {"core": "gpt-5"}           | doctor                      |
+      | {"core": "gpt-5"}           | status                      |
