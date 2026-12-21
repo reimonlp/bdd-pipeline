@@ -4,8 +4,11 @@ Feature: install-opencode
   .opencode/plugins/bdd-pipeline.ts and the MCP entry
   mcp.servers.bdd-pipeline in .opencode/opencode.json (or in
   .opencode/opencode.jsonc when only that one exists).
-  The project's agents.roles.core is { "model": "claude-opus-5-5",
-  "effort": "medium" }.
+  A role agent has no model, so the role uses the session's, unless the
+  optional agents.opencodeModels names one for the role: it is written as it
+  is. agents.roles.<rol>.model and effort do not reach these files (the
+  project's agents.roles.core is { "model": "claude-opus-5-5", "effort":
+  "medium" }) and the project has no agents.opencodeModels.
   «The launcher under test» is the bdd-pipeline file of the checkout under
   test. «The HOME of the run» is the HOME the step gave install. A JSON value
   in a step (a list, an object, a quoted string, a number) compares as JSON
@@ -19,27 +22,29 @@ Feature: install-opencode
   Scenario Outline: install-opencode 1
     When I run "bdd-pipeline install" with the options "--agent opencode"
     Then the command exits with code 0
-    And the frontmatter of ".opencode/agents/core.md" has exactly the keys "<claves>"
-    And the frontmatter of ".opencode/agents/core.md" has "mode" set to "subagent"
+    And the frontmatter of "<archivo>" has exactly the keys "name, description, mode, permissions"
+    And the frontmatter of "<archivo>" has "mode" set to "subagent"
 
     Examples:
-      | claves                                      |
-      | name, description, mode, model, permissions |
+      | archivo                     |
+      | .opencode/agents/analyst.md |
+      | .opencode/agents/core.md    |
+      | .opencode/agents/qa.md      |
 
   # install-opencode 2
   Scenario Outline: install-opencode 2
-    Given the config's "agents.roles.core.model" is "<modelo>"
+    Given the config's "agents.opencodeModels" is "<modelos>"
     When I run "bdd-pipeline install" with the options "--agent opencode"
     Then the command exits with code 0
-    And the frontmatter of ".opencode/agents/core.md" has "model" set to "<traducido>"
+    And the frontmatter of ".opencode/agents/<rol>.md" has exactly the keys "name, description, mode, model, permissions"
+    And the frontmatter of ".opencode/agents/<rol>.md" has "model" set to "<modelo>"
 
     Examples:
-      | modelo                    | traducido                   |
-      | claude-opus-5-5           | anthropic/claude-opus-5-5   |
-      | claude-sonnet-5-5         | anthropic/claude-sonnet-5-5 |
-      | anthropic/claude-opus-5-5 | anthropic/claude-opus-5-5   |
-      | openai/gpt-5              | openai/gpt-5                |
-      | gemini-3-pro              | google/gemini-3-pro         |
+      | modelos                                                    | rol     | modelo                                 |
+      | {"core": "openai/gpt-5"}                                   | core    | openai/gpt-5                           |
+      | {"core": "openai/gpt-5#high"}                              | core    | openai/gpt-5#high                      |
+      | {"core": "openrouter/anthropic/claude-sonnet-5-5"}         | core    | openrouter/anthropic/claude-sonnet-5-5 |
+      | {"analyst": "google/gemini-3-pro", "core": "openai/gpt-5"} | analyst | google/gemini-3-pro                    |
 
   # install-opencode 3
   Scenario Outline: install-opencode 3
@@ -49,10 +54,11 @@ Feature: install-opencode
     And the frontmatter of ".opencode/agents/core.md" has exactly the keys "name, description, mode, permissions"
 
     Examples:
-      | modelo  |
-      | opus    |
-      | inherit |
-      | gpt-5   |
+      | modelo                    |
+      | claude-sonnet-5-5         |
+      | anthropic/claude-opus-5-5 |
+      | gemini-3-pro              |
+      | opus                      |
 
   # install-opencode 4
   Scenario Outline: install-opencode 4
@@ -201,3 +207,36 @@ Feature: install-opencode
     Examples:
       | id           |
       | bdd-pipeline |
+
+  # install-opencode 18
+  Scenario Outline: install-opencode 18
+    Given the config's "agents.opencodeModels" is "<modelos>"
+    When I run "bdd-pipeline install" with the options "--agent opencode"
+    Then the command exits with code 0
+    And the frontmatter of ".opencode/agents/core.md" has exactly the keys "name, description, mode, permissions"
+
+    Examples:
+      | modelos                     |
+      | {"analyst": "openai/gpt-5"} |
+      | {}                          |
+
+  # install-opencode 19
+  Scenario Outline: install-opencode 19
+    Given the config's "agents.opencodeModels" is "<modelos>"
+    When I run "bdd-pipeline install" with the options "--agent opencode"
+    Then the command exits with code 1
+    And the output has the line "<mensaje>"
+    And no file of the project or its worktree changed
+
+    Examples:
+      | modelos                                      | mensaje                                                                                                        |
+      | {"revisor": "openai/gpt-5"}                  | bdd-pipeline: agents.opencodeModels.revisor: revisor no está en roles.specification ni en roles.implementation |
+      | {"core": "gpt-5"}                            | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | {"core": "openai/"}                          | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | {"core": "/gpt-5"}                           | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | {"core": "openai/gpt 5"}                     | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | {"core": 5}                                  | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | {"analyst": "openai/gpt-5", "core": "gpt-5"} | bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode    |
+      | openai/gpt-5                                 | bdd-pipeline: agents.opencodeModels tiene que ser un objeto <rol> → "<proveedor>/<modelo>"                     |
+      | ["openai/gpt-5"]                             | bdd-pipeline: agents.opencodeModels tiene que ser un objeto <rol> → "<proveedor>/<modelo>"                     |
+      | 5                                            | bdd-pipeline: agents.opencodeModels tiene que ser un objeto <rol> → "<proveedor>/<modelo>"                     |
