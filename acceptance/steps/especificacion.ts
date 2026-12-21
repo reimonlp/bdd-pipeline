@@ -5,7 +5,7 @@ import { checkoutDe, compartido, configDe, confirmarConfig, FIRMA, hoy, preparar
 import { integrarSiMezcla, escribirConfig } from './eta-registro.ts';
 import { plantillaQueEscribeInit, RUTA_DE_LA_PLANTILLA } from './plantilla.ts';
 import { git } from './proyecto.ts';
-import { runCli, scenarioDir, type StepDefinition, type World } from './world.ts';
+import { runCli, type StepDefinition, type World } from './world.ts';
 
 const PLANTILLA = RUTA_DE_LA_PLANTILLA;
 const PAQUETES = 'docs/pipeline/paquetes';

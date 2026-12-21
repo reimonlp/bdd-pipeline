@@ -182,6 +182,11 @@ export function traducirAgente(texto: string, campos: string[]): string {
 	return ['---', `name: ${campo('name')}`, `description: ${JSON.stringify(campo('description'))}`, ...campos, '---', cuerpo].join('\n');
 }
 
+/** The role agents translated for another agent, in its `agents` directory; `camposDe` gives the rest of each role's frontmatter. */
+function agentesTraducidos(directorio: string, agentes: AgenteDeRol[], camposDe: (rol: string) => string[]): Escritura[] {
+	return agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDe(rol)) }));
+}
+
 /** The files of one agent's install, in output order: the role agents, the stop wiring, the MCP config. */
 type Instalador = (config: Config, proyecto: string, agentes: AgenteDeRol[]) => Escritura[];
 
@@ -196,7 +201,7 @@ const INSTALADORES: Record<string, Instalador> = {
 		const modelos = modelosDeOpencode(agentsDe(config).opencodeModels, agentes.map(({ rol }) => rol));
 		const soloJsonc = !existsSync(join(directorio, 'opencode.json')) && existsSync(join(directorio, 'opencode.jsonc'));
 		return [
-			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeOpencode(modelos[rol])) })),
+			...agentesTraducidos(directorio, agentes, (rol) => camposDeOpencode(modelos[rol])),
 			{ ruta: join(directorio, 'plugins/bdd-pipeline.ts'), texto: pluginDeOpencode(readFileSync(PLUGIN_DE_OPENCODE, 'utf8'), LANZADOR, casa()) },
 			mcpNuevo(join(directorio, soloJsonc ? 'opencode.jsonc' : 'opencode.json'), ['mcp', 'servers'], mcpDeOpencode(LANZADOR, casa()))
 		];
@@ -207,7 +212,7 @@ const INSTALADORES: Record<string, Instalador> = {
 		const mcp = mcpDeAntigravity(LANZADOR, casa());
 		const comando = comandoDelHook(LANZADOR, casa());
 		return [
-			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeAntigravity(rol, roles[rol].model, mcp)) })),
+			...agentesTraducidos(directorio, agentes, (rol) => camposDeAntigravity(rol, roles[rol].model, mcp)),
 			...agentes.map(({ rol }) => ({ ruta: join(directorio, 'hooks', `${rol}.json`), texto: enJson(hookDeAntigravity(comando, rol, config.hook.timeout)) })),
 			mcpNuevo(join(directorio, 'mcp_config.json'), ['mcpServers'], mcp)
 		];

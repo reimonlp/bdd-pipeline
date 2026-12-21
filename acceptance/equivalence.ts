@@ -2,6 +2,7 @@
 // A mutation is equivalent when the scenario's Then steps cannot tell it from the original because the CLI, the
 // hook or the MCP server treats both values alike: every rule names the steps it relies on and the class of values it covers.
 import { isDeepStrictEqual } from 'node:util';
+import { esObjeto } from '../src/config.ts';
 import { configInicial } from '../src/init.ts';
 import type { Example, Feature, Scenario } from '../src/acceptance/ir.ts';
 
@@ -59,8 +60,6 @@ function comoJson(celda: string): unknown {
 	}
 }
 
-const esMapa = (valor: unknown): valor is Record<string, unknown> => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-
 /** `install`'s arguments are valid: none, or one `--agent` with a known agent (spec «install --agent»: Usage). */
 const installAcepta = (opciones: string) => /^(--agent (claude|opencode|antigravity))?$/.test(opciones.split(' ').filter(Boolean).join(' '));
 
@@ -83,7 +82,7 @@ function nivel(modelo: string): string | undefined {
 /** What `install --agent opencode` makes of `agents.opencodeModels`: the model of each role or its error (undefined: several errors, whose order the spec does not say). */
 function modelosDeOpencode(celda: string): { error?: string; modelos?: Record<string, unknown> } | undefined {
 	const valor = comoJson(celda);
-	if (!esMapa(valor)) return { error: 'no es un objeto' };
+	if (!esObjeto(valor)) return { error: 'no es un objeto' };
 	const errores = Object.entries(valor).flatMap(([rol, modelo]) => {
 		if (!CADENA.includes(rol)) return [`${rol} no es un rol`];
 		return typeof modelo === 'string' && /^[^/\s]+\/\S+$/.test(modelo) ? [] : [`${rol} no tiene la forma`];
@@ -93,7 +92,7 @@ function modelosDeOpencode(celda: string): { error?: string; modelos?: Record<st
 }
 
 /** The value at a dotted path, or undefined. */
-const enRuta = (valor: unknown, camino: string): unknown => camino.split('.').reduce<unknown>((actual, clave) => (esMapa(actual) ? actual[clave] : undefined), valor);
+const enRuta = (valor: unknown, camino: string): unknown => camino.split('.').reduce<unknown>((actual, clave) => (esObjeto(actual) ? actual[clave] : undefined), valor);
 
 /** The runs of the install and hook features whose Then steps cannot tell `mutada` from `original`. */
 function equivaleEnInstalacion(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
@@ -137,7 +136,7 @@ function equivaleEnInstalacion(escenario: Scenario, fila: Example, key: string, 
 		// Our entry is replaced whatever it held: only the paths the Then steps read have to be the same.
 		const [a, b] = [comoJson(original), comoJson(mutada)];
 		const leidas = pasos.flatMap((t) => /^the JSON of "[^"]+" has "[^"]+" at "([^"]+)"$/.exec(t)?.[1] ?? []);
-		const deMapas = (valor: unknown) => esMapa(valor) && ['mcp', 'mcp.servers', 'mcpServers'].every((r) => enRuta(valor, r) === undefined || esMapa(enRuta(valor, r)));
+		const deMapas = (valor: unknown) => esObjeto(valor) && ['mcp', 'mcp.servers', 'mcpServers'].every((r) => enRuta(valor, r) === undefined || esObjeto(enRuta(valor, r)));
 		return deMapas(a) && deMapas(b) && leidas.every((r) => isDeepStrictEqual(enRuta(a, r), enRuta(b, r)));
 	}
 
