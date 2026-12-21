@@ -142,6 +142,12 @@ describe('mcp: reads', () => {
 		expect(seccionDelSpec(texto, 'Reglas')).not.toContain('Texto de otra parte.');
 		expect(seccionDelSpec(texto, '### `start`: begin a feature')).toBe('### `start`: begin a feature\nTexto de start.\n#### Detalle\nTexto del detalle.\n');
 		expect(seccionDelSpec(texto, 'Texto de start.')).toBeUndefined();
+		// The backticks are ignored on either side: in the heading, and in the text asked for.
+		const start = seccionDelSpec(texto, '`start`: begin a feature');
+		const sinBackticks = unaLlamada('spec', { seccion: 'start: begin a feature' }).result;
+		expect(sinBackticks?.structuredContent).toEqual({ archivo: 'docs/spec.md', seccion: 'start: begin a feature', texto: start });
+		expect(sinBackticks?.content?.[0].text).toBe(start);
+		expect(seccionDelSpec(texto, '`Reglas`')).toBe(seccionDelSpec(texto, 'Reglas'));
 		expect(seccionDelSpec('```\n# no\n```\n# sí\nx\n', 'no')).toBeUndefined();
 		const error = unaLlamada('spec', { seccion: 'Nada' }).error;
 		expect(error?.message).toBe('no encontré la sección «Nada» en docs/spec.md');

@@ -72,13 +72,15 @@ Feature: mcp-lecturas
     And the result's "texto" does not contain "<fuera>"
 
     # A section runs up to the next heading of the same or a higher level; the
-    # # marks of the given heading are ignored (third row).
+    # # marks of the given heading are ignored (third row), and so are the
+    # backticks (last row).
     Examples:
       | argumentos                         | primero            | ultimo             | fuera                |
       | seccion: Reglas                    | Texto de reglas.   | Texto de sync.     | Texto de otra parte. |
       | seccion: `start`: begin a feature  | Texto de start.    | Texto del detalle. | Texto de sync.       |
       | seccion: ### `sync`: the final sync | Texto de sync.     | Texto de sync.     | Texto de otra parte. |
       | seccion: Detalle de start          | Texto del detalle. | Texto del detalle. | Texto de sync.       |
+      | seccion: start: begin a feature    | Texto de start.    | Texto del detalle. | Texto de sync.       |
 
   # mcp-lecturas 6
   Scenario: mcp-lecturas 6

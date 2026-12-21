@@ -126,9 +126,12 @@ function leerPaquete(args: Argumentos): { datos: Record<string, unknown>; texto:
 /** The text of a heading without its `#` marks and the spaces around. */
 const textoDeTitulo = (linea: string) => linea.replace(/^\s*#+/, '').replace(/\s+#+\s*$/, '').trim();
 
-/** The section of a markdown text under the heading whose text is `seccion`, up to the next heading of the same or a higher level; undefined when there is no such heading. */
+/** What two headings are compared by: whoever asks for one often leaves its backticks out. */
+const claveDeTitulo = (linea: string) => textoDeTitulo(linea.replaceAll('`', ''));
+
+/** The section of a markdown text under the heading whose text is `seccion` (backticks aside), up to the next heading of the same or a higher level; undefined when there is no such heading. */
 export function seccionDelSpec(texto: string, seccion: string): string | undefined {
-	const buscado = textoDeTitulo(seccion);
+	const buscado = claveDeTitulo(seccion);
 	const lineas = texto.split('\n');
 	let enCodigo = false;
 	let desde: number | undefined;
@@ -138,7 +141,7 @@ export function seccionDelSpec(texto: string, seccion: string): string | undefin
 		const titulo = enCodigo ? null : /^(#{1,6})\s+\S/.exec(linea);
 		if (!titulo) continue;
 		if (desde !== undefined && titulo[1].length <= nivel) return `${lineas.slice(desde, i).join('\n').replace(/\n+$/, '')}\n`;
-		if (desde === undefined && textoDeTitulo(linea) === buscado) {
+		if (desde === undefined && claveDeTitulo(linea) === buscado) {
 			desde = i;
 			nivel = titulo[1].length;
 		}
@@ -314,7 +317,7 @@ export const HERRAMIENTAS: Herramienta[] = [
 	{
 		nombre: 'spec',
 		descripcion: 'El spec del proyecto (paths.spec), entero o la sección bajo un título.',
-		propiedades: { seccion: { type: 'string', description: 'El texto de un título del spec.' } },
+		propiedades: { seccion: { type: 'string', description: 'El texto de un título del spec, con o sin sus backticks.' } },
 		...LECTURA,
 		llamar: async (args) => leerSpec(args)
 	},
