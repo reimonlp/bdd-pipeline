@@ -177,6 +177,12 @@ describe('mcp: lecturas, casos límite', () => {
 		expect(etas.result?.structuredContent?.etaPorRol).toEqual(Object.fromEntries(conEta));
 	});
 
+	it('progreso con el cursor justo al final del log no da nada ni reinicia', () => {
+		const log = Buffer.from('10:02 core: tests\n');
+		expect(lineasDesde(log, log.length)).toEqual({ lineas: [], cursor: log.length });
+		expect(lineasDesde(log, log.length + 1)).toEqual({ lineas: ['10:02 core: tests'], cursor: log.length, reiniciado: true });
+	});
+
 	it('progreso devuelve una línea vacía al principio del log como línea', () => {
 		expect(lineasDesde(Buffer.from('\nincompleta'), 0)).toEqual({ lineas: [''], cursor: 1 });
 	});
