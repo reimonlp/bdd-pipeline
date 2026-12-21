@@ -1,9 +1,10 @@
 // bdd-pipeline audit — comprehensive checkpoint auditing (C1-C7).
 // Validates harness health, feature coherence, spec contracts, traceability, and gates.
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { cargarConfig, encontrarConfig, rutaDeCheckout } from './config.ts';
+import { join, normalize } from 'node:path';
+import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { tieneLineaDeSuperficie } from './marcadores.ts';
+import { juicioDelGate, rolesJuzgados } from './next.ts';
 import { leer } from './sistema.ts';
 
 interface CheckpointResult {
@@ -119,24 +120,49 @@ export function main(args: string[]): number {
 			: `Faltan secciones con **Puede editar** de: ${rolesFaltantes.join(', ')}`
 	});
 
-	// C6 — Verificación determinista (gates verdes de roles pasados)
-	const gatesVerdes = config.roles.implementation.filter((r) => existsSync(join(tmpWorktree, `gate-verde-${r}`)));
+	// C6 — Verificación determinista: the newest commit of each implementation role has a green gate, as `next` and `sync` judge it
+	const { conVerde, sinVerde } = gatesDeLaFeature(config, paqueteRel as string);
 	checkpoints.push({
 		id: 'C6',
 		nombre: 'Compuertas deterministas verificadas',
-		ok: true,
-		detalle: gatesVerdes.length > 0 ? `Roles con gate verde: ${gatesVerdes.join(', ')}` : 'Sin gates verdes aún (fase previa o inicial)'
+		ok: sinVerde.length === 0,
+		detalle:
+			sinVerde.length > 0
+				? `Sin gate verde en su último commit: ${sinVerde.map(({ rol, paso }) => (paso ? `${rol} (en rojo, paso ${paso})` : rol)).join(', ')}`
+				: conVerde.length > 0
+					? `Roles con gate verde: ${conVerde.join(', ')}`
+					: 'El worktree no tiene commits de esta feature: no hay gates para verificar'
 	});
 
-	// C7 — Calidad y mutación
+	// C7 — Calidad y mutación: the hardener's gate runs the mutation
+	const hardenerSinVerde = sinVerde.some(({ rol }) => rol === 'hardener');
 	checkpoints.push({
 		id: 'C7',
 		nombre: 'Prueba de mutación y ausencia de código espurio',
-		ok: true,
-		detalle: 'Verificado por gate de hardener y mutation testing'
+		ok: !hardenerSinVerde,
+		detalle: hardenerSinVerde
+			? 'El último commit de hardener no tiene gate verde'
+			: conVerde.includes('hardener')
+				? 'Verificado por gate de hardener y mutation testing'
+				: 'Sin commit de hardener para verificar'
 	});
 
 	return imprimirCheckpoints(checkpoints);
+}
+
+/** The implementation roles with a commit in the package's feature, by whether that commit is green; none when the package is not the feature in the worktree. */
+function gatesDeLaFeature(config: Config, paquete: string): { conVerde: string[]; sinVerde: { rol: string; paso?: string }[] } {
+	const { paquete: activo, roles } = rolesJuzgados(config);
+	const conVerde: string[] = [];
+	const sinVerde: { rol: string; paso?: string }[] = [];
+	if (!activo || normalize(activo) !== normalize(paquete)) return { conVerde, sinVerde };
+	for (const { rol, checkout, commit } of roles) {
+		if (!commit || !config.roles.implementation.includes(rol)) continue;
+		const juicio = juicioDelGate(join(checkout, config.paths.tmp), rol, commit);
+		if (juicio.verde) conVerde.push(rol);
+		else sinVerde.push({ rol, paso: juicio.rojo?.paso });
+	}
+	return { conVerde, sinVerde };
 }
 
 function imprimirCheckpoints(checkpoints: CheckpointResult[]): number {

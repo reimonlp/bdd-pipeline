@@ -143,7 +143,7 @@ The other agents run the same rule. OpenCode's plugin (see [`install`](#cmd-inst
 <details id="cmd-audit">
 <summary><code>audit [paquete]</code></summary>
 
-Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. It reads the package from the worktree when it is there, else from the main checkout, since the implementation roles edit it before the sync.
+Audits the 7 quality checkpoints (C1-C7): environment, feature coherence, Gherkin contract, traceability, and gates. It reads the package from the worktree when it is there, else from the main checkout, since the implementation roles edit it before the sync. C6 fails when the newest commit of an implementation role has no green gate, judged as `next` and `sync` do, and names the role and the failing step; C7 fails when that role is `hardener`, whose gate runs the mutation. Roles without a commit yet do not fail. For a package that is not the feature in the worktree (a closed one, or one still in specification) there are no gates to check, and the detail says so.
 
 </details>
 
