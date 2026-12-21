@@ -91,6 +91,9 @@ function marcaDelGate(tmpDir: string, rol: string, commit: string): string {
 	return rojo ? `gate en rojo: ${rojo.paso}` : 'sin gate verde';
 }
 
+/** What `status` and the MCP reads say when there is no active feature. */
+export const sinFeatureActiva = (tmp: string) => `No hay feature activa en ${tmp}/paquete-actual.`;
+
 /** `status`'s data for the project of `config`, seen from `cwd` (whose tmp pointer comes first). It writes nothing. */
 export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
@@ -110,7 +113,7 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 
 	// The current package: in the current directory, in the main checkout or in the worktree.
 	const paqueteRel = leer(join(cwd, config.paths.tmp, 'paquete-actual')) || leer(join(tmpPrincipal, 'paquete-actual')) || leer(join(tmpWorktree, 'paquete-actual'));
-	if (!paqueteRel) return { ...datos, mensaje: `No hay feature activa en ${datos.tmp}/paquete-actual.` };
+	if (!paqueteRel) return { ...datos, mensaje: sinFeatureActiva(datos.tmp) };
 	datos.paquete = paqueteRel;
 	const rutaPaqueteAbs = existsSync(join(principal, paqueteRel)) ? join(principal, paqueteRel) : join(cwd, paqueteRel);
 	if (!existsSync(rutaPaqueteAbs)) return { ...datos, paqueteFaltante: true };

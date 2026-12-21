@@ -33,6 +33,12 @@ Feature: mcp-lecturas
     Then the result's "mensaje" is "No hay feature activa en tmp/paquete-actual."
     And the result's text is exactly what "bdd-pipeline status" prints
 
+  # mcp-lecturas 1c
+  Scenario: mcp-lecturas 1c
+    When the agent calls the tool "gates"
+    Then the result's "mensaje" is "No hay feature activa en tmp/paquete-actual."
+    And the result's text has the line "No hay feature activa en tmp/paquete-actual."
+
   # mcp-lecturas 2
   Scenario: mcp-lecturas 2
     Given the feature "mi-feature" is specified, with a green gate on each specification role's commit

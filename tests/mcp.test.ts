@@ -232,6 +232,7 @@ describe('mcp: reads', () => {
 		const core = commitDe(worktree, 'core', 'core.txt');
 		writeFileSync(join(worktree, 'tmp/gate-verde-core'), `huella\n${core}\n`);
 		let r = unaLlamada('gates');
+		expect(r.result?.structuredContent).not.toHaveProperty('mensaje');
 		expect(r.result?.content?.[0].text).toBe(`core: verde en ${core.slice(0, 7)} · verde para next\nqa: sin resultado · no verde para next\n`);
 		expect((r.result?.structuredContent?.roles as object[])[0]).toEqual({ rol: 'core', estado: 'verde', commit: core, verdeParaNext: true });
 		const qa = commitDe(worktree, 'qa', 'qa.txt');

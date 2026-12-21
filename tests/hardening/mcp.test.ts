@@ -160,11 +160,11 @@ describe('mcp: un comando desacoplado no deja nada', () => {
 });
 
 describe('mcp: gates sin feature activa', () => {
-	it('dice que no hay feature activa en vez de una línea vacía', () => {
+	it('dice que no hay feature activa en vez de una línea vacía, en el texto y en los datos', () => {
 		rmSync(join(worktree, 'tmp/paquete-actual'));
 		const [r] = llamadas(principal, ['gates', {}]);
 		expect(r.result?.content?.[0].text).toBe('No hay feature activa en tmp/paquete-actual.\n');
-		expect(r.result?.structuredContent).toEqual({ paquete: null, roles: [] });
+		expect(r.result?.structuredContent).toEqual({ paquete: null, roles: [], mensaje: 'No hay feature activa en tmp/paquete-actual.' });
 	});
 });
 

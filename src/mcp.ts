@@ -18,7 +18,7 @@ import { rolesJuzgados } from './next.ts';
 import { grupoParaleloDe, worktreeParalelo } from './paralelo.ts';
 import { leer, salidaDeGit as git } from './sistema.ts';
 import { NOMBRE_DE_FEATURE, USO_DE_START } from './start.ts';
-import { datosDeStatus, textoDeStatus } from './status.ts';
+import { datosDeStatus, sinFeatureActiva, textoDeStatus } from './status.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 const VERSION = (JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')) as { version: string }).version;
@@ -198,8 +198,10 @@ function leerGates(): { datos: Record<string, unknown>; texto: string } {
 	});
 	const corto = (rol: string, commit: string) => git(dondeTrabaja(config, rol), 'rev-parse', '--short', commit) || commit.slice(0, 7);
 	const lineas = entradas.map((e) => `${e.rol}: ${resultadoDelGate(e, corto)} · ${e.verdeParaNext ? 'verde para next' : 'no verde para next'}`);
-	const texto = lineas.length > 0 ? `${lineas.join('\n')}\n` : `No hay feature activa en ${config.paths.tmp}/paquete-actual.\n`;
-	return { datos: { paquete: paquete ?? null, roles: entradas }, texto };
+	const datos = { paquete: paquete ?? null, roles: entradas };
+	if (lineas.length > 0) return { datos, texto: `${lineas.join('\n')}\n` };
+	const mensaje = sinFeatureActiva(config.paths.tmp);
+	return { datos: { ...datos, mensaje }, texto: `${mensaje}\n` };
 }
 
 function leerEtas(args: Argumentos): { datos: Record<string, unknown>; texto: string } {
