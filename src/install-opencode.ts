@@ -2,7 +2,8 @@
 // of its role agents, its MCP entry and its stop plugin (docs/commands.md, «install»).
 // OpenCode ignores a file it does not understand without a message: these forms are
 // the ones tried live on OpenCode 2.5.1.
-import { ACCIONES_DEL_ORQUESTADOR, esObjeto, relativaAlHome } from './config.ts';
+import { ACCIONES_DEL_ORQUESTADOR, esObjeto } from './config.ts';
+import { relativaAlHome } from './lanzador.ts';
 
 /** OpenCode's exact name: a provider, `/` and a model, which may hold more `/` and a variant `#…`. */
 const NOMBRE_DE_MODELO = /^[^\s/#]+\/[^\s/#]\S*$/;

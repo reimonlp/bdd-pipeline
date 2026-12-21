@@ -2,7 +2,8 @@
 // frontmatter of its role agents, their stop hooks and its MCP entry (docs/commands.md,
 // «install»). Antigravity drops a file it does not understand without a message:
 // these forms are the ones tried live on agy 1.4.12.
-import { ACCIONES_DEL_ORQUESTADOR, relativaAlHome } from './config.ts';
+import { ACCIONES_DEL_ORQUESTADOR } from './config.ts';
+import { lanzadorEnShell, relativaAlHome } from './lanzador.ts';
 
 /** Without a `timeout` Antigravity cuts the hook at 30 s and lets the role stop without a gate. */
 const TIMEOUT_DEL_HOOK = 1800;
@@ -38,8 +39,8 @@ export function camposDeAntigravity(rol: string, modelo: string, { command, args
 
 /** The server's entry, `mcpServers.bdd-pipeline`: Antigravity expands no variable, so under the user's home a shell resolves `$HOME`. */
 export function mcpDeAntigravity(lanzador: string, home: string): ServidorMcp {
-	const relativa = relativaAlHome(lanzador, home);
-	return relativa === undefined ? { command: lanzador, args: ['mcp'] } : { command: 'sh', args: ['-c', `exec "$HOME/${relativa}" mcp`] };
+	const bajoElHome = relativaAlHome(lanzador, home) !== undefined;
+	return bajoElHome ? { command: 'sh', args: ['-c', `exec ${lanzadorEnShell(lanzador, home)} mcp`] } : { command: lanzador, args: ['mcp'] };
 }
 
 /** `.agents/hooks/<rol>.json`: the handler goes directly in `Stop` (inside a `hooks` list Antigravity never runs it). `comando` is `<launcher> hook`. */

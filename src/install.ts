@@ -5,9 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, casa, esObjeto, expandir, relativaAlHome, type Config } from './config.ts';
+import { cargarConfig, casa, esObjeto, expandir, type Config } from './config.ts';
 import { camposDeAntigravity, hookDeAntigravity, mcpDeAntigravity } from './install-antigravity.ts';
 import { camposDeOpencode, mcpDeOpencode, modelosDeOpencode, pluginDeOpencode } from './install-opencode.ts';
+import { lanzadorEnShell, relativaAlHome } from './lanzador.ts';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 const LANZADOR = join(RAIZ, 'bdd-pipeline');
@@ -15,15 +16,9 @@ export const PLANTILLAS = join(RAIZ, 'templates/agents');
 const PLUGIN_DE_OPENCODE = join(RAIZ, 'templates/opencode/bdd-pipeline.ts');
 const USO = 'uso: bdd-pipeline install [--agent claude|opencode|antigravity]';
 
-/**
- * The command the hook runs: this checkout's launcher. Under the user's home it
- * is written as `"$HOME/..."`, so a committed settings.json does not carry the
- * user name (the hook runs in a shell; quoted, since the home may have spaces).
- * Elsewhere, by absolute path.
- */
+/** The command the hook runs, in a shell: this checkout's launcher. */
 export function comandoDelHook(lanzador: string, home: string): string {
-	const relativa = relativaAlHome(lanzador, home);
-	return relativa === undefined ? `${lanzador} hook` : `"$HOME/${relativa}" hook`;
+	return `${lanzadorEnShell(lanzador, home)} hook`;
 }
 
 /** The MCP server's launcher in `.mcp.json` (spec «install: the MCP entry»): `${HOME}/<relative path>` under the user's home, else absolute. */

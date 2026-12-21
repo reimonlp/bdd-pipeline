@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ReglaDeSalto } from './salto.ts';
 
 export const NOMBRE = 'bdd-pipeline.config.json';
@@ -341,12 +341,6 @@ export function expandir(plantilla: string, valores: Valores, pila: string[] = [
 /** HOME as it is now (os.homedir() does not see changes to process.env inside a worker thread). */
 export function casa(): string {
 	return process.env.HOME || homedir();
-}
-
-/** `ruta` relative to `home`, or undefined when it is not under it: how a file that may be committed avoids the user name. */
-export function relativaAlHome(ruta: string, home: string): string | undefined {
-	const bajoElHome = home !== '' && home !== sep && ruta.startsWith(home.endsWith(sep) ? home : `${home}${sep}`);
-	return bajoElHome ? relative(home, ruta) : undefined;
 }
 
 /** The MCP server's actions no role agent has, in any agent (spec «mcp: action tools»): they are the orchestrator's. */
