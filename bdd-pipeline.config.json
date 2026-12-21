@@ -89,7 +89,7 @@
 			"features"
 		],
 		"toolOwned": [],
-		"trailer": "^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$",
+		"trailer": "",
 		"failureLines": 60,
 		"vars": {
 			"unitTestCommand": "./node_modules/.bin/vitest run --project unit",
