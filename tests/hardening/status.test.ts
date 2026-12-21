@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { textoDeStatus, type DatosDeStatus } from '../../src/status.ts';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, repoNuevo } from '../apoyo.ts';
+import { cargarConfig } from '../../src/config.ts';
+import { datosDeStatus, textoDeStatus, type DatosDeStatus } from '../../src/status.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from '../apoyo.ts';
 
 let principal: string;
 let worktree: string;
@@ -48,6 +49,29 @@ describe('bdd-pipeline status: paquete y base de feature', () => {
 		expect(r.codigo).toBe(0);
 		expect(r.stdout).toContain(`Base de feature: ${git(worktree, 'log', '-1', '--oneline', base)}\n`);
 		expect(git(worktree, 'log', '-1', '--oneline', base)).toMatch(/^[0-9a-f]{7,} inicio$/);
+	});
+});
+
+describe('bdd-pipeline status: traspaso y errores', () => {
+	it('el traspaso del rol siguiente lleva el mensaje completo de cada rol que le pasa el suyo', () => {
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		writeFileSync(join(principal, PAQUETE), '# login\n');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		git(worktree, 'commit', '-q', '--allow-empty', '-m', `Núcleo\n\nDetalle.\n\nBy core.\n\n${FIRMA}`);
+		const datos = datosDeStatus(cargarConfig(join(principal, 'bdd-pipeline.config.json')), principal);
+		expect(datos.traspaso?.rol).toBe('acceptance');
+		expect(datos.traspaso?.mensajes).toHaveLength(1);
+		expect(datos.traspaso?.mensajes[0]).toBe(`--- core ---\nNúcleo\nDetalle.\n\nBy core.\n\n${FIRMA}`);
+	});
+
+	it('sin config sale con 1 y lo dice', () => {
+		const sinConfig = directorioTemporal();
+		const env: NodeJS.ProcessEnv = { ...process.env };
+		delete env.BDD_PIPELINE_CONFIG;
+		const r = spawnSync(process.execPath, [CLI, 'status'], { cwd: sinConfig, encoding: 'utf8', env });
+		expect(r.status).toBe(1);
+		expect(r.stderr).toMatch(/^bdd-pipeline status: bdd-pipeline: no encontré bdd-pipeline\.config\.json/);
+		expect(r.stdout).toBe('');
 	});
 });
 

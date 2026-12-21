@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig } from '../../src/config.ts';
@@ -109,6 +109,53 @@ describe('mcp: el gate de una tool de acción', () => {
 		const r = await ejecutarDesacoplado(['bash', '-c', 'echo "$$ $(ps -o pgid= -p $$)"'], principal, process.env);
 		const [pid, grupo] = r.texto.trim().split(/\s+/);
 		expect(grupo).toBe(pid);
+	});
+});
+
+describe('mcp: spec, gates y progreso, casos límite', () => {
+	it('spec con una sección la da hasta el final del archivo cuando es la última', () => {
+		writeFileSync(join(principal, 'docs/spec.md'), '## Reglas\nTexto.\n## Última\nFinal.\n');
+		const [r] = llamadas(principal, ['spec', { seccion: '## Última' }]);
+		expect(r.result?.structuredContent).toEqual({ archivo: 'docs/spec.md', seccion: 'Última', texto: '## Última\nFinal.\n' });
+		expect(r.result?.content?.[0].text).toBe('## Última\nFinal.\n');
+	});
+
+	it('gates abrevia el commit como lo abrevia git en el checkout del rol', () => {
+		git(worktree, 'config', 'core.abbrev', '12');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		git(worktree, 'commit', '-q', '--allow-empty', '-m', 'Cambio\n\nBy core.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>');
+		const sha = git(worktree, 'rev-parse', 'HEAD');
+		writeFileSync(join(worktree, 'tmp/gate-verde-core'), `huella\n${sha}\n`);
+		const [r] = llamadas(principal, ['gates', {}]);
+		expect(r.result?.content?.[0].text?.split('\n')[0]).toBe(`core: verde en ${sha.slice(0, 12)} · verde para next`);
+	});
+
+	it('progreso de un rol de un grupo paralelo sin su worktree lee el log del worktree compartido', () => {
+		const ruta = join(principal, 'bdd-pipeline.config.json');
+		const crudo = JSON.parse(readFileSync(ruta, 'utf8'));
+		crudo.roles.implementation = ['core', 'qa', 'ui'];
+		crudo.roles.parallel = [['qa', 'ui']];
+		crudo.gate.roles.ui = { steps: ['tests'] };
+		writeFileSync(ruta, JSON.stringify(crudo));
+		writeFileSync(join(worktree, 'tmp/progreso.log'), '10:02 qa: tests\n');
+		const [r] = llamadas(principal, ['progreso', { rol: 'qa' }]);
+		expect(r.result?.structuredContent).toEqual({ rol: 'qa', lineas: ['10:02 qa: tests'], cursor: 16 });
+	});
+});
+
+describe('mcp: un comando desacoplado no deja nada', () => {
+	it('borra la carpeta de su salida al terminar', async () => {
+		const antes = process.env.TMPDIR;
+		const propio = directorioTemporal();
+		process.env.TMPDIR = propio;
+		try {
+			const r = await ejecutarDesacoplado(['bash', '-c', 'echo hola; echo \'{"a":1}\' > "$BDD_PIPELINE_DATOS"'], principal, process.env);
+			expect(r).toEqual({ codigo: 0, texto: 'hola\n', datos: { a: 1 } });
+		} finally {
+			if (antes === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = antes;
+		}
+		expect(readdirSync(propio)).toEqual([]);
 	});
 });
 
