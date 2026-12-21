@@ -5,9 +5,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, casa, expandir, relativaAlHome, type Config } from './config.ts';
+import { cargarConfig, casa, esObjeto, expandir, relativaAlHome, type Config } from './config.ts';
 import { camposDeAntigravity, hookDeAntigravity, mcpDeAntigravity } from './install-antigravity.ts';
-import { camposDeOpencode, mcpDeOpencode, pluginDeOpencode } from './install-opencode.ts';
+import { camposDeOpencode, mcpDeOpencode, modelosDeOpencode, pluginDeOpencode } from './install-opencode.ts';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 const LANZADOR = join(RAIZ, 'bdd-pipeline');
@@ -140,8 +140,6 @@ function settingsNuevos(ruta: string, config: Config): Escritura {
 	return escrituraDe(ruta, actuales, conectarHook(actuales, hookDe(config), config.hook.replaces ?? []));
 }
 
-const esObjeto = (valor: unknown): valor is Record<string, unknown> => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-
 /** `datos` with only `bdd-pipeline` added or replaced in the object under `claves` (created when missing): every other key stays. */
 function conServidor(datos: Record<string, unknown>, claves: string[], servidor: object): Record<string, unknown> {
 	const [clave, ...resto] = claves;
@@ -195,26 +193,26 @@ const INSTALADORES: Record<string, Instalador> = {
 	],
 	opencode: (config, proyecto, agentes) => {
 		const directorio = join(proyecto, '.opencode');
+		const modelos = modelosDeOpencode(agentsDe(config).opencodeModels, agentes.map(({ rol }) => rol));
 		const soloJsonc = !existsSync(join(directorio, 'opencode.json')) && existsSync(join(directorio, 'opencode.jsonc'));
 		return [
-			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeOpencode(modeloDe(config, rol))) })),
+			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeOpencode(modelos[rol])) })),
 			{ ruta: join(directorio, 'plugins/bdd-pipeline.ts'), texto: pluginDeOpencode(readFileSync(PLUGIN_DE_OPENCODE, 'utf8'), LANZADOR, casa()) },
 			mcpNuevo(join(directorio, soloJsonc ? 'opencode.jsonc' : 'opencode.json'), ['mcp', 'servers'], mcpDeOpencode(LANZADOR, casa()))
 		];
 	},
 	antigravity: (config, proyecto, agentes) => {
 		const directorio = join(proyecto, '.agents');
+		const { roles } = agentsDe(config);
 		const mcp = mcpDeAntigravity(LANZADOR, casa());
 		const comando = comandoDelHook(LANZADOR, casa());
 		return [
-			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeAntigravity(rol, modeloDe(config, rol), mcp)) })),
+			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeAntigravity(rol, roles[rol].model, mcp)) })),
 			...agentes.map(({ rol }) => ({ ruta: join(directorio, 'hooks', `${rol}.json`), texto: enJson(hookDeAntigravity(comando, rol, config.hook.timeout)) })),
 			mcpNuevo(join(directorio, 'mcp_config.json'), ['mcpServers'], mcp)
 		];
 	}
 };
-
-const modeloDe = (config: Config, rol: string) => agentsDe(config).roles[rol].model;
 
 /** The agent `install` was asked for (`claude` without arguments), or undefined when the arguments are not valid. */
 function agentePedido(args: string[]): string | undefined {

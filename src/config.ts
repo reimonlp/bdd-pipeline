@@ -131,8 +131,8 @@ export interface Config {
 		/** For `install`: exact commands of earlier hooks it replaces as its own. */
 		replaces?: string[];
 	};
-	/** For `install`: model and effort per role, shared template values, the per-role overlay directory. */
-	agents?: { overlayDir: string; roles: Record<string, { model: string; effort: string }>; vars: Record<string, string> };
+	/** For `install`: model and effort per role, shared template values, the per-role overlay directory, and OpenCode's model per role (optional; only `install --agent opencode` reads and checks it). */
+	agents?: { overlayDir: string; roles: Record<string, { model: string; effort: string }>; vars: Record<string, string>; opencodeModels?: Record<string, string> };
 	/** Not in the file: where it was loaded from and its exact text (part of the gate fingerprint). */
 	archivo: string;
 	texto: string;
@@ -309,6 +309,9 @@ function real(ruta: string): string {
 export function sinTilde(ruta: string): string {
 	return ruta === '~' || ruta.startsWith('~/') ? join(casa(), ruta.slice(1)) : ruta;
 }
+
+/** A JSON object: neither null nor a list. */
+export const esObjeto = (valor: unknown): valor is Record<string, unknown> => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
 
 type Valores = { [clave: string]: unknown };
 

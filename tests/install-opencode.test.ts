@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { camposDeOpencode, mcpDeOpencode, modeloDeOpencode, pluginDeOpencode } from '../src/install-opencode.ts';
-import { archivosDe, correrInstall, proyectoParaInstall } from './apoyo.ts';
+import { camposDeOpencode, mcpDeOpencode, modelosDeOpencode, pluginDeOpencode } from '../src/install-opencode.ts';
+import { archivosDe, configEjemplo, correrInstall, escribirConfig, proyectoParaInstall } from './apoyo.ts';
 
 const ROLES = ['analyst', 'spec-writer', 'gherkin-writer', 'core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa'];
 const PERMISOS = `permissions:
@@ -38,14 +38,13 @@ describe('install --agent opencode', () => {
 		expect(install().stdout).toBe(archivos.map((a) => `sin cambios ${a}\n`).join(''));
 	});
 
-	it('writes each role as a subagent with its model, the denied actions and the body of Claude\'s agent', () => {
+	it('writes each role as a subagent without model, with the denied actions and the body of Claude\'s agent', () => {
 		expect(correrInstall(proyecto).codigo).toBe(0);
 		expect(install().codigo).toBe(0);
 		for (const rol of ROLES) {
 			const [, frontmatter, cuerpo] = /^---\n(.*?)\n---\n(.*)$/s.exec(leer(`.claude/agents/${rol}.md`))!;
 			const campo = (clave: string) => new RegExp(`^${clave}: (.*)$`, 'm').exec(frontmatter)![1];
-			const modelo = modeloDeOpencode(campo('model'));
-			expect(leer(`.opencode/agents/${rol}.md`)).toBe(`---\nname: ${rol}\ndescription: ${JSON.stringify(campo('description'))}\nmode: subagent\n${modelo ? `model: ${modelo}\n` : ''}${PERMISOS}\n---\n${cuerpo}`);
+			expect(leer(`.opencode/agents/${rol}.md`)).toBe(`---\nname: ${rol}\ndescription: ${JSON.stringify(campo('description'))}\nmode: subagent\n${PERMISOS}\n---\n${cuerpo}`);
 		}
 	});
 
@@ -87,23 +86,53 @@ describe('install --agent opencode', () => {
 	});
 });
 
-describe('the translation to OpenCode', () => {
-	it.each([
-		['claude-opus-5-5', 'anthropic/claude-opus-5-5'],
-		['gemini-3-pro', 'google/gemini-3-pro'],
-		['openai/gpt-5', 'openai/gpt-5'],
-		['openrouter/claude-opus-5-5', 'openrouter/claude-opus-5-5'],
-		['opus', undefined],
-		['inherit', undefined],
-		['mi-claude-x', undefined]
-	])('model %s is %s', (modelo, esperado) => {
-		expect(modeloDeOpencode(modelo)).toBe(esperado);
+describe('agents.opencodeModels', () => {
+	const ROLES_DE_LA_CADENA = ['analyst', 'core'];
+	const conModelos = (opencodeModels: unknown) => escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo({ agents: { ...configEjemplo().agents, opencodeModels } }));
+
+	it('gives its model only to the roles it names, as it is written', () => {
+		conModelos({ core: 'openai/gpt-5#high' });
+		expect(install().codigo).toBe(0);
+		expect(leer('.opencode/agents/core.md')).toContain('\nmode: subagent\nmodel: "openai/gpt-5#high"\npermissions:\n');
+		expect(leer('.opencode/agents/qa.md')).toContain('\nmode: subagent\npermissions:\n');
 	});
 
-	it('an alias writes no model key', () => {
-		expect(camposDeOpencode('opus').join('\n')).toBe(`mode: subagent\n${PERMISOS}`);
+	it('a bad value writes nothing, even with the others right', () => {
+		conModelos({ analyst: 'openai/gpt-5', core: 'gpt-5' });
+		const antes = archivosDe(proyecto);
+		expect(install()).toEqual({ codigo: 1, stdout: '', stderr: 'bdd-pipeline: agents.opencodeModels.core tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode\n' });
+		expect(archivosDe(proyecto)).toEqual(antes);
 	});
 
+	it.each(['claude', 'antigravity'])('install --agent %s does not look at it', (agente) => {
+		conModelos({ revisor: 5 });
+		expect(correrInstall(proyecto, ['--agent', agente])).toMatchObject({ codigo: 0, stderr: '' });
+	});
+
+	it.each(['openai/gpt-5', 'openai/gpt-5#high', 'openrouter/anthropic/claude-sonnet-5-5', 'ollama/llama3:8b'])('takes %s', (modelo) => {
+		expect(modelosDeOpencode({ core: modelo }, ROLES_DE_LA_CADENA)).toEqual({ core: modelo });
+	});
+
+	it.each(['gpt-5', 'openai/', '/gpt-5', 'openai/#high', 'openai//', 'openai/gpt 5', ' openai/gpt-5', 'openai/gpt-5\n', '', 5, null, ['openai/gpt-5']])('refuses %j', (modelo) => {
+		expect(() => modelosDeOpencode({ core: modelo }, ROLES_DE_LA_CADENA)).toThrow(/^bdd-pipeline: agents\.opencodeModels\.core tiene que ser "<proveedor>\/<modelo>", el nombre exacto de OpenCode$/);
+	});
+
+	it('refuses a role outside the chain', () => {
+		expect(() => modelosDeOpencode({ revisor: 'openai/gpt-5' }, ROLES_DE_LA_CADENA)).toThrow(/^bdd-pipeline: agents\.opencodeModels\.revisor: revisor no está en roles\.specification ni en roles\.implementation$/);
+	});
+
+	it.each(['openai/gpt-5', ['openai/gpt-5'], 5, null])('refuses %j instead of the object', (valor) => {
+		expect(() => modelosDeOpencode(valor, ROLES_DE_LA_CADENA)).toThrow(/^bdd-pipeline: agents\.opencodeModels tiene que ser un objeto <rol> → "<proveedor>\/<modelo>"$/);
+	});
+
+	it('missing or empty, no role has a model', () => {
+		expect(modelosDeOpencode(undefined, ROLES_DE_LA_CADENA)).toEqual({});
+		expect(modelosDeOpencode({}, ROLES_DE_LA_CADENA)).toEqual({});
+		expect(camposDeOpencode(undefined).join('\n')).toBe(`mode: subagent\n${PERMISOS}`);
+	});
+});
+
+describe('the launcher in the files of OpenCode', () => {
 	it('a home that is a mere prefix of the name is not the home', () => {
 		expect(mcpDeOpencode('/home/user2/bdd-pipeline', '/home/user')).toEqual({ type: 'local', command: ['/home/user2/bdd-pipeline', 'mcp'] });
 	});

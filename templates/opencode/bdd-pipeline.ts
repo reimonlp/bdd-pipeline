@@ -29,6 +29,9 @@ const LANZADOR = resolve(homedir(), '{{lanzador}}');
 const PROYECTO = fileURLToPath(new URL('../..', import.meta.url));
 /** The hook's exit code when the role must go on, with the reason on stderr. */
 const CODIGO_DE_BLOQUEO = 2;
+/** Before subscribing again: it doubles after each subscription that brought no event. */
+const ESPERA_MINIMA_MS = 50;
+const ESPERA_MAXIMA_MS = 5_000;
 
 /** One OpenCode may serve several projects: a session that says it works outside this one is not ours. */
 function esDeOtroProyecto(sesion: Sesion): boolean {
@@ -66,15 +69,37 @@ async function atenderParada(ctx: Contexto, sessionID: string, senal: AbortSigna
 	}
 }
 
+/** Waits `ms`, or until the plugin closes. The timer does not keep OpenCode running. */
+function pausa(ms: number, senal: AbortSignal): Promise<void> {
+	return new Promise((resolver) => {
+		const terminar = () => {
+			clearTimeout(temporizador);
+			senal.removeEventListener('abort', terminar);
+			resolver();
+		};
+		const temporizador = setTimeout(terminar, ms);
+		temporizador.unref();
+		senal.addEventListener('abort', terminar);
+	});
+}
+
+/** Handles the stops until the plugin closes. The subscription ends when OpenCode's server restarts: then it subscribes again. */
 async function escuchar(ctx: Contexto, senal: AbortSignal): Promise<void> {
-	try {
-		for await (const evento of ctx.event.subscribe({ signal: senal })) {
-			if (senal.aborted) return;
-			// Not awaited: a gate takes minutes, and the other sessions' stops keep coming.
-			if (evento.type === 'session.execution.succeeded' && evento.data?.sessionID) void atenderParada(ctx, evento.data.sessionID, senal);
+	let espera = ESPERA_MINIMA_MS;
+	while (!senal.aborted) {
+		try {
+			for await (const evento of ctx.event.subscribe({ signal: senal })) {
+				if (senal.aborted) return;
+				espera = ESPERA_MINIMA_MS;
+				// Not awaited: a gate takes minutes, and the other sessions' stops keep coming.
+				if (evento.type === 'session.execution.succeeded' && evento.data?.sessionID) void atenderParada(ctx, evento.data.sessionID, senal);
+			}
+		} catch {
+			// A subscription that fails is one that ended.
 		}
-	} catch {
-		// The subscription ended, by the cleanup or by OpenCode.
+		if (senal.aborted) return;
+		await pausa(espera, senal);
+		espera = Math.min(espera * 2, ESPERA_MAXIMA_MS);
 	}
 }
 

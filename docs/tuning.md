@@ -278,6 +278,20 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 
 **How:** in `tsconfig.json`, `"incremental": true` and `"tsBuildInfoFile": "tmp/tsconfig.tsbuildinfo"` (an ignored path, so each worktree keeps its own).
 
+## 18. Choose the models of the roles in OpenCode: `agents.opencodeModels`
+
+**Saves:** time and tokens on the roles a smaller model can do. Without it every role uses the session's model.
+
+**Set it when:** you run the pipeline in OpenCode and want a role on another model. The right value depends on the providers connected in OpenCode, so `init` cannot guess it.
+
+**How:** one entry per role, with the exact name OpenCode gives the model, then run `bdd-pipeline install --agent opencode` again:
+
+```json
+"agents": { "opencodeModels": { "core": "openai/gpt-5#high" } }
+```
+
+**Watch out:** `install` does not check that the provider is connected; when it is not, OpenCode answers `Model unavailable` and the role does not run.
+
 ## Checklist for a new project
 
 1. `bdd-pipeline init --preset <stack>`, then `bdd-pipeline doctor`. Once the gate steps are written, `bdd-pipeline doctor --smoke`.
@@ -290,4 +304,5 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 8. Give each command step its `inputs` (point 12), and use `{{changedFiles}}` for the middle roles' tests (point 13).
 9. `batch: true` on the `mutate` step; Vitest projects add `--runner vitest` (points 14 and 15).
 10. With an LCOV report, check that `mutate` reads it (point 16); TypeScript: `tsc --incremental` (point 17).
-11. After a few features, `bdd-pipeline eta` shows the slowest roles and, in their `desglose medio` and `pasos del gate` lines, how much of their time was gate and which steps it went to; come back here for the roles whose gate share is high.
+11. If you use OpenCode, `agents.opencodeModels` for the roles that should not use the session's model (point 18).
+12. After a few features, `bdd-pipeline eta` shows the slowest roles and, in their `desglose medio` and `pasos del gate` lines, how much of their time was gate and which steps it went to; come back here for the roles whose gate share is high.

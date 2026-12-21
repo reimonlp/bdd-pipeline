@@ -30,7 +30,7 @@ describe('install --agent antigravity', () => {
 	it.each([
 		['outside the home', undefined, `"${LANZADOR}"`, '"mcp"'],
 		['under the home', CASA, '"sh"', `"-c", "exec \\"$HOME/${RELATIVA}\\" mcp"`]
-	])('writes each role with its tier, its server without the actions and the path of its hook (%s)', (_, home, command, args) => {
+	])('writes each role with its tier, its tools, its server without the actions and the path of its hook (%s)', (_, home, command, args) => {
 		expect(correrInstall(proyecto).codigo).toBe(0);
 		expect(install(home).codigo).toBe(0);
 		for (const rol of ROLES) {
@@ -40,6 +40,7 @@ describe('install --agent antigravity', () => {
 name: ${rol}
 description: ${JSON.stringify(campo('description'))}
 model: ${nivelDeAntigravity(campo('model'))}
+tools: [read_file, edit_file, write_file, run_command, send_message, grep_search, list_dir]
 mcpServers:
   - name: bdd-pipeline
     command: ${command}

@@ -2,22 +2,27 @@
 // of its role agents, its MCP entry and its stop plugin (docs/commands.md, «install»).
 // OpenCode ignores a file it does not understand without a message: these forms are
 // the ones tried live on OpenCode 2.5.1.
-import { ACCIONES_DEL_ORQUESTADOR, relativaAlHome } from './config.ts';
+import { ACCIONES_DEL_ORQUESTADOR, esObjeto, relativaAlHome } from './config.ts';
 
-/** `agents.roles.<rol>.model` as OpenCode's `provider/model`; undefined for an alias, which names no version: the role uses the session's model. */
-export function modeloDeOpencode(modelo: string): string | undefined {
-	if (modelo.includes('/')) return modelo;
-	if (modelo.startsWith('claude-')) return `anthropic/${modelo}`;
-	if (modelo.startsWith('gemini-')) return `google/${modelo}`;
-	return undefined;
+/** OpenCode's exact name: a provider, `/` and a model, which may hold more `/` and a variant `#…`. */
+const NOMBRE_DE_MODELO = /^[^\s/#]+\/[^\s/#]\S*$/;
+
+/** `agents.opencodeModels`, checked: the model of each role that does not use the session's. `roles` is the chain. */
+export function modelosDeOpencode(valor: unknown, roles: string[]): Record<string, string> {
+	if (valor === undefined) return {};
+	if (!esObjeto(valor)) throw new Error('bdd-pipeline: agents.opencodeModels tiene que ser un objeto <rol> → "<proveedor>/<modelo>"');
+	for (const [rol, modelo] of Object.entries(valor)) {
+		if (!roles.includes(rol)) throw new Error(`bdd-pipeline: agents.opencodeModels.${rol}: ${rol} no está en roles.specification ni en roles.implementation`);
+		if (typeof modelo !== 'string' || !NOMBRE_DE_MODELO.test(modelo)) throw new Error(`bdd-pipeline: agents.opencodeModels.${rol} tiene que ser "<proveedor>/<modelo>", el nombre exacto de OpenCode`);
+	}
+	return valor as Record<string, string>;
 }
 
-/** A role's frontmatter after `name` and `description`: a subagent without the orchestrator's actions. */
-export function camposDeOpencode(modelo: string): string[] {
-	const traducido = modeloDeOpencode(modelo);
+/** A role's frontmatter after `name` and `description`: a subagent without the orchestrator's actions, with the session's model unless it has its own. */
+export function camposDeOpencode(modelo: string | undefined): string[] {
 	return [
 		'mode: subagent',
-		...(traducido === undefined ? [] : [`model: ${traducido}`]),
+		...(modelo === undefined ? [] : [`model: ${JSON.stringify(modelo)}`]),
 		'permissions:',
 		...ACCIONES_DEL_ORQUESTADOR.map((accion) => `  - { action: bdd-pipeline_${accion}, resource: "*", effect: deny }`)
 	];

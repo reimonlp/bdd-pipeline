@@ -7,6 +7,9 @@ import { ACCIONES_DEL_ORQUESTADOR, relativaAlHome } from './config.ts';
 /** Without a `timeout` Antigravity cuts the hook at 30 s and lets the role stop without a gate. */
 const TIMEOUT_DEL_HOOK = 1800;
 
+/** The tools of every role: without the list Antigravity gives a subagent no tool to edit files or run commands, and with a name it does not know the subagent does not start. The server's need no mention. */
+const HERRAMIENTAS = ['read_file', 'edit_file', 'write_file', 'run_command', 'send_message', 'grep_search', 'list_dir'];
+
 export interface ServidorMcp {
 	command: string;
 	args: string[];
@@ -19,10 +22,11 @@ export function nivelDeAntigravity(modelo: string): 'pro' | 'flash' | 'inherit' 
 	return 'inherit';
 }
 
-/** A role's frontmatter after `name` and `description`: its tier, the server without the orchestrator's actions, and the path of its stop hook (a hook written here would drop the agent). */
+/** A role's frontmatter after `name` and `description`: its tier, its tools, the server without the orchestrator's actions, and the path of its stop hook (a hook written here would drop the agent). */
 export function camposDeAntigravity(rol: string, modelo: string, { command, args }: ServidorMcp): string[] {
 	return [
 		`model: ${nivelDeAntigravity(modelo)}`,
+		`tools: [${HERRAMIENTAS.join(', ')}]`,
 		'mcpServers:',
 		'  - name: bdd-pipeline',
 		`    command: ${JSON.stringify(command)}`,

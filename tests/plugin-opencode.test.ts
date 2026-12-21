@@ -243,3 +243,121 @@ describe("OpenCode's stop plugin", () => {
 		await unRato();
 	});
 });
+
+describe('when the event subscription ends without the plugin closed', () => {
+	/** Subscriptions that end, or fail, when the case says; `emitir` reaches only the open one, and `ctx` counts them. */
+	let abiertas: number;
+	let maximoAbiertas: number;
+	let momentos: number[];
+	let cortar: (error?: Error) => void;
+
+	/** `alAbrir` runs in each subscription before its first event: it may end it at once by calling `cortar`. */
+	function suscripciones(alAbrir: (n: number) => void = () => {}): Contexto['event'] {
+		[abiertas, maximoAbiertas, momentos] = [0, 0, []];
+		return {
+			async *subscribe({ signal }) {
+				const cola: { type: string }[] = [];
+				let fin: { error?: Error } | undefined;
+				let despertar = () => {};
+				emitir = (evento) => {
+					cola.push(evento);
+					despertar();
+				};
+				cortar = (error) => {
+					fin = { error };
+					despertar();
+				};
+				momentos.push(Date.now());
+				maximoAbiertas = Math.max(maximoAbiertas, ++abiertas);
+				signal.addEventListener('abort', () => cortar());
+				try {
+					alAbrir(momentos.length);
+					for (;;) {
+						if (cola.length > 0) yield cola.shift()!;
+						else if (fin) break;
+						else await new Promise<void>((r) => (despertar = r));
+					}
+					if (fin.error) throw fin.error;
+				} finally {
+					abiertas--;
+				}
+			}
+		};
+	}
+
+	async function conEventos(event: Contexto['event']): Promise<void> {
+		limpiar();
+		ctx.event = event;
+		await cargar();
+	}
+
+	const esperas = () => momentos.slice(1).map((m, i) => m - momentos[i]);
+
+	afterEach(() => {
+		limpiar();
+		vi.useRealTimers();
+	});
+
+	it.each([
+		['ends', undefined],
+		['fails', new Error('se cortó')]
+	])('and it %s, the next stop is handled, and a hook that was running still sends its result', async (_, error) => {
+		await conEventos(suscripciones());
+		responder('ses_42', { esperando: true });
+		parar('ses_42');
+		await hasta(() => expect(llamadas()).toHaveLength(1));
+		cortar(error);
+		await hasta(() => expect(momentos).toHaveLength(2));
+		await siguienteParadaAtendida();
+		responder('ses_42', { codigo: 2, texto: 'falla de core' });
+		await hasta(() => expect(enviadosA('ses_42')).toEqual(['falla de core']));
+		expect(maximoAbiertas).toBe(1);
+	});
+
+	it('and subscribing itself throws, it tries again and handles the next stop', async () => {
+		const event = suscripciones();
+		let intentos = 0;
+		await conEventos({
+			subscribe(opciones) {
+				if (++intentos < 3) throw new Error('sin servidor');
+				return event.subscribe(opciones);
+			}
+		});
+		await hasta(() => expect(momentos).toHaveLength(1));
+		await siguienteParadaAtendida();
+		expect(intentos).toBe(3);
+	});
+
+	it('waits longer after each failed try, up to a cap, and again from the shortest after an event', async () => {
+		vi.useFakeTimers();
+		await conEventos(suscripciones((n) => {
+			if (n === 12) emitir({ type: 'otro' });
+			cortar();
+		}));
+		await vi.advanceTimersByTimeAsync(120_000);
+		const [primeras, siguientes] = [esperas().slice(0, 11), esperas().slice(11)];
+		const tope = Math.max(...primeras);
+		expect(primeras[0]).toBeGreaterThan(0);
+		expect(tope).toBeLessThanOrEqual(10_000);
+		for (const [i, espera] of primeras.entries()) if (i > 0) expect(espera === tope || espera > primeras[i - 1]).toBe(true);
+		expect(primeras.at(-1)).toBe(tope);
+		expect(siguientes.slice(0, 11)).toEqual(primeras);
+		expect(Math.max(...siguientes)).toBe(tope);
+		expect(maximoAbiertas).toBe(1);
+	});
+
+	it.each([
+		['subscribed', () => {}, 1],
+		['waiting', () => cortar(), 1]
+	])('closed while %s, it does not subscribe again and leaves no timer', async (_, alAbrir, veces) => {
+		vi.useFakeTimers();
+		await conEventos(suscripciones(alAbrir));
+		await vi.advanceTimersByTimeAsync(0);
+		limpiar();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(momentos).toHaveLength(veces);
+		expect(abiertas).toBe(0);
+	});
+});
