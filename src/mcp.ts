@@ -261,7 +261,7 @@ export function ejecutarDesacoplado(comando: string[], cwd: string, env: NodeJS.
 			if (plazo) clearTimeout(plazo);
 			const texto = readFileSync(salida, 'utf8');
 			const publicados = existsSync(datos) ? (JSON.parse(readFileSync(datos, 'utf8')) as Record<string, unknown>) : undefined;
-			rmSync(carpeta, { recursive: true, force: true });
+			rmSync(carpeta, { recursive: true });
 			resolver({ codigo, texto, ...(publicados ? { datos: publicados } : {}) });
 		};
 		hijo.on('error', () => terminar(127));

@@ -78,6 +78,17 @@ describe('next: el rol hecho sin gate verde', () => {
 	});
 });
 
+describe('next --auto-skip: hasta el primer rol que no se saltea', () => {
+	it('saltea el que se puede y da el siguiente sin intentar saltearlo', () => {
+		commits(['core', 'acceptance', 'ui']);
+		const salida = next('--auto-skip');
+		expect(salida).toContain('SALTEADO: cleaner');
+		expect(salida).toContain('SIGUIENTE: architect');
+		expect(salida).not.toContain('AUTO-SKIP');
+		expect(git(worktree, 'log', '-1', '--format=%B')).toContain('By cleaner.');
+	});
+});
+
 describe('next: el código de salida', () => {
 	it('main devuelve 0, que cli.ts toma como código de salida', () => {
 		commits(['core']);
