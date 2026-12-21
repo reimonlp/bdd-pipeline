@@ -1,0 +1,110 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { textoDeNext } from '../../src/next.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
+
+const INICIO = 1_700_000_000;
+const PAQUETE = 'docs/pipeline/paquetes/una.md';
+const ESPECIFICADO = '# una\n\n## Specs\n- **S1**: «regla»\n\n## Artefactos\n- Gherkin: `features/una.feature` (S1)\n';
+/** A previous feature's chain, in minutes per role: what the estimates of this one are made of. */
+const ANTERIOR: [string, number][] = [
+	['core', 10],
+	['acceptance', 20],
+	['ui', 30],
+	['cleaner', 5],
+	['architect', 5],
+	['hardener', 40],
+	['qa', 50]
+];
+
+let raiz: string;
+let principal: string;
+let worktree: string;
+let config: string;
+let momento: number;
+
+/** A commit of `rol` in `dir`, `minutos` after the previous one. */
+function commitEn(dir: string, rol: string, minutos: number): string {
+	momento += minutos * 60;
+	gitConFecha(dir, momento, 'commit', '-q', '--allow-empty', '-m', `cambio de ${rol}\n\nBy ${rol}.\n\n${FIRMA}`);
+	return git(dir, 'rev-parse', 'HEAD');
+}
+
+function sello(checkout: string, rol: string): void {
+	writeFileSync(join(checkout, 'tmp', `gate-verde-${rol}`), `huella\n${git(checkout, 'rev-parse', 'HEAD')}\n`);
+}
+
+/** The parallel worktree of `rol`, as next's prompt tells the role to create it. */
+function paralelo(rol: string): string {
+	const dir = `${worktree}-${rol}`;
+	git(worktree, 'worktree', 'add', '-q', '-b', `wt-${rol}`, dir, 'HEAD');
+	mkdirSync(join(dir, 'tmp'), { recursive: true });
+	for (const archivo of ['paquete-actual', 'base-de-feature']) writeFileSync(join(dir, 'tmp', archivo), readFileSync(join(worktree, 'tmp', archivo), 'utf8'));
+	return dir;
+}
+
+function next(): string {
+	const r = spawnSync(process.execPath, [CLI, 'next'], { cwd: worktree, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config } });
+	expect(r.stderr).toBe('');
+	expect(r.status).toBe(0);
+	return r.stdout;
+}
+
+beforeEach(() => {
+	raiz = directorioTemporal();
+	principal = join(raiz, 'principal');
+	worktree = join(raiz, 'wt');
+	mkdirSync(principal);
+	repoNuevo(principal, INICIO);
+	mkdirSync(join(principal, 'docs/pipeline/paquetes'), { recursive: true });
+	writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+	git(principal, 'add', '-A');
+	gitConFecha(principal, INICIO, 'commit', '-q', '-m', 'spec');
+	git(principal, 'worktree', 'add', '-q', '-b', 'wt', worktree, 'v2');
+	for (const dir of [principal, worktree]) mkdirSync(join(dir, 'tmp'), { recursive: true });
+	for (const dir of [principal, worktree]) writeFileSync(join(dir, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+	momento = INICIO;
+	for (const [rol, minutos] of ANTERIOR) commitEn(worktree, rol, minutos);
+	writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+	const ejemplo = configEjemplo();
+	config = escribirConfig(join(raiz, 'bdd-pipeline.config.json'), configEjemplo({ paths: { ...ejemplo.paths, mainCheckout: principal, worktree }, branches: { ...ejemplo.branches, worktree: 'wt' }, roles: { ...ejemplo.roles, parallel: [['acceptance', 'ui']] } }));
+	commitEn(worktree, 'core', 10);
+	sello(worktree, 'core');
+});
+
+describe('next: un rol paralelo hecho sin gate verde', () => {
+	it('con los dos hechos y uno sin gate verde, da solo ese, en su worktree, y estima lo que sigue sin repetirlo', () => {
+		const acceptance = paralelo('acceptance');
+		const ui = paralelo('ui');
+		commitEn(acceptance, 'acceptance', 20);
+		sello(acceptance, 'acceptance');
+		const sha = commitEn(ui, 'ui', 30);
+		const salida = next();
+		expect(salida.split('\n')[0]).toBe(`El commit ${sha.slice(0, 7)} de ui no tiene gate verde: corré node scripts/gate.ts ui donde trabaja el rol antes de seguir; si falla, relanzá a ui.`);
+		expect(salida).not.toContain('PARALELO');
+		expect(salida).not.toContain('SIGUIENTE: acceptance');
+		expect(salida).toContain(`SIGUIENTE: ui\n\nRol: ui. Feature: una.\nWorktree: ${ui} (rama wt-ui).`);
+		// ui (30) and then cleaner, architect, hardener and qa (5 + 5 + 40 + 50).
+		expect(salida).toContain('Lo que falta de la cadena: unos 130 min');
+	});
+
+	it('con uno hecho sin gate verde y el otro sin empezar, siguen los dos en paralelo, con el preámbulo del hecho', () => {
+		const acceptance = paralelo('acceptance');
+		const sha = commitEn(acceptance, 'acceptance', 20);
+		const salida = next();
+		expect(salida.split('\n')[0]).toBe(`El commit ${sha.slice(0, 7)} de acceptance no tiene gate verde: corré node scripts/gate.ts acceptance donde trabaja el rol antes de seguir; si falla, relanzá a acceptance.`);
+		expect(salida).toContain('PARALELO: acceptance, ui');
+		expect(salida).toContain('SIGUIENTE: acceptance');
+		expect(salida).toContain('SIGUIENTE: ui');
+	});
+});
+
+describe('textoDeNext: el bloque de cada rol', () => {
+	const rol = (nombre: string) => ({ rol: nombre, prompt: `prompt de ${nombre}`, traspaso: [] });
+	it('en paralelo cada prompt termina con una línea vacía; un rol solo, no', () => {
+		expect(textoDeNext({ accion: 'paralelo', salteados: [], roles: [rol('a'), rol('b')] })).toBe('PARALELO: a, b\n\nSIGUIENTE: a\n\nprompt de a\n\nSIGUIENTE: b\n\nprompt de b\n\n');
+		expect(textoDeNext({ accion: 'rol', salteados: [], roles: [rol('a')] })).toBe('SIGUIENTE: a\n\nprompt de a\n');
+	});
+});

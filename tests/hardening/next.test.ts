@@ -1,0 +1,79 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
+
+const INICIO = 1_700_000_000;
+const PAQUETE = 'docs/pipeline/paquetes/una.md';
+const ESPECIFICADO = '# una\n\n## Specs\n\n- **S1** (§1): «regla»\n\n## Artefactos\n\n- `features/una.feature`\n';
+
+let home: string;
+let principal: string;
+let worktree: string;
+let config: string;
+
+/** One empty commit per role, with its green stamp unless `sinGate`. */
+function commits(roles: string[], sinGate = false): void {
+	let momento = INICIO;
+	for (const rol of roles) {
+		momento += 600;
+		gitConFecha(worktree, momento, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+		if (!sinGate) writeFileSync(join(worktree, 'tmp', `gate-verde-${rol}`), `huella\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+	}
+}
+
+function next(...args: string[]): string {
+	const r = spawnSync(process.execPath, [CLI, 'next', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+	expect(r.stderr).toBe('');
+	expect(r.status).toBe(0);
+	return r.stdout;
+}
+
+beforeEach(() => {
+	home = directorioTemporal();
+	principal = join(home, 'Work/tareas-hogar');
+	worktree = join(home, 'Work/tareas-hogar-worktrees/pipeline');
+	mkdirSync(join(principal, 'docs/pipeline/paquetes'), { recursive: true });
+	mkdirSync(worktree, { recursive: true });
+	repoNuevo(worktree, INICIO, 'v2');
+	git(worktree, 'config', 'user.name', 't');
+	git(worktree, 'config', 'user.email', 't@t');
+	writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+	writeFileSync(join(worktree, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+	writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+	const ejemplo = configEjemplo();
+	const gate = ejemplo.gate as { roles: Record<string, unknown> };
+	config = escribirConfig(
+		join(home, 'bdd-pipeline.config.json'),
+		configEjemplo({ roles: { ...(ejemplo.roles as object), skippable: { cleaner: { maxChangedLines: 5 } } }, gate: { ...gate, manifests: [], steps: {}, roles: Object.fromEntries(Object.keys(gate.roles).map((r) => [r, { steps: [] }])) } })
+	);
+});
+
+describe('next: el rol hecho sin gate verde', () => {
+	it('con --auto-skip, un rol que se podría saltear pero ya commiteó vuelve con su preámbulo y no se saltea', () => {
+		commits(['core', 'acceptance', 'ui']);
+		commits(['cleaner'], true);
+		const cleaner = git(worktree, 'rev-parse', 'HEAD');
+		const salida = next('--auto-skip');
+		expect(salida.split('\n')[0]).toBe(`El commit ${cleaner.slice(0, 7)} de cleaner no tiene gate verde: corré node scripts/gate.ts cleaner donde trabaja el rol antes de seguir; si falla, relanzá a cleaner.`);
+		expect(salida).not.toContain('SALTEADO');
+		expect(salida).not.toContain('AUTO-SKIP');
+		expect(salida).toContain('SIGUIENTE: cleaner');
+		expect(git(worktree, 'rev-parse', 'HEAD')).toBe(cleaner);
+	});
+
+	it('el primer rol de implementación que vuelve por su gate no repite el recordatorio de la aprobación', () => {
+		commits(['core'], true);
+		const salida = next();
+		expect(salida).toContain('de core no tiene gate verde');
+		expect(salida).not.toContain('Si la especificación no se aprobó todavía');
+	});
+
+	it('el preámbulo abrevia el commit como lo abrevia git en ese checkout', () => {
+		git(worktree, 'config', 'core.abbrev', '12');
+		commits(['core'], true);
+		const sha = git(worktree, 'rev-parse', 'HEAD');
+		expect(next().split('\n')[0]).toBe(`El commit ${sha.slice(0, 12)} de core no tiene gate verde: corré node scripts/gate.ts core donde trabaja el rol antes de seguir; si falla, relanzá a core.`);
+	});
+});

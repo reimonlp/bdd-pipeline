@@ -276,8 +276,8 @@ export function ejecutarDesacoplado(comando: string[], cwd: string, env: NodeJS.
 	});
 }
 
-/** Runs a CLI command for an action tool and shapes its result: the command's data plus `ok`, `codigo` and `texto`. */
-async function accion(config: Config, args: string[], cwd: string, gate?: { rol: string }, esperaMs?: number): Promise<{ datos: Record<string, unknown>; texto: string }> {
+/** Runs a CLI command for an action tool and shapes its result: the command's data plus `ok`, `codigo` and `texto`; `esperaMs` replaces the gate's 2 min wait. */
+export async function accion(config: Config, args: string[], cwd: string, gate?: { rol: string }, esperaMs?: number): Promise<{ datos: Record<string, unknown>; texto: string }> {
 	const env = { ...process.env, BDD_PIPELINE_CONFIG: config.archivo };
 	const ejecucion = await ejecutarDesacoplado([process.execPath, CLI, ...args], cwd, env, gate ? (esperaMs ?? ESPERA_DEL_GATE_MS) : undefined);
 	if (ejecucion.enCurso) {

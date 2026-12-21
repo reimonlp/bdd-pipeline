@@ -124,8 +124,8 @@ function commitDeEspecificacion(rol: string, paquete: string): string | undefine
 	const salida = spawnSync('git', ['-C', PRINCIPAL, 'log', '--format=%H%x1f%B%x00', '--', paquete], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '';
 	const firmaDelRol = new RegExp(`^By ${rol}\\.$`, 'm');
 	for (const registro of salida.split('\0')) {
-		const separador = registro.indexOf('\x1f');
-		if (separador >= 0 && firmaDelRol.test(registro.slice(separador + 1))) return registro.slice(0, separador).trim();
+		const [sha, cuerpo] = registro.split('\x1f');
+		if (cuerpo !== undefined && firmaDelRol.test(cuerpo)) return sha.trim();
 	}
 	return undefined;
 }
@@ -188,13 +188,13 @@ function commitsPorRol(base: string): { mensajes: Map<string, string[]>; ultimos
 	const mensajes = new Map<string, string[]>();
 	const ultimos = new Map<string, string>();
 	for (const crudo of salida.split('\0')) {
-		const separador = crudo.indexOf('\x1f');
-		if (separador < 0) continue;
-		const mensaje = crudo.slice(separador + 1).trim();
+		const [sha, cuerpo] = crudo.split('\x1f');
+		if (cuerpo === undefined) continue;
+		const mensaje = cuerpo.trim();
 		const rol = /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
 		if (!rol) continue;
 		mensajes.set(rol, [...(mensajes.get(rol) ?? []), mensaje.replace(/^(By [\w-]+\.|Co-Authored-By:.*)$/gm, '').replace(/\n{3,}/g, '\n\n').trim()]);
-		ultimos.set(rol, crudo.slice(0, separador).trim());
+		ultimos.set(rol, sha.trim());
 	}
 	return { mensajes, ultimos };
 }
@@ -359,12 +359,11 @@ function analizarNumstatZ(salida: string): { lineas: number; archivos: string[] 
 }
 
 /** Runs `skip <rol>` in the worktree for `--auto-skip`; the first line of why it failed, or undefined when it skipped. */
-function saltear(rol: string): { ok: true } | { ok: false; motivo: string } {
+function saltear(rol: string): string | undefined {
 	const env: NodeJS.ProcessEnv = { ...process.env, BDD_PIPELINE_CONFIG: config.archivo };
 	delete env[VARIABLE_DE_DATOS];
 	const r = spawnSync(process.execPath, [CLI, 'skip', rol], { cwd: WORKTREE, encoding: 'utf8', env });
-	if (r.status === 0) return { ok: true };
-	return { ok: false, motivo: (r.stderr || r.stdout).trim().split('\n')[0] };
+	return r.status === 0 ? undefined : (r.stderr || r.stdout).trim().split('\n')[0];
 }
 
 /** `next`'s decision for the project of `c` (spec «next»): what it would print, as data. It writes what `next` writes (the estimate, the feature base, the worktree's pointer) and, with `autoSkip`, runs `skip`. */
@@ -406,9 +405,9 @@ export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeN
 			if (hayRamaParalela) break;
 			const salto = evaluarSalto(config, actual, textoPaquete, archivosCambiados, numstat);
 			if (!salto.saltear) break;
-			const resultado = saltear(actual);
-			if (!resultado.ok) {
-				datos.sinSaltear = { rol: actual, motivo: resultado.motivo };
+			const motivo = saltear(actual);
+			if (motivo !== undefined) {
+				datos.sinSaltear = { rol: actual, motivo };
 				break;
 			}
 			datos.salteados.push({ rol: actual, motivo: salto.motivo });

@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { atenderLinea, lineasDesde, responder } from '../../src/mcp.ts';
+import { cargarConfig } from '../../src/config.ts';
+import { accion, atenderLinea, ejecutarDesacoplado, lineasDesde, responder } from '../../src/mcp.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, repoNuevo } from '../apoyo.ts';
 
 const PAQUETE = 'docs/pipeline/paquetes/mi-feature.md';
@@ -78,6 +79,39 @@ describe('mcp: las tools de acción devuelven lo que imprime la CLI', () => {
 	});
 });
 
+describe('mcp: el gate de una tool de acción', () => {
+	it('con el bloqueo de otro gate vivo, es un resultado normal con codigo 3 y bloqueado', () => {
+		writeFileSync(join(worktree, 'tmp/gate.lock'), JSON.stringify({ pid: process.pid, role: 'qa', since: Date.now() }));
+		const [r] = llamadas(principal, ['gate', { rol: 'core' }]);
+		expect(r.error).toBeUndefined();
+		expect(r.result?.structuredContent).toMatchObject({ ok: false, codigo: 3, bloqueado: true, rol: 'core' });
+		const sinBloqueo = llamadas(principal, ['skip', { rol: 'qa' }])[0];
+		expect(sinBloqueo.result?.structuredContent).not.toHaveProperty('bloqueado');
+	});
+
+	it('pasada la espera responde que sigue corriendo, y el gate termina y deja su sello', async () => {
+		const ruta = join(principal, 'bdd-pipeline.config.json');
+		const crudo = JSON.parse(readFileSync(ruta, 'utf8'));
+		crudo.gate.steps.tests.command = 'sleep 2';
+		writeFileSync(ruta, JSON.stringify(crudo));
+		writeFileSync(join(worktree, 'a.txt'), 'a\n');
+		git(worktree, 'add', '-A');
+		git(worktree, 'commit', '-q', '-m', 'Cambio\n\nBy core.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>');
+		const r = await accion(cargarConfig(ruta), ['gate', 'core'], worktree, { rol: 'core' }, 300);
+		const texto = 'El gate de core sigue corriendo (más de 2 min): su resultado queda en la lectura gates cuando termine.';
+		expect(r).toEqual({ datos: { ok: false, enCurso: true, rol: 'core', texto }, texto });
+		const sello = join(worktree, 'tmp/gate-verde-core');
+		for (let i = 0; i < 100 && !existsSync(sello); i++) await new Promise((listo) => setTimeout(listo, 100));
+		expect(readFileSync(sello, 'utf8').split('\n')[1]).toBe(git(worktree, 'rev-parse', 'HEAD'));
+	});
+
+	it('el comando corre en su propio grupo de procesos, para sobrevivir a la sesión', async () => {
+		const r = await ejecutarDesacoplado(['bash', '-c', 'echo "$$ $(ps -o pgid= -p $$)"'], principal, process.env);
+		const [pid, grupo] = r.texto.trim().split(/\s+/);
+		expect(grupo).toBe(pid);
+	});
+});
+
 describe('mcp: gates sin feature activa', () => {
 	it('dice que no hay feature activa en vez de una línea vacía', () => {
 		rmSync(join(worktree, 'tmp/paquete-actual'));
@@ -135,6 +169,10 @@ describe('mcp: el protocolo, casos límite', () => {
 		expect(await llamada('start', { feature: 3 })).toEqual({ code: -32602, message: 'el parámetro feature tiene que ser un texto' });
 		expect(await llamada('paquete', { especificacion: 'si' })).toEqual({ code: -32602, message: 'el parámetro especificacion tiene que ser true o false' });
 		expect(await llamada('etas', { ultimas: 1.5 })).toEqual({ code: -32602, message: 'el parámetro ultimas tiene que ser un entero' });
+	});
+
+	it('una línea null es una notificación: no tiene respuesta', async () => {
+		expect(await atenderLinea('null')).toBeUndefined();
 	});
 
 	it('un error que no es del protocolo es un error interno -32603', async () => {
