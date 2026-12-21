@@ -113,6 +113,8 @@ export const pasosDeSalida: StepDefinition[] = [
 		pattern: /^no file of the project or its worktree changed$/,
 		run(world) {
 			if (!world.antes) throw new Error('ningún comando corrió antes');
+			// A call the server refused did nothing to write: that nothing changed says nothing about the tool.
+			if (world.respuesta?.error) throw new Error(`la llamada MCP contestó con un error: ${JSON.stringify(world.respuesta.error)}`);
 			const antes = world.antes;
 			const ahora = new Map<string, string>();
 			leerArbol(world.dir, ahora);

@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=4636c32a292ca748daed7364f4940b051521ec6ad54fb8d46222b57d6a6d680b
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-21T03:35:19.745231088Z","feature_name":"next-gate-verde","feature_path":"features/next-gate-verde.feature","background_hash":"4eba19b5eb0a3387b662e03691ba33dbd3e943a978d4ca86ea7f2c6e15d101b6","implementation_hash":"sha256:9dc6e6af20a981156dca286620c1d80e91cf0670f3667f909429184ad837911e","scenarios":[{"index":6,"name":"next-gate-verde 7","scenario_hash":"37aa3e587f5a3ea749bad0e4fe38b023fa7d007e7bdb675b8448d652e174b4f8","mutation_count":4,"result":{"Total":4,"Killed":4,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:19.745231088Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: next-gate-verde
   next refuses to offer a role while the previous role's commit has no green
   gate, in both chains, and gives that previous role again, preceded by one

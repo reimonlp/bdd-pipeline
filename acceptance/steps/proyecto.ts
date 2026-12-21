@@ -4,14 +4,14 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, w
 import { dirname, join } from 'node:path';
 import { configInicial, slotsDelRol } from '../../src/init.ts';
 import { plantillaQueEscribeInit, RUTA_DE_LA_PLANTILLA } from './plantilla.ts';
-import { runCli, scenarioDir, type StepDefinition, type World } from './world.ts';
+import { raizDelCheckout, runCli, scenarioDir, type StepDefinition, type World } from './world.ts';
 
-const PLANTILLAS_DE_ROL = new URL('../../templates/agents/', import.meta.url);
+const PLANTILLAS_DE_ROL = join(raizDelCheckout(), 'templates', 'agents');
 
 /** A value for each slot the role templates ask of the project, so `install` renders them (init leaves them as overlays to fill in). */
 function conLosSlotsDeLosRoles<T extends { roles: { specification: string[]; implementation: string[] }; agents: { vars: Record<string, string> } }>(config: T): T {
 	for (const rol of [...config.roles.specification, ...config.roles.implementation]) {
-		const plantilla = new URL(`${rol}.md`, PLANTILLAS_DE_ROL);
+		const plantilla = join(PLANTILLAS_DE_ROL, `${rol}.md`);
 		if (!existsSync(plantilla)) continue;
 		for (const slot of slotsDelRol(readFileSync(plantilla, 'utf8'), config.agents.vars)) config.agents.vars[slot] = `valor de ${slot}`;
 	}

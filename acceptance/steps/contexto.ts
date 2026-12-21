@@ -103,6 +103,8 @@ export function instantanea(world: World): void {
 	world.headAntes = head(world);
 	world.ramasAntes = ramas(world);
 	world.cursor = undefined;
+	// The MCP answer the Then steps read is the one to what comes after this snapshot.
+	world.respuesta = undefined;
 }
 
 export { ramas };

@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=6bcb63c4a71d2a13367f0a5303c5b4ecef32c43fba689e85ebb2e2790620c7e8
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-21T03:35:13.375732026Z","feature_name":"mcp-servidor","feature_path":"features/mcp-servidor.feature","background_hash":"2a4a285b543ec090a743aea0d0a8c8edefeca1f53002699cac6d7d43df74b342","implementation_hash":"sha256:990c8eb7be7a9655af71f6c5c066d0840af34f6a75840a9a75f0c29193993731","scenarios":[{"index":2,"name":"mcp-servidor 3","scenario_hash":"683b8a146d6a9c9f3775bae6ea39b57046cb5edef70a5b6c4dc9c670e26e162f","mutation_count":12,"result":{"Total":12,"Killed":12,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:13.375732026Z"},{"index":3,"name":"mcp-servidor 4","scenario_hash":"b1de8095f4efce430986dc9b7b9e84031deba27cbc5132abbf473b8cdb6ca17a","mutation_count":7,"result":{"Total":7,"Killed":7,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:13.375732026Z"},{"index":8,"name":"mcp-servidor 9","scenario_hash":"b26bc8f1484daeeb339a913969e0f5c69b0e951b5146548fbd65721c1102ece4","mutation_count":4,"result":{"Total":4,"Killed":4,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:13.375732026Z"},{"index":13,"name":"mcp-servidor 14","scenario_hash":"13940cf9c0c7ae012bafec2ca491ed43ac3a6ae24b9603166049e71cd6bc8a8d","mutation_count":2,"result":{"Total":2,"Killed":2,"Survived":0,"Errors":0},"tested_at":"2026-12-21T03:35:13.375732026Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: mcp-servidor
   bdd-pipeline mcp is the MCP server an agent starts from its own config: it
   speaks JSON-RPC 2.0 over stdio, one JSON message per line, and only protocol

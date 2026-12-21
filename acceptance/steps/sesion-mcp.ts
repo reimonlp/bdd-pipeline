@@ -3,9 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { commitDe, expandir, instantanea } from './contexto.ts';
-import { CLI, ENTORNO_GIT, registrarCierre, scenarioDir, type StepDefinition, type World } from './world.ts';
+import { cerrarPendientes, CLI, ENTORNO_GIT, raizDelCheckout, registrarCierre, scenarioDir, type StepDefinition, type World } from './world.ts';
 
 export interface Mensaje {
 	jsonrpc?: string;
@@ -30,7 +29,7 @@ export interface SesionMcp {
 	inicializacion?: Mensaje;
 }
 
-const VERSION = (JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')) as { version: string }).version;
+const VERSION = (JSON.parse(readFileSync(join(raizDelCheckout(), 'package.json'), 'utf8')) as { version: string }).version;
 const ESPERA_MS = 30_000;
 const ESPERA_DE_UNA_TOOL_MS = 150_000;
 
@@ -45,13 +44,20 @@ function vivo(pid: number): boolean {
 	}
 }
 
+/** The scenario that opened the last session: the next one to open a session closes the servers it left. */
+let mundoDeLaSesion: World | undefined;
+
 function abrirSesion(world: World, cwd: string, env: Record<string, string> = {}): SesionMcp {
+	if (mundoDeLaSesion !== world) cerrarPendientes();
+	mundoDeLaSesion = world;
 	const dir = scenarioDir('bdd-pipeline-acceptance-mcp-');
 	const fifo = join(dir, 'entrada');
 	const mk = spawnSync('mkfifo', [fifo]);
 	if (mk.status !== 0) throw new Error(`mkfifo salió con ${mk.status}: ${mk.stderr}`);
-	// Read-write: the server never sees the end of its input while the scenario runs, and the scenario's writes never block.
+	// Read-write here, so the scenario's writes never block; read-only in the server, so it sees the end of its input
+	// and exits when whoever runs the scenario closes the session or dies.
 	const entrada = openSync(fifo, 'r+');
+	const fdEntrada = openSync(fifo, 'r');
 	const salida = join(dir, 'salida');
 	const errores = join(dir, 'errores');
 	const fdSalida = openSync(salida, 'a');
@@ -60,8 +66,9 @@ function abrirSesion(world: World, cwd: string, env: Record<string, string> = {}
 	delete base.BDD_PIPELINE_CONFIG;
 	delete base.CLAUDE_PROJECT_DIR;
 	delete base.BDD_PIPELINE_DEADLINE;
-	const hijo = spawn(CLI, ['mcp'], { cwd, env: { ...base, ...ENTORNO_GIT, ...env }, stdio: [entrada, fdSalida, fdErrores], detached: true });
+	const hijo = spawn(CLI, ['mcp'], { cwd, env: { ...base, ...ENTORNO_GIT, ...env }, stdio: [fdEntrada, fdSalida, fdErrores], detached: true });
 	hijo.unref();
+	closeSync(fdEntrada);
 	closeSync(fdSalida);
 	closeSync(fdErrores);
 	const sesion: SesionMcp = { pid: hijo.pid as number, entrada, salida, errores, leidos: 0, lineas: [], cola: [], id: 0 };
@@ -151,20 +158,33 @@ function abrirEn(world: World, cwd: string, version = '2025-06-18', env: Record<
 	iniciar(sesion, version);
 }
 
-/** The arguments of a call: `clave: valor, clave: valor`, `true`/`false` and integers typed, the rest strings. */
+/** The arguments of a call: `clave: valor, clave: valor`, `true`/`false` and integers typed, the rest strings. A cell in another shape is a mistake of the scenario, not an empty call. */
 export function argumentosDe(texto: string): Record<string, unknown> {
 	const argumentos: Record<string, unknown> = {};
-	if (texto.trim() === '') return argumentos;
+	if (texto === '') return argumentos;
 	for (const par of texto.split(', ')) {
-		const corte = par.indexOf(': ');
-		const clave = par.slice(0, corte);
-		const valor = par.slice(corte + 2);
+		const partes = /^([A-Za-z]+): (.*)$/s.exec(par);
+		if (!partes) throw new Error(`los argumentos ${JSON.stringify(texto)} no son «clave: valor, clave: valor»`);
+		const [, clave, valor] = partes;
 		argumentos[clave] = valor === 'true' ? true : valor === 'false' ? false : /^-?\d+$/.test(valor) ? Number(valor) : valor;
 	}
 	return argumentos;
 }
 
+/**
+ * A call with arguments names a tool the server lists and only parameters its schema declares: the server ignores an
+ * unknown parameter, so a misspelled one would silently call the tool without it.
+ */
+function exigirDeclarada(sesion: SesionMcp, herramienta: string, argumentos: Record<string, unknown>): void {
+	const tools = (pedir(sesion, 'tools/list').result as { tools?: { name: string; inputSchema: { properties: Record<string, unknown> } }[] } | undefined)?.tools ?? [];
+	const tool = tools.find((t) => t.name === herramienta);
+	if (!tool) throw new Error(`el servidor no tiene una tool ${herramienta}: ${tools.map((t) => t.name).join(', ')}`);
+	const sobran = Object.keys(argumentos).filter((clave) => !Object.hasOwn(tool.inputSchema.properties, clave));
+	if (sobran.length > 0) throw new Error(`la tool ${herramienta} no declara ${sobran.join(', ')}: ${Object.keys(tool.inputSchema.properties).join(', ')}`);
+}
+
 function llamar(world: World, herramienta: string, argumentos: string | undefined): Mensaje {
+	if (argumentos !== undefined) exigirDeclarada(sesionDe(world), herramienta, argumentosDe(argumentos));
 	const respuesta = pedir(sesionDe(world), 'tools/call', { name: herramienta, ...(argumentos ? { arguments: argumentosDe(argumentos) } : {}) }, ESPERA_DE_UNA_TOOL_MS);
 	world.respuesta = respuesta;
 	return respuesta;
@@ -476,8 +496,11 @@ export const pasosDeMcp: StepDefinition[] = [
 	{
 		pattern: /^the result's "([^"]+)" does not contain "([^"]*)"$/,
 		run(world, clave, texto) {
-			const real = valorComoTexto(datosDe(world)[clave]);
+			const datos = datosDe(world);
+			const real = valorComoTexto(datos[clave]);
 			if (real.includes(expandir(world, texto))) throw new Error(`"${clave}" contiene ${JSON.stringify(texto)}: ${real}`);
+			// Cut from a file: the text left out has to be in that file, or its absence says nothing.
+			if (typeof datos.archivo === 'string' && !readFileSync(join(world.dir, datos.archivo), 'utf8').includes(expandir(world, texto))) throw new Error(`${JSON.stringify(texto)} no está en ${datos.archivo}`);
 		}
 	},
 	{

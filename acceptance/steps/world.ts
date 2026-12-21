@@ -1,8 +1,8 @@
 // Scenario state for the acceptance suite: a throwaway project directory and the last CLI run.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Mensaje, SesionMcp } from './sesion-mcp.ts';
 
@@ -10,7 +10,21 @@ import type { Mensaje, SesionMcp } from './sesion-mcp.ts';
  * The launcher of the checkout under test, never the installed `bdd-pipeline`:
  * the installed one is the stable copy that judges this code.
  */
-export const CLI = fileURLToPath(new URL('../../bdd-pipeline', import.meta.url));
+export const CLI = join(raizDelCheckout(), 'bdd-pipeline');
+
+/**
+ * The checkout under test: the nearest directory above this module with the launcher and package.json. Searched
+ * rather than taken as `../..`, because `acceptance-mutate` runs these steps bundled into a file under tmp/.
+ */
+export function raizDelCheckout(): string {
+	let dir = dirname(fileURLToPath(import.meta.url));
+	while (!(existsSync(join(dir, 'bdd-pipeline')) && existsSync(join(dir, 'package.json')))) {
+		const padre = dirname(dir);
+		if (padre === dir) throw new Error(`no encontré el checkout bajo prueba arriba de ${fileURLToPath(import.meta.url)}`);
+		dir = padre;
+	}
+	return dir;
+}
 
 export interface Run {
 	status: number | null;
@@ -125,8 +139,13 @@ export function registrarTemporal(directorio: string): void {
 	temporales.push(directorio);
 }
 
-export function removeScenarioDirs(): void {
+/** Undoes what earlier scenarios registered. `acceptance-mutate` runs the scenarios without the test file's end, so each one cleans up after the last. */
+export function cerrarPendientes(): void {
 	for (const cierre of cierres.splice(0)) cierre();
+}
+
+export function removeScenarioDirs(): void {
+	cerrarPendientes();
 	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
 }
 
