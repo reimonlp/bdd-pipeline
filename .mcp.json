@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "bdd-pipeline": {
+      "command": "${HOME}/Work/bdd-pipeline-worktrees/stable/bdd-pipeline",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}
