@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
 
 let home: string;
@@ -177,11 +177,12 @@ describe('el hook con otro gate corriendo', () => {
 		return new Promise((resolver) => proceso.on('close', (codigo) => resolver({ codigo, stderr })));
 	}
 
-	const soltarEn = (ms: number) => setTimeout(() => dueno.kill('SIGKILL'), ms);
+	/** Resolves once the hook has logged that it waits: starting the CLI takes as long as the machine's load makes it. */
+	const enEspera = () => vi.waitFor(() => expect(registro()).toContain('esperando a otro gate'), { timeout: 15_000, interval: 10 });
+	const soltarTrasEsperar = (ms: number) => enEspera().then(() => setTimeout(() => dueno.kill('SIGKILL'), ms));
 
 	it('waits for the other gate without counting a block, then lets the role stop when the gate passes', async () => {
-		soltarEn(500);
-		const r = await hookAsincrono();
+		const [r] = await Promise.all([hookAsincrono(), soltarTrasEsperar(100)]);
 		expect(r).toEqual({ codigo: 0, stderr: '' });
 		expect(existsSync(bloqueos())).toBe(false);
 		expect(registro()).toContain(`core: hook SubagentStop: esperando a otro gate (hardener, pid ${dueno.pid})\n`);
@@ -195,12 +196,12 @@ describe('el hook con otro gate corriendo', () => {
 		const transcript = join(home, 'agente.jsonl');
 		writeFileSync(transcript, `${JSON.stringify({ type: 'user', timestamp: new Date(Date.now() - 60_000).toISOString() })}\n`);
 		const antes = Date.now();
-		soltarEn(500);
 		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: principal, BDD_PIPELINE_HOOK_POLL_MS: '50' };
 		delete env.BDD_PIPELINE_CONFIG;
 		const proceso = spawn(process.execPath, [CLI, 'hook'], { cwd: principal, env });
 		proceso.stdin.end(JSON.stringify({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript }));
-		expect(await new Promise((resolver) => proceso.on('close', resolver))).toBe(0);
+		const [codigo] = await Promise.all([new Promise((resolver) => proceso.on('close', resolver)), soltarTrasEsperar(500)]);
+		expect(codigo).toBe(0);
 		const eventos = readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
 		const espera = eventos.find((e) => e.tipo === 'espera-gate')!;
 		expect(espera).toMatchObject({ rol: 'core' });
@@ -220,7 +221,9 @@ describe('el hook con otro gate corriendo', () => {
 		const proceso = spawn(process.execPath, [CLI, 'hook'], { cwd: principal, env });
 		proceso.stdin.end(JSON.stringify({ agent_type: 'core', agent_id: 'a1' }));
 		const salida = new Promise<number | null>((resolver) => proceso.on('close', resolver));
-		await new Promise((r) => setTimeout(r, 300));
+		await enEspera();
+		// The watch starts right after that write.
+		await new Promise((r) => setTimeout(r, 200));
 		const t0 = Date.now();
 		rmSync(join(worktree, 'tmp/gate.lock'), { force: true });
 		const codigo = await salida;
@@ -230,8 +233,7 @@ describe('el hook con otro gate corriendo', () => {
 
 	it('a real failure after the wait still counts as a block and returns the gate output', async () => {
 		writeFileSync(join(home, 'falla'), '');
-		soltarEn(300);
-		const r = await hookAsincrono();
+		const [r] = await Promise.all([hookAsincrono(), soltarTrasEsperar(100)]);
 		expect(r.codigo).toBe(2);
 		expect(r.stderr).toContain('GATE core: FALLA en propio\nsalida del gate');
 		expect(r.stderr).not.toContain('otro gate corre');

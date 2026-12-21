@@ -245,8 +245,13 @@ describe('follow exits by itself when its role is released', () => {
 	});
 
 	it('wakes immediately via fs.watch without waiting for the poll interval', async () => {
-		const pendiente = correr(['qa', '27'], 4000, { BDD_PIPELINE_FOLLOW_POLL_MS: '60000' });
-		await new Promise((r) => setTimeout(r, 300));
+		const estado = join(tmp, 'seguimiento-qa.json');
+		rmSync(estado, { force: true });
+		const pendiente = correr(['qa', '27'], 15_000, { BDD_PIPELINE_FOLLOW_POLL_MS: '60000' });
+		// The follower writes its state once it has taken the log's current end as its start.
+		while (!existsSync(estado)) await new Promise((r) => setTimeout(r, 20));
+		// The watch starts right after that write.
+		await new Promise((r) => setTimeout(r, 200));
 		const t0 = Date.now();
 		appendFileSync(log, LIBERADO('qa'));
 		const r = await pendiente;
