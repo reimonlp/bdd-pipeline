@@ -65,6 +65,8 @@ export interface LineaDeRol {
 export interface DatosDeStatus {
 	/** `paths.tmp`, as the messages name it. */
 	tmp: string;
+	/** Only with no active feature: says so, for the MCP clients that show the data and not the text. */
+	mensaje?: string;
 	feature?: string;
 	paquete?: string;
 	/** The package the pointer names is not on disk. */
@@ -108,7 +110,7 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 
 	// The current package: in the current directory, in the main checkout or in the worktree.
 	const paqueteRel = leer(join(cwd, config.paths.tmp, 'paquete-actual')) || leer(join(tmpPrincipal, 'paquete-actual')) || leer(join(tmpWorktree, 'paquete-actual'));
-	if (!paqueteRel) return datos;
+	if (!paqueteRel) return { ...datos, mensaje: `No hay feature activa en ${datos.tmp}/paquete-actual.` };
 	datos.paquete = paqueteRel;
 	const rutaPaqueteAbs = existsSync(join(principal, paqueteRel)) ? join(principal, paqueteRel) : join(cwd, paqueteRel);
 	if (!existsSync(rutaPaqueteAbs)) return { ...datos, paqueteFaltante: true };
@@ -199,8 +201,8 @@ const textoDeLinea = (l: LineaDeRol) => `  ${l.marca} ${l.rol.padEnd(14)} - ${l.
 /** What `status` prints: a function of its data alone. */
 export function textoDeStatus(datos: DatosDeStatus): string {
 	const lineas = ['', '=== BDD Pipeline Status ==='];
-	if (!datos.paquete) {
-		lineas.push(`No hay feature activa en ${datos.tmp}/paquete-actual.`, 'Para iniciar una feature: bdd-pipeline start <feature> "<pedido>".', '');
+	if (datos.mensaje) {
+		lineas.push(datos.mensaje, 'Para iniciar una feature: bdd-pipeline start <feature> "<pedido>".', '');
 		return `${lineas.join('\n')}\n`;
 	}
 	if (datos.paqueteFaltante) {

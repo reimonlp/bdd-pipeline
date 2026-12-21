@@ -117,6 +117,15 @@ describe('mcp: reads', () => {
 		expect(r.result?.structuredContent?.feature).toBe('mi-feature');
 	});
 
+	it('estado says in its data that there is no active feature, for the clients that show only the data', () => {
+		const sinFeature = unaLlamada('estado').result;
+		expect(sinFeature?.structuredContent?.mensaje).toBe('No hay feature activa en tmp/paquete-actual.');
+		expect(sinFeature?.structuredContent?.feature).toBeUndefined();
+		expect(sinFeature?.content?.[0].text).toBe('\n=== BDD Pipeline Status ===\nNo hay feature activa en tmp/paquete-actual.\nPara iniciar una feature: bdd-pipeline start <feature> "<pedido>".\n\n');
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		expect(unaLlamada('estado').result?.structuredContent).not.toHaveProperty('mensaje');
+	});
+
 	it('the resource carries the same data as the tool', () => {
 		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
 		const [tool, recurso] = sesion([llamar('paquete'), { method: 'resources/read', params: { uri: 'bdd-pipeline://paquete' } }]).respuestas;

@@ -27,6 +27,12 @@ Feature: mcp-lecturas
     When the agent calls the tool "estado"
     Then the result's text is exactly what "bdd-pipeline status" prints
 
+  # mcp-lecturas 1b
+  Scenario: mcp-lecturas 1b
+    When the agent calls the tool "estado"
+    Then the result's "mensaje" is "No hay feature activa en tmp/paquete-actual."
+    And the result's text is exactly what "bdd-pipeline status" prints
+
   # mcp-lecturas 2
   Scenario: mcp-lecturas 2
     Given the feature "mi-feature" is specified, with a green gate on each specification role's commit
