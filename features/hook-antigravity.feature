@@ -8,7 +8,8 @@ Feature: hook-antigravity
   being what Claude's hook prints on stderr. Antigravity itself is not in the
   test environment: these scenarios run the hook as its Stop event does.
   «Antigravity's Stop hook of the role R runs in the conversation C» runs
-  «bdd-pipeline hook --agent antigravity --rol R» in the project root, with a
+  «bdd-pipeline hook --agent antigravity --rol R» in the project's
+  .agents/hooks, where Antigravity runs it, with a
   Stop payload on stdin whose conversationId is C, whose rootConversationId
   is another conversation and whose transcriptPath is a transcript the hook
   must not use, and without CLAUDE_PROJECT_DIR. «The timing record» is
