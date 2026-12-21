@@ -288,6 +288,22 @@ Feature: mcp-lecturas
       | rol: core, desde: 95       | ["10:07 mutate src/a.ts: 2/2 mutantes"]                                                  | 131    |
       | rol: acceptance, desde: 95 | []                                                                                       | 131    |
 
+  # mcp-lecturas 19c
+  Scenario Outline: mcp-lecturas 19c
+    Given the progress log of core has the line "10:02 core: tests"
+    And the progress log of core has the line "10:03 mutate src/a.ts: 1/3 mutantes (1 muertos, 0 vivos)"
+    And the progress log of core has the line "10:04 mutate src/a.ts: 2/3 mutantes (2 muertos, 0 vivos)"
+    And the progress log of core has the line "10:05 mutate src/a.ts: 3/3 mutantes (3 muertos, 0 vivos)"
+    When the agent calls the tool "progreso" with the arguments "<argumentos>"
+    Then the result's "lineas" is "<lineas>"
+    And the result's "cursor" is "<cursor>"
+
+    # mutate writes a line per mutant: only the last count of a run is returned.
+    Examples:
+      | argumentos            | lineas                                                                              | cursor |
+      | rol: core             | ["10:02 core: tests","10:05 mutate src/a.ts: 3/3 mutantes (3 muertos, 0 vivos)"]    | 189    |
+      | rol: core, desde: 75  | ["10:05 mutate src/a.ts: 3/3 mutantes (3 muertos, 0 vivos)"]                        | 189    |
+
   # mcp-lecturas 20
   Scenario Outline: mcp-lecturas 20
     When the agent calls the tool "progreso" with the arguments "<argumentos>"

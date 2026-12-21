@@ -228,7 +228,7 @@ export function lineasDesde(contenido: Buffer, desde: number): { lineas: string[
 /** The role a progreso.log line names (`HH:MM <rol>: …`); undefined for one that names none, as `mutate`'s. */
 const rolDeLaLinea = (linea: string) => /^\d\d:\d\d ([^\s:]+): /.exec(linea)?.[1];
 
-/** `lineasDesde` with only the lines of `rol`: the roles of a checkout share its log. A line that names no role goes with the last one named before it. */
+/** `lineasDesde` with only the lines of `rol`: the roles of a checkout share its log. A line that names no role goes with the last one named before it, and of `mutate`'s only the last count of each run is kept. */
 function lineasDelRol(contenido: Buffer, rol: string, desde: number): ReturnType<typeof lineasDesde> {
 	const leido = lineasDesde(contenido, desde);
 	const anteriores = leido.reiniciado ? [] : contenido.subarray(0, desde).toString('utf8').split('\n');
@@ -237,7 +237,28 @@ function lineasDelRol(contenido: Buffer, rol: string, desde: number): ReturnType
 		actual = rolDeLaLinea(linea) ?? actual;
 		return actual === rol;
 	});
-	return { ...leido, lineas };
+	return { ...leido, lineas: sinCuentasSuperadas(lineas) };
+}
+
+/** The lines without the `mutate` counts that a later one of the same run and file overtakes: it writes one per mutant, hundreds in a run. */
+function sinCuentasSuperadas(lineas: string[]): string[] {
+	/** From the end, the count seen last of each file and total in the current stretch of `mutate` lines. */
+	const siguientes = new Map<string, number>();
+	return lineas
+		.toReversed()
+		.filter((linea) => {
+			const cuenta = /^\d\d:\d\d mutate (.+): (\d+)\/(\d+) mutantes\b/.exec(linea);
+			if (!cuenta) {
+				siguientes.clear();
+				return true;
+			}
+			const clave = `${cuenta[1]}/${cuenta[3]}`;
+			const hechos = Number(cuenta[2]);
+			const superada = hechos < (siguientes.get(clave) ?? 0);
+			siguientes.set(clave, hechos);
+			return !superada;
+		})
+		.reverse();
 }
 
 function leerProgreso(args: Argumentos): { datos: Record<string, unknown>; texto: string } {

@@ -183,6 +183,32 @@ describe('mcp: reads', () => {
 		expect(unaLlamada('progreso', { rol: 'core' }).result?.structuredContent?.lineas).toEqual(['10:02 core: tests']);
 	});
 
+	it('progreso keeps of each mutate run only the last count of each file', () => {
+		const cuenta = (archivo: string, hechos: number, total: number, vivos = 0) => `10:03 mutate ${archivo}: ${hechos}/${total} mutantes (${hechos - vivos} muertos, ${vivos} vivos)`;
+		const lineas = [
+			'10:02 core: mutación',
+			cuenta('src/a.ts', 1, 3),
+			cuenta('src/b.ts', 1, 2),
+			cuenta('src/a.ts', 2, 3),
+			cuenta('src/b.ts', 2, 2, 1),
+			cuenta('src/a.ts', 3, 3),
+			// Counting again from 1 is another run, and so is another total.
+			cuenta('src/a.ts', 1, 3),
+			cuenta('src/a.ts', 2, 3),
+			cuenta('src/a.ts', 3, 4),
+			'10:04 core: matar el vivo',
+			cuenta('src/a.ts', 4, 4)
+		];
+		const log = `${lineas.join('\n')}\n`;
+		writeFileSync(join(worktree, 'tmp/progreso.log'), log);
+		const cursor = Buffer.byteLength(log);
+		const esperadas = [0, 4, 5, 7, 8, 9, 10].map((i) => lineas[i]);
+		const [todo, desde] = sesion([llamar('progreso', { rol: 'core' }), llamar('progreso', { rol: 'core', desde: Buffer.byteLength(`${lineas[0]}\n${lineas[1]}\n`) })]).respuestas;
+		expect(todo.result?.structuredContent).toEqual({ rol: 'core', lineas: esperadas, cursor });
+		expect(todo.result?.content?.[0].text).toBe(`${esperadas.join('\n')}\n`);
+		expect(desde.result?.structuredContent).toEqual({ rol: 'core', lineas: esperadas.slice(1), cursor });
+	});
+
 	it('progreso reads the log where the role works', () => {
 		writeFileSync(join(worktree, 'tmp/progreso.log'), '10:02 core: tests\n');
 		writeFileSync(join(principal, 'tmp/progreso.log'), '10:05 analyst: pedido\n');
