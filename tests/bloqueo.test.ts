@@ -258,10 +258,11 @@ describe('liberarPuertos', () => {
 		expect(SISTEMA.escuchando(puerto)).toEqual([]);
 	});
 
-	it('reads the real parent of a process', () => {
+	it('reads the real parent of a process', async () => {
 		const hijo = vivo();
 		expect(SISTEMA.padre(hijo.pid as number)).toBe(process.pid);
-		expect(SISTEMA.comando(hijo.pid as number)).toContain('setInterval');
+		// Under load the command line can still be empty right after the spawn.
+		await expect.poll(() => SISTEMA.comando(hijo.pid as number), { timeout: 5_000 }).toContain('setInterval');
 	});
 });
 
