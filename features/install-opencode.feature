@@ -23,7 +23,7 @@ Feature: install-opencode
     And the frontmatter of ".opencode/agents/core.md" has "mode" set to "subagent"
 
     Examples:
-      | claves                                    |
+      | claves                                      |
       | name, description, mode, model, permissions |
 
   # install-opencode 2
@@ -34,12 +34,12 @@ Feature: install-opencode
     And the frontmatter of ".opencode/agents/core.md" has "model" set to "<traducido>"
 
     Examples:
-      | modelo                    | traducido                 |
-      | claude-opus-5-5           | anthropic/claude-opus-5-5 |
+      | modelo                    | traducido                   |
+      | claude-opus-5-5           | anthropic/claude-opus-5-5   |
       | claude-sonnet-5-5         | anthropic/claude-sonnet-5-5 |
-      | anthropic/claude-opus-5-5 | anthropic/claude-opus-5-5 |
-      | openai/gpt-5              | openai/gpt-5              |
-      | gemini-3-pro              | google/gemini-3-pro       |
+      | anthropic/claude-opus-5-5 | anthropic/claude-opus-5-5   |
+      | openai/gpt-5              | openai/gpt-5                |
+      | gemini-3-pro              | google/gemini-3-pro         |
 
   # install-opencode 3
   Scenario Outline: install-opencode 3
@@ -61,8 +61,8 @@ Feature: install-opencode
     And ".opencode/opencode.json" declares the local OpenCode server "bdd-pipeline" with the command "<comando>"
 
     Examples:
-      | comando                               |
-      | ["{env:HOME}/bdd-pipeline", "mcp"]    |
+      | comando                            |
+      | ["{env:HOME}/bdd-pipeline", "mcp"] |
 
   # install-opencode 5
   Scenario: install-opencode 5
@@ -81,8 +81,8 @@ Feature: install-opencode
     And the JSON of ".opencode/opencode.json" has "<otro>" at "mcp.servers.otro"
 
     Examples:
-      | antes                                                                                                                  | tema       | espera | otro                                      |
-      | {"theme": "opencode", "mcp": {"timeout": 5000, "servers": {"otro": {"type": "local", "command": ["otro-mcp"]}}}}       | "opencode" | 5000   | {"type": "local", "command": ["otro-mcp"]} |
+      | antes                                                                                                            | tema       | espera | otro                                       |
+      | {"theme": "opencode", "mcp": {"timeout": 5000, "servers": {"otro": {"type": "local", "command": ["otro-mcp"]}}}} | "opencode" | 5000   | {"type": "local", "command": ["otro-mcp"]} |
 
   # install-opencode 7
   Scenario Outline: install-opencode 7
@@ -93,7 +93,7 @@ Feature: install-opencode
     And the last output line is "escrito .opencode/opencode.json"
 
     Examples:
-      | antes                                                                           |
+      | antes                                                                             |
       | {"mcp": {"servers": {"bdd-pipeline": {"type": "remote", "url": "http://viejo"}}}} |
 
   # install-opencode 8
@@ -177,3 +177,27 @@ Feature: install-opencode
     And ".opencode/package.json" does not exist
     And ".opencode/node_modules" does not exist
     And "package.json" does not exist
+
+  # install-opencode 16
+  Scenario Outline: install-opencode 16
+    When I run "bdd-pipeline install" with the options "--agent opencode"
+    Then the command exits with code 0
+    And the permissions of "<archivo>" are exactly one entry with the resource "*" and the effect "deny" for each action of "bdd-pipeline_next, bdd-pipeline_skip, bdd-pipeline_reopen, bdd-pipeline_merge, bdd-pipeline_audit, bdd-pipeline_doctor, bdd-pipeline_start, bdd-pipeline_sync"
+    And the permissions of "<archivo>" name none of the actions "bdd-pipeline_estado, bdd-pipeline_paquete, bdd-pipeline_spec, bdd-pipeline_gates, bdd-pipeline_etas, bdd-pipeline_progreso, bdd-pipeline_gate"
+
+    Examples:
+      | archivo                            |
+      | .opencode/agents/analyst.md        |
+      | .opencode/agents/gherkin-writer.md |
+      | .opencode/agents/core.md           |
+      | .opencode/agents/qa.md             |
+
+  # install-opencode 17
+  Scenario Outline: install-opencode 17
+    When I run "bdd-pipeline install" with the options "--agent opencode"
+    Then the command exits with code 0
+    And ".opencode/plugins/bdd-pipeline.ts" loads in Node with no package installed, and its default export has the id "<id>" and a setup function
+
+    Examples:
+      | id           |
+      | bdd-pipeline |

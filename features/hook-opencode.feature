@@ -2,7 +2,7 @@ Feature: hook-opencode
   OpenCode's stop plugin runs this checkout's «bdd-pipeline hook» in the
   project root with { "agent_type": <agent name>, "agent_id": <child session
   id> } on stdin (Claude's input without a transcript) when a child session
-  goes idle, and reads its exit code and stderr: exit 2 sends the text on
+  finishes a run, and reads its exit code and stderr: exit 2 sends the text on
   stderr to the child session, exit 0 sends nothing. These scenarios run that
   call as the plugin makes it; OpenCode itself is not in the test
   environment.

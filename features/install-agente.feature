@@ -23,14 +23,14 @@ Feature: install-agente
     And no file of the project or its worktree changed
 
     Examples:
-      | opciones                       |
-      | --agent                        |
-      | --agent cursor                 |
+      | opciones                        |
+      | --agent                         |
+      | --agent cursor                  |
       | --agent opencode --agent claude |
-      | --agent claude --agent claude  |
-      | --agent opencode extra         |
-      | --otra                         |
-      | opencode                       |
+      | --agent claude --agent claude   |
+      | --agent opencode extra          |
+      | --otra                          |
+      | opencode                        |
 
   # install-agente 2
   Scenario Outline: install-agente 2
@@ -39,10 +39,10 @@ Feature: install-agente
     And the output lists, in this order, with "escrito", exactly the files "<archivos>"
 
     Examples:
-      | opciones             | archivos                                                                                                                                                                                                                                                                                       |
-      | --agent claude       | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
-      | --agent opencode     | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json |
-      | --agent antigravity  | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/mcp_config.json |
+      | opciones            | archivos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+      | --agent claude      | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json                                                                                                                                                                                                                                                                                    |
+      | --agent opencode    | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json                                                                                                                                                                                                                                      |
+      | --agent antigravity | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/hooks/analyst.json, .agents/hooks/spec-writer.json, .agents/hooks/gherkin-writer.json, .agents/hooks/core.json, .agents/hooks/acceptance.json, .agents/hooks/ui.json, .agents/hooks/cleaner.json, .agents/hooks/architect.json, .agents/hooks/hardener.json, .agents/hooks/qa.json, .agents/mcp_config.json |
 
   # install-agente 3
   Scenario Outline: install-agente 3
@@ -53,11 +53,11 @@ Feature: install-agente
     And no file of the project or its worktree changed
 
     Examples:
-      | antes                         | despues                       | archivos                                                                                                                                                                                                                                                                                       |
-      | install                       | install --agent claude        | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
-      | install --agent claude        | install                       | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
-      | install --agent opencode      | install --agent opencode      | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json |
-      | install --agent antigravity   | install --agent antigravity   | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/mcp_config.json |
+      | antes                       | despues                     | archivos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+      | install                     | install --agent claude      | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json                                                                                                                                                                                                                                                                                    |
+      | install --agent claude      | install                     | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json                                                                                                                                                                                                                                                                                    |
+      | install --agent opencode    | install --agent opencode    | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json                                                                                                                                                                                                                                      |
+      | install --agent antigravity | install --agent antigravity | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/hooks/analyst.json, .agents/hooks/spec-writer.json, .agents/hooks/gherkin-writer.json, .agents/hooks/core.json, .agents/hooks/acceptance.json, .agents/hooks/ui.json, .agents/hooks/cleaner.json, .agents/hooks/architect.json, .agents/hooks/hardener.json, .agents/hooks/qa.json, .agents/mcp_config.json |
 
   # install-agente 4
   Scenario Outline: install-agente 4
@@ -67,10 +67,10 @@ Feature: install-agente
     And the command changed only files under "<propios>"
 
     Examples:
-      | agente      | ajenos                                                                                                                          | propios          |
-      | opencode    | .claude/agents/core.md, .claude/settings.json, .mcp.json, .agents/agents/core.md, .agents/mcp_config.json, .agents/hooks.json   | .opencode/       |
-      | antigravity | .claude/agents/core.md, .claude/settings.json, .mcp.json, .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json | .agents/         |
-      | claude      | .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json, .agents/agents/core.md, .agents/mcp_config.json, .agents/hooks.json | .claude/, .mcp.json |
+      | agente      | ajenos                                                                                                                                                                             | propios             |
+      | opencode    | .claude/agents/core.md, .claude/settings.json, .mcp.json, .agents/agents/core.md, .agents/hooks/core.json, .agents/mcp_config.json, .agents/hooks.json                             | .opencode/          |
+      | antigravity | .claude/agents/core.md, .claude/settings.json, .mcp.json, .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json                                     | .agents/            |
+      | claude      | .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json, .agents/agents/core.md, .agents/hooks/core.json, .agents/mcp_config.json, .agents/hooks.json | .claude/, .mcp.json |
 
   # install-agente 5
   Scenario Outline: install-agente 5
@@ -154,27 +154,22 @@ Feature: install-agente
     And the body of "<archivo>" is the body of ".claude/agents/<rol>.md"
 
     Examples:
-      | agente      | rol            | archivo                            |
-      | opencode    | analyst        | .opencode/agents/analyst.md        |
-      | opencode    | core           | .opencode/agents/core.md           |
-      | antigravity | gherkin-writer | .agents/agents/gherkin-writer.md   |
-      | antigravity | qa             | .agents/agents/qa.md               |
+      | agente      | rol            | archivo                          |
+      | opencode    | analyst        | .opencode/agents/analyst.md      |
+      | opencode    | core           | .opencode/agents/core.md         |
+      | antigravity | gherkin-writer | .agents/agents/gherkin-writer.md |
+      | antigravity | qa             | .agents/agents/qa.md             |
 
   # install-agente 12
   Scenario Outline: install-agente 12
+    Given the file "<ajeno>" contains "contenido del usuario"
     When I run "bdd-pipeline install" with the options "--agent <agente>"
     Then the command exits with code 0
-    And the role agent "<archivo>" denies exactly the bdd-pipeline tools "next, skip, reopen, merge, audit, doctor, start, sync" and restricts no other tool
+    And the command left "<ajeno>" unchanged
 
     Examples:
-      | agente      | archivo                          |
-      | opencode    | .opencode/agents/analyst.md      |
-      | opencode    | .opencode/agents/gherkin-writer.md |
-      | opencode    | .opencode/agents/core.md         |
-      | opencode    | .opencode/agents/acceptance.md   |
-      | opencode    | .opencode/agents/qa.md           |
-      | antigravity | .agents/agents/analyst.md        |
-      | antigravity | .agents/agents/gherkin-writer.md |
-      | antigravity | .agents/agents/core.md           |
-      | antigravity | .agents/agents/acceptance.md     |
-      | antigravity | .agents/agents/qa.md             |
+      | agente      | ajeno                       |
+      | opencode    | .opencode/agents/propio.md  |
+      | opencode    | .opencode/plugins/propio.ts |
+      | antigravity | .agents/agents/propio.md    |
+      | antigravity | .agents/hooks/propio.json   |
