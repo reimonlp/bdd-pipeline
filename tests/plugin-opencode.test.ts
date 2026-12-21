@@ -1,6 +1,6 @@
 // The logic of the OpenCode stop plugin, as `install --agent opencode` writes it: OpenCode is played by a fake context
 // and the launcher by a script that records how it was called and ends as each case says.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +44,11 @@ let emitir: (evento: { type: string; data?: { sessionID?: string } }) => void;
 let ctx: Contexto;
 
 /** How the fake launcher ends for a child session. */
-const responder = (sesion: string, respuesta: { codigo?: number; texto?: string; matar?: boolean; esperando?: boolean }) => writeFileSync(join(casa, `${sesion}.json`), JSON.stringify(respuesta));
+const responder = (sesion: string, respuesta: { codigo?: number; texto?: string; matar?: boolean; esperando?: boolean }) => {
+	// Renamed into place: a launcher that waits reads it every 10 ms, and would break on a half-written file.
+	writeFileSync(join(casa, `${sesion}.json.nuevo`), JSON.stringify(respuesta));
+	renameSync(join(casa, `${sesion}.json.nuevo`), join(casa, `${sesion}.json`));
+};
 const llamadas = (): Llamada[] => (existsSync(join(casa, 'llamadas.jsonl')) ? readFileSync(join(casa, 'llamadas.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Llamada) : []);
 const parar = (sessionID: string) => emitir({ type: 'session.execution.succeeded', data: { sessionID } });
 const enviadosA = (sesion: string) => enviados.filter((e) => e.sessionID === sesion).map((e) => e.text);
