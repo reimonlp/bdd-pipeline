@@ -49,6 +49,16 @@ describe('start y sync, casos límite', () => {
 		expect(readFileSync(join(principal, 'tmp/paquete-actual'), 'utf8')).toBe(`${PAQUETE}\n`);
 	});
 
+	it('sync rechazado por la cadena sin terminar no anota la base de la feature', () => {
+		for (const checkout of [principal, worktree]) writeFileSync(join(checkout, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		const env: NodeJS.ProcessEnv = { ...process.env };
+		delete env.BDD_PIPELINE_CONFIG;
+		const r = spawnSync(process.execPath, [CLI, 'sync'], { cwd: principal, encoding: 'utf8', env });
+		expect(r.status).toBe(1);
+		expect(r.stderr).toBe('bdd-pipeline sync: la cadena de mi-feature no terminó (falta core).\n');
+		expect(existsSync(join(worktree, 'tmp/base-de-feature'))).toBe(false);
+	});
+
 	describe('con la cadena terminada', () => {
 		beforeEach(() => {
 			for (const checkout of [principal, worktree]) writeFileSync(join(checkout, 'tmp/paquete-actual'), `${PAQUETE}\n`);

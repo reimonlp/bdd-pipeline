@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
 
@@ -75,5 +75,15 @@ describe('next: el rol hecho sin gate verde', () => {
 		commits(['core'], true);
 		const sha = git(worktree, 'rev-parse', 'HEAD');
 		expect(next().split('\n')[0]).toBe(`El commit ${sha.slice(0, 12)} de core no tiene gate verde: corré node scripts/gate.ts core donde trabaja el rol antes de seguir; si falla, relanzá a core.`);
+	});
+});
+
+describe('next: el código de salida', () => {
+	it('main devuelve 0, que cli.ts toma como código de salida', () => {
+		commits(['core']);
+		const programa = `const m = await import(${JSON.stringify(resolve('src/next.ts'))}); process.stderr.write('codigo=' + m.main([]));`;
+		const r = spawnSync(process.execPath, ['--input-type=module', '-e', programa], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		expect(r.stderr).toBe('codigo=0');
+		expect(r.stdout).toContain('SIGUIENTE: acceptance');
 	});
 });

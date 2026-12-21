@@ -516,11 +516,10 @@ export function rolesJuzgados(c: Config): { paquete?: string; roles: RolJuzgado[
 	if (enImplementacion) {
 		const cadena = cadenaDe(enImplementacion, baseDeLaFeature(enImplementacion, false));
 		const roles = config.roles.implementation.map((rol): RolJuzgado => {
-			const paralelo = grupoParaleloDe(config, rol) && cadena.pendiente(rol) ? commitEnRamaParalela(WORKTREE, config, rol, cadena.base) : undefined;
-			const wtParalelo = worktreeParalelo(WORKTREE, rol);
-			if (paralelo || (grupoParaleloDe(config, rol) && cadena.pendiente(rol) && existsSync(wtParalelo))) {
-				const commit = paralelo?.completo;
-				return { rol, checkout: wtParalelo, commit, verdeParaNext: juicioDelGate(join(wtParalelo, config.paths.tmp), rol, commit).verde };
+			if (grupoParaleloDe(config, rol) && cadena.pendiente(rol)) {
+				const commit = commitEnRamaParalela(WORKTREE, config, rol, cadena.base)?.completo;
+				const wtParalelo = worktreeParalelo(WORKTREE, rol);
+				if (commit || existsSync(wtParalelo)) return { rol, checkout: wtParalelo, commit, verdeParaNext: juicioDelGate(join(wtParalelo, config.paths.tmp), rol, commit).verde };
 			}
 			return { rol, checkout: WORKTREE, commit: cadena.commitDe(rol), verdeParaNext: !cadena.pendiente(rol) && cadena.verde(rol) };
 		});

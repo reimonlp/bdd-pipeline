@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { textoDeNext } from '../../src/next.ts';
+import { cargarConfig } from '../../src/config.ts';
+import { rolesJuzgados, textoDeNext } from '../../src/next.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
 
 const INICIO = 1_700_000_000;
@@ -98,6 +99,35 @@ describe('next: un rol paralelo hecho sin gate verde', () => {
 		expect(salida).toContain('PARALELO: acceptance, ui');
 		expect(salida).toContain('SIGUIENTE: acceptance');
 		expect(salida).toContain('SIGUIENTE: ui');
+	});
+});
+
+describe('rolesJuzgados: dónde se juzga un rol de un grupo paralelo', () => {
+	const juzgado = (rol: string) => rolesJuzgados(cargarConfig(config)).roles.find((r) => r.rol === rol);
+
+	it('pendiente y con su worktree, ahí, aunque no haya commiteado; sin worktree, en el compartido', () => {
+		const acceptance = paralelo('acceptance');
+		expect(juzgado('acceptance')).toEqual({ rol: 'acceptance', checkout: acceptance, commit: undefined, verdeParaNext: false });
+		expect(juzgado('ui')).toEqual({ rol: 'ui', checkout: worktree, commit: undefined, verdeParaNext: false });
+	});
+
+	it('con su commit en la rama paralela, ese commit, también si su worktree ya no está', () => {
+		const ui = paralelo('ui');
+		const sha = commitEn(ui, 'ui', 30);
+		sello(ui, 'ui');
+		expect(juzgado('ui')).toEqual({ rol: 'ui', checkout: ui, commit: sha, verdeParaNext: true });
+		git(worktree, 'worktree', 'remove', '--force', ui);
+		expect(juzgado('ui')).toEqual({ rol: 'ui', checkout: ui, commit: sha, verdeParaNext: false });
+	});
+
+	it('ya integrado, en el compartido, aunque su worktree paralelo siga; un rol fuera del grupo, siempre en el compartido', () => {
+		const ui = paralelo('ui');
+		commitEn(ui, 'ui', 30);
+		const sha = commitEn(worktree, 'ui', 30);
+		sello(worktree, 'ui');
+		paralelo('cleaner');
+		expect(juzgado('ui')).toEqual({ rol: 'ui', checkout: worktree, commit: sha, verdeParaNext: true });
+		expect(juzgado('cleaner')).toEqual({ rol: 'cleaner', checkout: worktree, commit: undefined, verdeParaNext: false });
 	});
 });
 
