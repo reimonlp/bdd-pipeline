@@ -1,4 +1,6 @@
-// OpenCode's stop plugin hands the hook the agent of the child session that stopped, whichever role it is.
+// OpenCode's stop plugin: it hands the hook the agent of the child session that stopped, whichever role it is, and
+// while it has no subscription it tries again, each time later up to a cap, without keeping OpenCode running.
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -69,5 +71,47 @@ describe("OpenCode's stop plugin and the role that stopped", () => {
 			{ agent_type: 'qa', agent_id: 'ses_qa' },
 			{ agent_type: 'spec-writer', agent_id: 'ses_spec' }
 		]);
+	});
+});
+
+describe("OpenCode's stop plugin without an event subscription", () => {
+	it('tries again later after each failed try, up to a cap it keeps', async () => {
+		vi.useFakeTimers();
+		try {
+			const intentos: number[] = [];
+			const ctx = {
+				event: {
+					subscribe() {
+						intentos.push(Date.now());
+						throw new Error('sin servidor');
+					}
+				},
+				session: { get: async () => ({}), prompt: async () => undefined }
+			} as unknown as Contexto;
+			const { default: instalado } = (await import('../../templates/opencode/bdd-pipeline.ts')) as { default: typeof plugin };
+			limpiar = await instalado.setup(ctx);
+			await vi.advanceTimersByTimeAsync(120_000);
+			const esperas = intentos.slice(1).map((m, i) => m - intentos[i]);
+			const tope = Math.max(...esperas);
+			const hastaElTope = esperas.indexOf(tope);
+			expect(hastaElTope).toBeGreaterThanOrEqual(3);
+			for (let i = 1; i <= hastaElTope; i++) expect(esperas[i]).toBeGreaterThan(esperas[i - 1]);
+			expect(esperas.slice(hastaElTope)).toEqual(esperas.slice(hastaElTope).map(() => tope));
+			expect(esperas.length - hastaElTope).toBeGreaterThanOrEqual(5);
+		} finally {
+			limpiar();
+			limpiar = () => {};
+			vi.useRealTimers();
+		}
+	});
+
+	it('does not keep the process running while it waits to subscribe again', () => {
+		const plantilla = pathToFileURL(resolve('templates/opencode/bdd-pipeline.ts')).href;
+		const codigo = `import plugin from ${JSON.stringify(plantilla)};
+await plugin.setup({ event: { subscribe() { throw new Error('sin servidor'); } }, session: {} });
+setTimeout(() => process.stdout.write('activo'), 300);`;
+		const r = spawnSync(process.execPath, ['--input-type=module', '-e', codigo], { encoding: 'utf8', timeout: 15_000 });
+		expect(r.stdout).toBe('activo');
+		expect(r.status).toBe(0);
 	});
 });
