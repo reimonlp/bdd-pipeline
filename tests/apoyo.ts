@@ -1,7 +1,7 @@
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 export const FIRMA = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>';
 export const CLI = resolve('src/cli.ts');
@@ -72,4 +72,26 @@ export function repoNuevo(repo: string, fecha?: number, rama = 'v2'): void {
 	const copia = join(directorioTemporal(), 'plantilla');
 	cpSync(repo, copia, { recursive: true });
 	plantillas.set(clave, copia);
+}
+
+/** Runs `bdd-pipeline install` in the project. By default HOME is a directory that does not hold this checkout, so the launcher stays absolute. */
+export function correrInstall(proyecto: string, args: string[] = [], home = '/sin-este-checkout') {
+	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+	delete env.BDD_PIPELINE_CONFIG;
+	const r = spawnSync(process.execPath, [CLI, 'install', ...args], { cwd: proyecto, encoding: 'utf8', env });
+	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** A project with the tareas-hogar config and overlays, ready for `install`. */
+export function proyectoParaInstall(cambios: Parameters<typeof configEjemplo>[0] = {}): string {
+	const proyecto = directorioTemporal();
+	cpSync(resolve('examples/tareas-hogar/bdd-pipeline/agents'), join(proyecto, 'bdd-pipeline/agents'), { recursive: true });
+	escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo(cambios));
+	return proyecto;
+}
+
+/** Every file of a directory with its text, by relative path. */
+export function archivosDe(directorio: string): Record<string, string> {
+	const rutas = readdirSync(directorio, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+	return Object.fromEntries(rutas.map((e) => [relative(directorio, join(e.parentPath, e.name)), readFileSync(join(e.parentPath, e.name), 'utf8')]).sort());
 }

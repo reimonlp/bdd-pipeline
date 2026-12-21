@@ -466,3 +466,68 @@ describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
 		expect(registro()).toEqual([]);
 	});
 });
+
+describe('the hook without a transcript: OpenCode and Antigravity', () => {
+	const paradas = () => readFileSync(join(worktree, 'tmp/tiempos.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((e) => e.tipo === 'parada');
+	const enRojo = () => writeFileSync(join(home, 'falla'), '');
+
+	/** `hook --agent antigravity --rol <rol>` as Antigravity runs it: in .agents/hooks, with the Stop payload on stdin. */
+	function antigravity(rol: string, cambios: Record<string, unknown> = {}, args = ['--agent', 'antigravity', '--rol', rol], entorno: Record<string, string> = {}) {
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, ...entorno };
+		delete env.BDD_PIPELINE_CONFIG;
+		if (!('CLAUDE_PROJECT_DIR' in entorno)) delete env.CLAUDE_PROJECT_DIR;
+		const cwd = join(principal, '.agents/hooks');
+		mkdirSync(cwd, { recursive: true });
+		const input = JSON.stringify({ conversationId: 'conv_7', rootConversationId: 'conv_1', hookEventName: 'Stop', cwd: principal, terminationReason: 'NO_TOOL_CALL', ...cambios });
+		const r = spawnSync(process.execPath, [CLI, 'hook', ...args], { cwd, input, encoding: 'utf8', env });
+		return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+	}
+	const NADA = { codigo: 0, stdout: '', stderr: '' };
+
+	it("an event without a transcript starts where the agent's previous stop ended; the first one has no known start", () => {
+		for (let i = 0; i < 2; i++) expect(hook({ agent_type: 'core', agent_id: 'ses_42' }, {}).codigo).toBe(0);
+		const [primera, segunda] = paradas();
+		expect(primera).toMatchObject({ agente: 'ses_42', estado: 'DONE', inicio: null });
+		expect(segunda).toMatchObject({ agente: 'ses_42', estado: 'DONE', inicio: primera.fin });
+	});
+
+	it("Antigravity: a red gate prints only the JSON that makes the role go on, with the text of Claude's hook", () => {
+		enRojo();
+		const claude = hook({ agent_type: 'core', agent_id: 'a1' });
+		// Without the recorded failure the gate runs again, and both agents get the same output.
+		rmSync(join(worktree, 'tmp/gate-rojo-core'));
+		const r = antigravity('core');
+		expect(r).toMatchObject({ codigo: 0, stderr: '' });
+		expect(JSON.parse(r.stdout)).toEqual({ decision: 'continue', reason: claude.stderr });
+		expect(claude.stderr).toContain('GATE core: FALLA en propio');
+		expect(readFileSync(join(worktree, 'tmp/gate-bloqueos-conv_7'), 'utf8')).toBe('1\n');
+		expect(existsSync(join(worktree, 'tmp/gate-bloqueos-conv_1'))).toBe(false);
+		expect(antigravity('core')).toEqual(NADA);
+		expect(paradas().at(-1)).toMatchObject({ agente: 'conv_7', estado: 'LIMITE' });
+	});
+
+	it('Antigravity: a green gate prints nothing, and its transcript is not used', () => {
+		const transcriptPath = join(home, 'conversacion.jsonl');
+		writeFileSync(transcriptPath, `${JSON.stringify({ timestamp: new Date(Date.now() + 1000).toISOString() })}\n`);
+		for (let i = 0; i < 2; i++) expect(antigravity('core', { transcriptPath, agent_transcript_path: transcriptPath })).toEqual(NADA);
+		const [primera, segunda] = paradas();
+		expect(primera).toMatchObject({ rol: 'core', agente: 'conv_7', estado: 'DONE', inicio: null });
+		expect(segunda.inicio).toBe(primera.fin);
+	});
+
+	it('Antigravity: a specification role is checked in the main checkout, found from the hook directory and not from CLAUDE_PROJECT_DIR', () => {
+		enRojo();
+		const r = antigravity('spec-writer', {}, undefined, { CLAUDE_PROJECT_DIR: home });
+		expect(JSON.parse(r.stdout).decision).toBe('continue');
+		expect(existsSync(join(principal, 'tmp/gate-bloqueos-conv_7'))).toBe(true);
+	});
+
+	it('Antigravity: a name that is no role passes and writes nothing, whatever the payload says', () => {
+		expect(antigravity('general', { agent_type: 'core' })).toEqual(NADA);
+		for (const repo of [principal, worktree]) expect(existsSync(join(repo, 'tmp/ultimo-subagent-stop.json'))).toBe(false);
+	});
+
+	it.each([[['--agent', 'antigravity']], [['--agent', 'cursor', '--rol', 'core']], [['--agent', 'antigravity', '--rol']]])('%j is a usage error, which does not block', (args) => {
+		expect(antigravity('', {}, args)).toEqual({ codigo: 1, stdout: '', stderr: 'uso: bdd-pipeline hook [--agent antigravity --rol <rol>]\n' });
+	});
+});

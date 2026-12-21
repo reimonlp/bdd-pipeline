@@ -1,13 +1,20 @@
-// bdd-pipeline install — renders the role agents into the project's agents
-// directory, wires the SubagentStop hook in `.claude/settings.json` and the MCP
-// server in `.mcp.json` (see docs/commands.md, «install»). Run it from the project root.
+// bdd-pipeline install [--agent claude|opencode|antigravity] — installs the pipeline's
+// access for one agent: its role agents, the gate at stop and the MCP server's entry
+// (see docs/commands.md, «install»). What is particular to OpenCode and Antigravity
+// lives in install-opencode.ts and install-antigravity.ts.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, casa, expandir, type Config } from './config.ts';
+import { cargarConfig, casa, expandir, relativaAlHome, type Config } from './config.ts';
+import { camposDeAntigravity, hookDeAntigravity, mcpDeAntigravity } from './install-antigravity.ts';
+import { camposDeOpencode, mcpDeOpencode, pluginDeOpencode } from './install-opencode.ts';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
+const LANZADOR = join(RAIZ, 'bdd-pipeline');
 export const PLANTILLAS = join(RAIZ, 'templates/agents');
+const PLUGIN_DE_OPENCODE = join(RAIZ, 'templates/opencode/bdd-pipeline.ts');
+const USO = 'uso: bdd-pipeline install [--agent claude|opencode|antigravity]';
+
 /**
  * The command the hook runs: this checkout's launcher. Under the user's home it
  * is written as `"$HOME/..."`, so a committed settings.json does not carry the
@@ -15,18 +22,16 @@ export const PLANTILLAS = join(RAIZ, 'templates/agents');
  * Elsewhere, by absolute path.
  */
 export function comandoDelHook(lanzador: string, home: string): string {
-	if (!bajoElHome(lanzador, home)) return `${lanzador} hook`;
-	return `"$HOME/${relative(home, lanzador)}" hook`;
-}
-
-function bajoElHome(lanzador: string, home: string): boolean {
-	return home !== '' && home !== sep && lanzador.startsWith(home.endsWith(sep) ? home : `${home}${sep}`);
+	const relativa = relativaAlHome(lanzador, home);
+	return relativa === undefined ? `${lanzador} hook` : `"$HOME/${relativa}" hook`;
 }
 
 /** The MCP server's launcher in `.mcp.json` (spec «install: the MCP entry»): `${HOME}/<relative path>` under the user's home, else absolute. */
 export function lanzadorDelMcp(lanzador: string, home: string): string {
-	return bajoElHome(lanzador, home) ? `\${HOME}/${relative(home, lanzador)}` : lanzador;
+	const relativa = relativaAlHome(lanzador, home);
+	return relativa === undefined ? lanzador : `\${HOME}/${relativa}`;
 }
+
 /** Any `bdd-pipeline hook` command, wherever that checkout lives: it is this command's own entry. */
 export const PROPIO = /(^|[/"'\s])bdd-pipeline["']?\s+hook\s*$/;
 const MARCA = /^<!-- slot: ([\w-]+) -->$/;
@@ -107,7 +112,7 @@ export function conectarHook(settings: Settings, nuestro: Hook, reemplaza: strin
 
 function hookDe(config: Config): Hook {
 	const { timeout, statusMessage } = config.hook;
-	return { type: 'command', command: comandoDelHook(join(RAIZ, 'bdd-pipeline'), casa()), ...(timeout === undefined ? {} : { timeout }), ...(statusMessage === undefined ? {} : { statusMessage }) };
+	return { type: 'command', command: comandoDelHook(LANZADOR, casa()), ...(timeout === undefined ? {} : { timeout }), ...(statusMessage === undefined ? {} : { statusMessage }) };
 }
 
 type Escritura = { ruta: string; texto: string };
@@ -122,10 +127,12 @@ function leerJsonCompartido(ruta: string): Record<string, unknown> {
 	}
 }
 
+const enJson = (datos: object) => `${JSON.stringify(datos, null, 2)}\n`;
+
 /** The shared file to write: unchanged text when it already holds the same data. */
 function escrituraDe(ruta: string, actuales: Record<string, unknown>, nuevos: Record<string, unknown>): Escritura {
 	const igual = existsSync(ruta) && JSON.stringify(nuevos) === JSON.stringify(actuales);
-	return { ruta, texto: igual ? readFileSync(ruta, 'utf8') : `${JSON.stringify(nuevos, null, 2)}\n` };
+	return { ruta, texto: igual ? readFileSync(ruta, 'utf8') : enJson(nuevos) };
 }
 
 function settingsNuevos(ruta: string, config: Config): Escritura {
@@ -133,38 +140,110 @@ function settingsNuevos(ruta: string, config: Config): Escritura {
 	return escrituraDe(ruta, actuales, conectarHook(actuales, hookDe(config), config.hook.replaces ?? []));
 }
 
-/** `.mcp.json` with only `mcpServers.bdd-pipeline` added or replaced: every other server and key stays. */
-function mcpNuevo(ruta: string): Escritura {
-	const actuales = leerJsonCompartido(ruta);
-	const servidores = typeof actuales.mcpServers === 'object' && actuales.mcpServers !== null ? (actuales.mcpServers as Record<string, unknown>) : {};
-	const nuestro = { command: lanzadorDelMcp(join(RAIZ, 'bdd-pipeline'), casa()), args: ['mcp'] };
-	return escrituraDe(ruta, actuales, { ...actuales, mcpServers: { ...servidores, 'bdd-pipeline': nuestro } });
+const esObjeto = (valor: unknown): valor is Record<string, unknown> => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+
+/** `datos` with only `bdd-pipeline` added or replaced in the object under `claves` (created when missing): every other key stays. */
+function conServidor(datos: Record<string, unknown>, claves: string[], servidor: object): Record<string, unknown> {
+	const [clave, ...resto] = claves;
+	if (clave === undefined) return { ...datos, 'bdd-pipeline': servidor };
+	const interior = datos[clave];
+	return { ...datos, [clave]: conServidor(esObjeto(interior) ? interior : {}, resto, servidor) };
 }
 
-export function main(): number {
-	const config = cargarConfig();
-	const proyecto = dirname(config.archivo);
-	const agents = agentsDe(config);
-	const roles = [...config.roles.specification, ...config.roles.implementation];
-	// Everything is rendered and checked before the first write: a bad overlay leaves the project as it was.
-	const agentes: Escritura[] = roles.map((rol) => {
+/** The agent's MCP config file with our server's entry under `claves`. */
+function mcpNuevo(ruta: string, claves: string[], servidor: object): Escritura {
+	const actuales = leerJsonCompartido(ruta);
+	return escrituraDe(ruta, actuales, conServidor(actuales, claves, servidor));
+}
+
+/** A role's agent as Claude's: the template already rendered. */
+interface AgenteDeRol {
+	rol: string;
+	texto: string;
+}
+
+function agentesDeRol(config: Config, proyecto: string): AgenteDeRol[] {
+	const { overlayDir } = agentsDe(config);
+	return [...config.roles.specification, ...config.roles.implementation].map((rol) => {
 		const plantilla = join(PLANTILLAS, `${rol}.md`);
 		if (!existsSync(plantilla)) throw new Error(`bdd-pipeline: no hay plantilla para el rol ${rol} (${plantilla})`);
-		const overlay = join(proyecto, agents.overlayDir, `${rol}.md`);
+		const overlay = join(proyecto, overlayDir, `${rol}.md`);
 		const slots = existsSync(overlay) ? leerOverlay(readFileSync(overlay, 'utf8'), relative(proyecto, overlay)) : {};
-		return { ruta: join(proyecto, config.paths.agents, `${rol}.md`), texto: renderizarAgente(config, rol, readFileSync(plantilla, 'utf8'), slots) };
+		return { rol, texto: renderizarAgente(config, rol, readFileSync(plantilla, 'utf8'), slots) };
 	});
-	const settings = join(proyecto, '.claude/settings.json');
-	const escrituras = [...agentes, settingsNuevos(settings, config), mcpNuevo(join(proyecto, '.mcp.json'))];
-	for (const { ruta, texto } of escrituras) {
-		const nombre = relative(proyecto, ruta);
-		if (existsSync(ruta) && readFileSync(ruta, 'utf8') === texto) {
-			console.log(`sin cambios ${nombre}`);
-			continue;
-		}
-		mkdirSync(dirname(ruta), { recursive: true });
-		writeFileSync(ruta, texto);
-		console.log(`escrito ${nombre}`);
+}
+
+/**
+ * Claude's rendered agent for another agent (spec «install --agent», «Role agents»): the same name, description and body, with
+ * `campos` as the rest of the frontmatter. The description is quoted: unquoted, a `: ` in it would break the YAML, and the
+ * agent would not load.
+ */
+export function traducirAgente(texto: string, campos: string[]): string {
+	const [, frontmatter, cuerpo] = /^---\n(.*?)\n---\n(.*)$/s.exec(texto)!;
+	const campo = (clave: string) => new RegExp(`^${clave}: (.*)$`, 'm').exec(frontmatter)![1];
+	return ['---', `name: ${campo('name')}`, `description: ${JSON.stringify(campo('description'))}`, ...campos, '---', cuerpo].join('\n');
+}
+
+/** The files of one agent's install, in output order: the role agents, the stop wiring, the MCP config. */
+type Instalador = (config: Config, proyecto: string, agentes: AgenteDeRol[]) => Escritura[];
+
+const INSTALADORES: Record<string, Instalador> = {
+	claude: (config, proyecto, agentes) => [
+		...agentes.map(({ rol, texto }) => ({ ruta: join(proyecto, config.paths.agents, `${rol}.md`), texto })),
+		settingsNuevos(join(proyecto, '.claude/settings.json'), config),
+		mcpNuevo(join(proyecto, '.mcp.json'), ['mcpServers'], { command: lanzadorDelMcp(LANZADOR, casa()), args: ['mcp'] })
+	],
+	opencode: (config, proyecto, agentes) => {
+		const directorio = join(proyecto, '.opencode');
+		const soloJsonc = !existsSync(join(directorio, 'opencode.json')) && existsSync(join(directorio, 'opencode.jsonc'));
+		return [
+			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeOpencode(modeloDe(config, rol))) })),
+			{ ruta: join(directorio, 'plugins/bdd-pipeline.ts'), texto: pluginDeOpencode(readFileSync(PLUGIN_DE_OPENCODE, 'utf8'), LANZADOR, casa()) },
+			mcpNuevo(join(directorio, soloJsonc ? 'opencode.jsonc' : 'opencode.json'), ['mcp', 'servers'], mcpDeOpencode(LANZADOR, casa()))
+		];
+	},
+	antigravity: (config, proyecto, agentes) => {
+		const directorio = join(proyecto, '.agents');
+		const mcp = mcpDeAntigravity(LANZADOR, casa());
+		const comando = comandoDelHook(LANZADOR, casa());
+		return [
+			...agentes.map(({ rol, texto }) => ({ ruta: join(directorio, 'agents', `${rol}.md`), texto: traducirAgente(texto, camposDeAntigravity(rol, modeloDe(config, rol), mcp)) })),
+			...agentes.map(({ rol }) => ({ ruta: join(directorio, 'hooks', `${rol}.json`), texto: enJson(hookDeAntigravity(comando, rol, config.hook.timeout)) })),
+			mcpNuevo(join(directorio, 'mcp_config.json'), ['mcpServers'], mcp)
+		];
 	}
+};
+
+const modeloDe = (config: Config, rol: string) => agentsDe(config).roles[rol].model;
+
+/** The agent `install` was asked for (`claude` without arguments), or undefined when the arguments are not valid. */
+function agentePedido(args: string[]): string | undefined {
+	if (args.length === 0) return 'claude';
+	const [opcion, agente] = args;
+	return args.length === 2 && opcion === '--agent' && Object.hasOwn(INSTALADORES, agente) ? agente : undefined;
+}
+
+function escribir(proyecto: string, { ruta, texto }: Escritura): void {
+	const nombre = relative(proyecto, ruta);
+	if (existsSync(ruta) && readFileSync(ruta, 'utf8') === texto) {
+		console.log(`sin cambios ${nombre}`);
+		return;
+	}
+	mkdirSync(dirname(ruta), { recursive: true });
+	writeFileSync(ruta, texto);
+	console.log(`escrito ${nombre}`);
+}
+
+export function main(args: string[] = []): number {
+	const agente = agentePedido(args);
+	if (!agente) {
+		console.error(USO);
+		return 1;
+	}
+	const config = cargarConfig();
+	const proyecto = dirname(config.archivo);
+	// Everything is rendered and checked before the first write: a bad file leaves the project as it was.
+	const escrituras = INSTALADORES[agente](config, proyecto, agentesDeRol(config, proyecto));
+	for (const escritura of escrituras) escribir(proyecto, escritura);
 	return 0;
 }

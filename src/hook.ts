@@ -6,6 +6,8 @@
 // Each stop that ends the subagent's turn (gate OK, a reported QUESTION or
 // BLOCKED, the block limit) is appended to <tmp>/tiempos.jsonl (see eta.ts),
 // and so is each wait for the gate lock held by another role's gate.
+// OpenCode's plugin runs it with Claude's input. Antigravity's Stop hook runs it as
+// `hook --agent antigravity --rol <rol>`: the same rule, with that agent's input and answer.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, type FSWatcher, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -93,7 +95,9 @@ function registrarParada(tmp: string, worktree: string, datos: Record<string, un
 		const eventos = leerRegistro(tmp);
 		const previa = eventos.filter((e): e is Parada => e.tipo === 'parada' && e.agente === agente && e.rol === rol).at(-1);
 		const paquete = existsSync(join(tmp, 'paquete-actual')) ? readFileSync(join(tmp, 'paquete-actual'), 'utf8').trim() : '';
-		const inicio = inicioDelTranscript(campo(datos, 'agent_transcript_path'), previa?.fin ?? 0);
+		const transcript = campo(datos, 'agent_transcript_path');
+		// Without a transcript (OpenCode, Antigravity) the interval starts where the previous one ended; the first one has no known start.
+		const inicio = transcript ? inicioDelTranscript(transcript, previa?.fin ?? 0) : (previa?.fin ?? null);
 		const parada: Parada = { tipo: 'parada', rol, paquete, agente, inicio, fin: Date.now(), estado };
 		if (estado === 'DONE') {
 			parada.commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).stdout.trim();
@@ -117,13 +121,51 @@ function commitLimpio(directorio: string): string | undefined {
 	return head.status === 0 ? head.stdout.trim() : undefined;
 }
 
-export async function main(): Promise<number> {
-	const archivo = encontrarConfig(process.cwd(), process.env.CLAUDE_PROJECT_DIR);
+const USO = 'uso: bdd-pipeline hook [--agent antigravity --rol <rol>]';
+
+/** What an agent's stop event says: who stopped, and where the project is when the event names it. */
+interface Evento {
+	/** The event as received, without its trailing newlines. */
+	entrada: string;
+	/** In the names of Claude's event. */
+	datos: Record<string, unknown>;
+	/** CLAUDE_PROJECT_DIR, only for the agents that call the hook as Claude does. */
+	proyecto?: string;
+}
+
+/** $(cat): the trailing newlines go away. */
+const leerStdin = () => readFileSync(0, 'utf8').replace(/\n+$/, '');
+
+/** Claude's `SubagentStop`, and OpenCode's plugin: the text for the role goes on stderr with exit 2. */
+async function hookDeClaude(): Promise<number> {
+	const entrada = leerStdin();
+	const texto = await atenderParada({ entrada, datos: leerEntrada(entrada), proyecto: process.env.CLAUDE_PROJECT_DIR });
+	if (texto === undefined) return 0;
+	process.stderr.write(texto);
+	return 2;
+}
+
+/** Antigravity's `Stop` (spec «The gate at stop in OpenCode and Antigravity»): the role is the one its hook file names; the text goes in the JSON that makes the loop go on. */
+async function hookDeAntigravity(rol: string): Promise<number> {
+	const entrada = leerStdin();
+	const texto = await atenderParada({ entrada, datos: { agent_type: rol, agent_id: leerEntrada(entrada).conversationId } });
+	if (texto !== undefined) process.stdout.write(`${JSON.stringify({ decision: 'continue', reason: texto })}\n`);
+	return 0;
+}
+
+export async function main(args: string[] = []): Promise<number> {
+	if (!args.includes('--agent')) return hookDeClaude();
+	const [opcion, agente, opcionDeRol, rol] = args;
+	if (args.length === 4 && opcion === '--agent' && agente === 'antigravity' && opcionDeRol === '--rol') return hookDeAntigravity(rol);
+	console.error(USO);
+	return 1;
+}
+
+/** Runs the stopped role's gate where it works. Returns the text for a role that must go on, or undefined when it may stop. */
+async function atenderParada({ entrada, datos, proyecto: indicado }: Evento): Promise<string | undefined> {
+	const archivo = encontrarConfig(process.cwd(), indicado);
 	const config = cargarConfig(archivo);
-	const proyecto = process.env.CLAUDE_PROJECT_DIR || rutaDeCheckout(config, config.paths.mainCheckout);
-	// $(cat): the trailing newlines go away.
-	const entrada = readFileSync(0, 'utf8').replace(/\n+$/, '');
-	const datos = leerEntrada(entrada);
+	const proyecto = indicado || rutaDeCheckout(config, config.paths.mainCheckout);
 	const rol = campo(datos, 'agent_type', 'subagent_type') ?? '';
 	const agente = campo(datos, 'agent_id', 'session_id') ?? 'sin-id';
 	let worktree: string;
@@ -132,7 +174,7 @@ export async function main(): Promise<number> {
 		const compartido = rutaDeCheckout(config, config.paths.worktree);
 		const paralelo = grupoParaleloDe(config, rol) ? worktreeParalelo(compartido, rol) : undefined;
 		worktree = paralelo && existsSync(paralelo) ? paralelo : compartido;
-	} else return 0;
+	} else return undefined;
 
 	const tmp = join(worktree, config.paths.tmp);
 	const contador = join(tmp, `gate-bloqueos-${agente}`);
@@ -152,7 +194,7 @@ export async function main(): Promise<number> {
 	if (reportado) {
 		anotar(`el rol reportó STATUS: ${reportado}; no corro el gate`);
 		parada(reportado as Estado);
-		return 0;
+		return undefined;
 	}
 	anotar('verificando gate...');
 	// One stream, in write order, as `$(gate 2>&1)` gives it. The gate uses this same config, as the old hook ran the main checkout's gate.
@@ -192,8 +234,7 @@ export async function main(): Promise<number> {
 				anotarEspera(Date.now());
 				const minutos = config.hook.waitMinutes ?? 45;
 				anotar(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid})`);
-				process.stderr.write(`otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`);
-				return 2;
+				return `otro gate sigue corriendo tras ${minutos} min (${dueno.role}, pid ${dueno.pid}); volvé a terminar cuando haya terminado\n`;
 			}
 			if (Date.now() - ultimoAviso >= MINUTO_MS) {
 				anotar(`esperando a otro gate (${dueno.role}, pid ${dueno.pid})`);
@@ -208,7 +249,7 @@ export async function main(): Promise<number> {
 	if (espero) anotarEspera(intento);
 	if (gate.status === CODIGO_SIN_TIEMPO) {
 		anotar(`el gate no terminó en ${minutosDeGate} min; dejo parar al rol, el orquestador corre el gate`);
-		return 0;
+		return undefined;
 	}
 	const commitBloqueado = `${contador}.head`;
 	if (gate.status === 0) {
@@ -216,7 +257,7 @@ export async function main(): Promise<number> {
 		rmSync(commitBloqueado, { force: true });
 		anotar('gate OK, permitiendo cierre del rol');
 		parada(estadoDelMensaje(campo(datos, 'last_assistant_message')) ?? 'DONE');
-		return 0;
+		return undefined;
 	}
 	// A role that stops again on the same commit with a clean tree changed nothing: the gate would fail the same way
 	// (it returns the recorded failure), so another round only spends the role's turns. Let it stop for review.
@@ -224,7 +265,7 @@ export async function main(): Promise<number> {
 	if (head && existsSync(commitBloqueado) && readFileSync(commitBloqueado, 'utf8') === head) {
 		anotar('el rol no cambió nada desde el bloqueo anterior (mismo commit); permitiendo parada para revisión');
 		parada('LIMITE');
-		return 0;
+		return undefined;
 	}
 	if (head) writeFileSync(commitBloqueado, head);
 	else rmSync(commitBloqueado, { force: true });
@@ -235,11 +276,10 @@ export async function main(): Promise<number> {
 	if (n > limite) {
 		anotar(`límite de ${limite} bloqueos alcanzado, permitiendo parada para revisión`);
 		parada('LIMITE');
-		return 0;
+		return undefined;
 	}
 	anotar(`gate falló (intento ${n} de ${limite}), devolviendo errores al subagente`);
 	const salida = (gate.stdout ?? '').replace(/\n+$/, '').split('\n').slice(-70).join('\n');
 	const comando = expandir(config.commands.hookGate, { projectDir: proyecto });
-	process.stderr.write(`${salida}\n\nCorregí la falla, commiteá y volvé a terminar. Para correr el gate vos: ${comando} ${rol}\n`);
-	return 2;
+	return `${salida}\n\nCorregí la falla, commiteá y volvé a terminar. Para correr el gate vos: ${comando} ${rol}\n`;
 }

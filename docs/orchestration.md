@@ -1,6 +1,6 @@
 # Orquestación del pipeline BDD
 
-El flujo de entrega guiado por comportamiento (BDD) se ejecuta con agentes especializados coordinados por un orquestador principal. Los agentes del proyecto se instalan en `.claude/agents/` vía `bdd-pipeline install`, y el comportamiento de cada paso se describe en `bdd-pipeline.config.json`.
+El flujo de entrega guiado por comportamiento (BDD) se ejecuta con agentes especializados coordinados por un orquestador principal. Los agentes del proyecto se instalan con `bdd-pipeline install [--agent claude|opencode|antigravity]` (en `.claude/agents/`, `.opencode/agents/` o `.agents/agents/`), y el comportamiento de cada paso se describe en `bdd-pipeline.config.json`.
 
 ## Topología
 
@@ -32,7 +32,7 @@ Features distintas pueden especificarse en paralelo si sus spec-writers tocan se
    - Al dar el core de una feature especificada con el worktree libre, `bdd-pipeline next` escribe la ruta del paquete en `tmp/paquete-actual` del worktree (lo dice en su primera línea: `Anoté …`) y anota en `tmp/base-de-feature` la base de la rama de integración. La aprobación del paso 4 sigue siendo del orquestador: `next` la recuerda, no la exige ni la registra.
    - `bdd-pipeline next` no avanza mientras el commit del rol anterior no tenga gate verde (el sello `gate-verde-<rol>` nombra ese commit), en las dos cadenas: vuelve a dar ese rol, con una primera línea que dice el estado de su gate. Si dice que no tiene gate verde (un agente sin hook), correr `bdd-pipeline gate <rol>` donde trabaja el rol y volver a pedir `next`.
    - El core empieza con `git merge --no-edit <branches.integration>` en el worktree compartido; los demás roles continúan sin merge.
-   - Lanzar cada rol en secuencia, esperando su reporte antes del siguiente. Avanzar solo con `STATUS: DONE` verificado: el commit del reporte es `HEAD` del worktree compartido y `bdd-pipeline gate <rol>` da `OK` (el hook `SubagentStop` lo corre automáticamente al detenerse el subagente).
+   - Lanzar cada rol en secuencia, esperando su reporte antes del siguiente. Avanzar solo con `STATUS: DONE` verificado: el commit del reporte es `HEAD` del worktree compartido y `bdd-pipeline gate <rol>` da `OK` (el hook de cierre, `SubagentStop` en Claude Code, lo corre automáticamente al detenerse el subagente).
 6. **Sync** — al `DONE` de qa (`next` imprime `SIGUIENTE: sync`): `bdd-pipeline sync`. Comprueba que la cadena terminó con gate verde, que cada checkout está en su rama y sin cambios sin commitear; hace en el checkout principal `git merge --ff-only <branches.worktree>` (o `--no-edit` si la rama principal avanzó) y en el worktree compartido `git merge --ff-only <branches.integration>`, y cierra la feature (borra `tmp/paquete-actual`, `tmp/base-de-feature` y `tmp/reabierto` del worktree, y el `tmp/paquete-actual` del principal si nombra la misma feature). Una feature especificada mientras tanto queda activa: el `next` siguiente la da al worktree.
 7. **Cierre** — reportar al usuario: escenarios cubiertos, gates finales, commits.
 
@@ -42,13 +42,13 @@ Una feature está terminada cuando la rama de integración contiene el commit de
 
 1. **Anunciar** en una línea el rol, su número en la cadena y el tiempo estimado indicado por `bdd-pipeline next`.
 2. **Seguir**: lanzar el seguimiento con la línea `SEGUIR:` que imprime `bdd-pipeline next` (`bdd-pipeline follow <rol>`).
-3. **Lanzar** el rol con el subagente correspondiente. El hook `SubagentStop` valida el gate de forma determinista y devuelve los errores al subagente en caso de falla.
+3. **Lanzar** el rol con el subagente correspondiente. El hook de cierre valida el gate de forma determinista y devuelve los errores al subagente en caso de falla.
 4. **Avisar**: monitorear avances y reportar al usuario novedades periódicas.
 5. **Cerrar**: al recibir la finalización, verificar el gate y avanzar al siguiente rol con `bdd-pipeline next`.
 
 ## Desde un agente con MCP
 
-`bdd-pipeline mcp` ofrece todo esto como tools (`install` lo registra en `.mcp.json`): las lecturas `estado`, `paquete`, `spec`, `gates`, `etas` y `progreso`, y las acciones `start`, `next`, `gate`, `skip`, `reopen`, `merge`, `audit`, `doctor` y `sync`, con los mismos efectos que la CLI. `abort` queda en la CLI, para el usuario. Los agentes de rol solo tienen las lecturas y el `gate`, y corren el de su propio rol.
+`bdd-pipeline mcp` ofrece todo esto como tools (`install` lo registra en la config del agente: `.mcp.json` en Claude Code): las lecturas `estado`, `paquete`, `spec`, `gates`, `etas` y `progreso`, y las acciones `start`, `next`, `gate`, `skip`, `reopen`, `merge`, `audit`, `doctor` y `sync`, con los mismos efectos que la CLI. `abort` queda en la CLI, para el usuario. Los agentes de rol solo tienen las lecturas y el `gate`, y corren el de su propio rol.
 
 ## Retrabajo de specs a mitad de la cadena
 

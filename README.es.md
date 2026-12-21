@@ -52,7 +52,7 @@ por su propia cadena de roles y gates ([self-hosting](docs/self-hosting.md)).
 - **Gherkin que muerde.** Los escenarios se ejecutan sobre el runtime de la [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification), y mutarlos muestra cuáles no verifica realmente ningún test.
 - **Mutación sobre lo que cambió.** `mutate` muta solo las líneas que cambió la feature, corta cada ejecución en el primer test que falla y no vuelve a correr un mutante que ya mató.
 - **Estimaciones con datos reales.** `next`, `follow` y `status` dan la ETA de cada rol a partir de sus ejecuciones medidas, y `eta` muestra cuánto se desviaron.
-- **Plantillas de agentes.** `init` tiene presets para TypeScript, Flutter y Python; `install` genera los agentes de cada rol para el stack y conecta el hook `SubagentStop` de Claude Code.
+- **Plantillas de agentes.** `init` tiene presets para TypeScript, Flutter y Python; `install` genera los agentes de cada rol para el stack y conecta el gate al cerrar, para Claude Code, OpenCode o Antigravity.
 - **Sin datos del proyecto.** Rutas, ramas, roles, pasos y herramientas viven en el `bdd-pipeline.config.json` de cada proyecto.
 
 ## Cómo se ve
@@ -174,7 +174,7 @@ bdd-pipeline <comando> [args...]
 | | Comando | Qué hace |
 |---|---|---|
 | **Preparar un proyecto** | [`init`](docs/commands.md#cmd-init) | Genera la configuración, las plantillas de paquete y la estructura del pipeline. |
-|  | [`install`](docs/commands.md#cmd-install) | Genera los agentes de cada rol, conecta el hook `SubagentStop` y el servidor MCP en `.mcp.json`. |
+|  | [`install`](docs/commands.md#cmd-install) | Genera los agentes de cada rol y conecta el gate al cerrar y el servidor MCP para Claude Code, OpenCode o Antigravity (`--agent`). |
 |  | [`doctor`](docs/commands.md#cmd-doctor) | Valida configuración, ramas, worktree, herramientas y hooks; repara restos. `--smoke` corre los gates con una feature de prueba. |
 | **Conducir la cadena** | [`start`](docs/commands.md#cmd-start) | Empieza una feature: crea su paquete con el pedido y la deja activa. |
 |  | [`next`](docs/commands.md#cmd-next) | Imprime la estimación, el comando para seguirlo y el prompt del rol siguiente; un rol sin gate verde se vuelve a dar. |
@@ -187,7 +187,7 @@ bdd-pipeline <comando> [args...]
 |  | [`status`](docs/commands.md#cmd-status) | Muestra la feature activa, el avance de cada rol, los gates y la ETA. |
 |  | [`eta`](docs/commands.md#cmd-eta) | Compara las estimaciones con las ejecuciones medidas y separa en cada una el tiempo del gate y el del modelo. |
 | **Verificar el trabajo** | [`gate`](docs/commands.md#cmd-gate) | Ejecuta el gate de un rol: `GATE <rol>: OK` o el primer paso que falla. |
-|  | [`hook`](docs/commands.md#cmd-hook) | El hook `SubagentStop`: ejecuta el gate donde trabajó el rol. |
+|  | [`hook`](docs/commands.md#cmd-hook) | El hook de cierre de cada agente (`SubagentStop` en Claude Code): ejecuta el gate donde trabajó el rol. |
 |  | [`audit`](docs/commands.md#cmd-audit) | Audita los 7 checkpoints de calidad (C1-C7) de un paquete. |
 |  | [`mutate`](docs/commands.md#cmd-mutate) | Hace mutation testing de las líneas que cambió la feature en un archivo. |
 | **Aceptación (APS)** | [`generate`](docs/commands.md#cmd-generate) | Parsea cada feature a IR y escribe su entrypoint de Vitest. |

@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoDelHook, lanzadorDelMcp } from '../src/install.ts';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig } from './apoyo.ts';
+import { ACCIONES_DEL_ORQUESTADOR } from '../src/config.ts';
+import { comandoDelHook, lanzadorDelMcp, traducirAgente } from '../src/install.ts';
+import { HERRAMIENTAS } from '../src/mcp.ts';
+import { archivosDe, configEjemplo, correrInstall, escribirConfig, proyectoParaInstall } from './apoyo.ts';
 
 const FIXTURES = resolve('tests/fixtures/tareas-hogar-agents');
 const OVERLAY = resolve('examples/tareas-hogar/bdd-pipeline/agents');
@@ -17,13 +18,7 @@ function config(cambios: Parameters<typeof configEjemplo>[0] = {}): void {
 	escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo(cambios));
 }
 
-/** By default HOME is a directory that does not hold this checkout, so the hook command stays absolute. */
-function install(home = '/sin-este-checkout') {
-	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
-	delete env.BDD_PIPELINE_CONFIG;
-	const r = spawnSync(process.execPath, [CLI, 'install'], { cwd: proyecto, encoding: 'utf8', env });
-	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
-}
+const install = (home?: string, args: string[] = []) => correrInstall(proyecto, args, home);
 
 const agente = (rol: string) => readFileSync(join(proyecto, '.claude/agents', `${rol}.md`), 'utf8');
 const settings = () => JSON.parse(readFileSync(join(proyecto, '.claude/settings.json'), 'utf8'));
@@ -39,9 +34,7 @@ function escribirOverlay(rol: string, texto: string): void {
 }
 
 beforeEach(() => {
-	proyecto = directorioTemporal();
-	cpSync(OVERLAY, join(proyecto, 'bdd-pipeline/agents'), { recursive: true });
-	config();
+	proyecto = proyectoParaInstall();
 });
 
 describe('install: agents', () => {
@@ -250,5 +243,77 @@ describe('install: the MCP entry in .mcp.json', () => {
 		const r = install();
 		expect(r.stdout.trim().split('\n').at(-1)).toBe('sin cambios .mcp.json');
 		expect(r.stdout).not.toContain('escrito');
+	});
+});
+
+describe('install --agent: one agent per run', () => {
+	const USO = 'uso: bdd-pipeline install [--agent claude|opencode|antigravity]\n';
+
+	it.each([[['--agent']], [['--agent', 'cursor']], [['--agent', 'toString']], [['--agent', 'opencode', '--agent', 'claude']], [['--agent', 'opencode', 'extra']], [['--agent=opencode']], [['opencode']]])(
+		'%j is a usage error and writes nothing',
+		(args) => {
+			const antes = archivosDe(proyecto);
+			expect(install(undefined, args)).toEqual({ codigo: 1, stdout: '', stderr: USO });
+			expect(archivosDe(proyecto)).toEqual(antes);
+		}
+	);
+
+	it('--agent claude is install without arguments: the second run changes nothing', () => {
+		const primera = install();
+		const antes = archivosDe(proyecto);
+		const segunda = install(undefined, ['--agent', 'claude']);
+		expect(segunda).toEqual({ codigo: 0, stdout: primera.stdout.replaceAll('escrito ', 'sin cambios '), stderr: '' });
+		expect(archivosDe(proyecto)).toEqual(antes);
+	});
+
+	it.each([
+		['claude', ['.claude/', '.mcp.json']],
+		['opencode', ['.opencode/']],
+		['antigravity', ['.agents/']]
+	])('--agent %s neither reads nor changes the files of the others, valid or not', (agente, propios) => {
+		const compartidos = ['.claude/agents/core.md', '.claude/settings.json', '.mcp.json', '.opencode/agents/core.md', '.opencode/plugins/bdd-pipeline.ts', '.opencode/opencode.json', '.agents/agents/core.md', '.agents/hooks/core.json', '.agents/mcp_config.json', '.agents/hooks.json'];
+		const esPropio = (archivo: string) => archivo !== '.agents/hooks.json' && propios.some((p) => archivo.startsWith(p));
+		for (const archivo of compartidos.filter((a) => !esPropio(a))) {
+			mkdirSync(join(proyecto, archivo, '..'), { recursive: true });
+			writeFileSync(join(proyecto, archivo), '{ roto');
+		}
+		const antes = archivosDe(proyecto);
+		expect(install(undefined, ['--agent', agente]).codigo).toBe(0);
+		const despues = archivosDe(proyecto);
+		expect(Object.fromEntries(Object.entries(despues).filter(([archivo]) => !esPropio(archivo)))).toEqual(antes);
+	});
+
+	it.each(['opencode', 'antigravity'])('--agent %s writes at the project root from a subdirectory, whatever paths.agents says', (agente) => {
+		config({ paths: { ...configEjemplo().paths, agents: 'agentes' } });
+		mkdirSync(join(proyecto, 'docs'));
+		expect(correrInstall(join(proyecto, 'docs'), ['--agent', agente]).codigo).toBe(0);
+		expect(readdirSync(join(proyecto, 'docs'))).toEqual([]);
+		expect(existsSync(join(proyecto, 'agentes'))).toBe(false);
+	});
+
+	it.each(['opencode', 'antigravity'])('--agent %s writes nothing when a role is missing in agents.roles or an overlay does not render', (agente) => {
+		const { qa: _, ...sinQa } = (configEjemplo().agents as { roles: Record<string, unknown> }).roles;
+		config({ agents: { ...configEjemplo().agents, roles: sinQa } });
+		let antes = archivosDe(proyecto);
+		expect(install(undefined, ['--agent', agente])).toEqual({ codigo: 1, stdout: '', stderr: 'bdd-pipeline: agents.roles no tiene qa (model y effort)\n' });
+		expect(archivosDe(proyecto)).toEqual(antes);
+		config();
+		escribirOverlay('qa', 'suelto');
+		antes = archivosDe(proyecto);
+		expect(install(undefined, ['--agent', agente]).codigo).toBe(1);
+		expect(archivosDe(proyecto)).toEqual(antes);
+	});
+});
+
+describe('traducirAgente', () => {
+	it('keeps name, description and body, drops the rest and quotes a description that would break the YAML', () => {
+		const claude = '---\nname: core\ndescription: Rol: el "core" # 2\nmodel: x\neffort: high\ntools: Read\n---\n\nCuerpo.\n\n---\nname: otro\n';
+		expect(traducirAgente(claude, ['mode: subagent'])).toBe('---\nname: core\ndescription: "Rol: el \\"core\\" # 2"\nmode: subagent\n---\n\nCuerpo.\n\n---\nname: otro\n');
+	});
+});
+
+describe('the orchestrator actions denied to the roles', () => {
+	it('are every action of the MCP server but gate: a new action is denied too', () => {
+		expect(HERRAMIENTAS.filter((h) => !h.lectura && h.nombre !== 'gate').map((h) => h.nombre)).toEqual(ACCIONES_DEL_ORQUESTADOR);
 	});
 });

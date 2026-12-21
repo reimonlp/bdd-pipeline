@@ -52,7 +52,7 @@ through its own chain of roles and gates ([self-hosting](docs/self-hosting.md)).
 - **Gherkin with teeth.** Scenarios run through the [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification) runtime, and mutating them shows which ones no test really checks.
 - **Mutation on what changed.** `mutate` mutates only the lines the feature changed, stops each run at the first failing test and does not run again a mutant it already killed.
 - **Estimates from real runs.** `next`, `follow` and `status` give each role's ETA from its measured runs, and `eta` shows how far off they were.
-- **Agent templates.** `init` has presets for TypeScript, Flutter and Python; `install` renders the role agents for your stack and wires the Claude Code `SubagentStop` hook.
+- **Agent templates.** `init` has presets for TypeScript, Flutter and Python; `install` renders the role agents for your stack and wires the gate at stop, for Claude Code, OpenCode or Antigravity.
 - **No project facts.** Paths, branches, roles, steps and tools all live in your project's `bdd-pipeline.config.json`.
 
 ## See it
@@ -170,7 +170,7 @@ bdd-pipeline <command> [args...]
 | | Command | Does |
 |---|---|---|
 | **Set up a project** | [`init`](docs/commands.md#cmd-init) | Scaffold the config, package templates and pipeline structure. |
-|  | [`install`](docs/commands.md#cmd-install) | Render the role agents, wire the `SubagentStop` hook and the MCP server in `.mcp.json`. |
+|  | [`install`](docs/commands.md#cmd-install) | Render the role agents, wire the gate at stop and the MCP server for Claude Code, OpenCode or Antigravity (`--agent`). |
 |  | [`doctor`](docs/commands.md#cmd-doctor) | Validate config, branches, worktree, tools and hooks; repair leftovers. `--smoke` runs the gates on a toy feature. |
 | **Drive the chain** | [`start`](docs/commands.md#cmd-start) | Begin a feature: create its package with the request and make it active. |
 |  | [`next`](docs/commands.md#cmd-next) | Print the estimate, the follow command and the next role's launch prompt; a role without a green gate goes again. |
@@ -183,7 +183,7 @@ bdd-pipeline <command> [args...]
 |  | [`status`](docs/commands.md#cmd-status) | Show the active feature, each role's progress, gates and ETA. |
 |  | [`eta`](docs/commands.md#cmd-eta) | Compare estimates against measured runs, and split each run into gate and model time. |
 | **Check the work** | [`gate`](docs/commands.md#cmd-gate) | Run a role's gate: `GATE <rol>: OK` or the first failing step. |
-|  | [`hook`](docs/commands.md#cmd-hook) | The `SubagentStop` hook: run the gate where the role worked. |
+|  | [`hook`](docs/commands.md#cmd-hook) | The stop hook of each agent (Claude Code's `SubagentStop`): run the gate where the role worked. |
 |  | [`audit`](docs/commands.md#cmd-audit) | Audit the 7 quality checkpoints (C1-C7) of a package. |
 |  | [`mutate`](docs/commands.md#cmd-mutate) | Mutation-test the lines a feature changed in one source file. |
 | **Acceptance (APS)** | [`generate`](docs/commands.md#cmd-generate) | Parse each feature to IR and write its Vitest entrypoint. |
