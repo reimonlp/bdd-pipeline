@@ -267,6 +267,27 @@ Feature: mcp-lecturas
       | lineas                    | cursor |
       | ["10:05 analyst: pedido"] | 22     |
 
+  # mcp-lecturas 19b
+  Scenario Outline: mcp-lecturas 19b
+    Given the progress log of core has the line "10:02 core: tests"
+    And the progress log of core has the line "10:04 acceptance: steps"
+    And the progress log of core has the line "10:05 mutate src/a.ts: 1/2 mutantes"
+    And the progress log of core has the line "10:06 core: crap"
+    And the progress log of core has the line "10:07 mutate src/a.ts: 2/2 mutantes"
+    When the agent calls the tool "progreso" with the arguments "<argumentos>"
+    Then the result's "lineas" is "<lineas>"
+    And the result's "cursor" is "<cursor>"
+
+    # core and acceptance share the worktree's log: each gets its own lines, a
+    # line of mutate (it names no role) goes with the role before it, and the
+    # cursor moves past the lines of the others.
+    Examples:
+      | argumentos                 | lineas                                                                                   | cursor |
+      | rol: core                  | ["10:02 core: tests","10:06 core: crap","10:07 mutate src/a.ts: 2/2 mutantes"]           | 131    |
+      | rol: acceptance            | ["10:04 acceptance: steps","10:05 mutate src/a.ts: 1/2 mutantes"]                        | 131    |
+      | rol: core, desde: 95       | ["10:07 mutate src/a.ts: 2/2 mutantes"]                                                  | 131    |
+      | rol: acceptance, desde: 95 | []                                                                                       | 131    |
+
   # mcp-lecturas 20
   Scenario Outline: mcp-lecturas 20
     When the agent calls the tool "progreso" with the arguments "<argumentos>"

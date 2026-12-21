@@ -225,6 +225,21 @@ export function lineasDesde(contenido: Buffer, desde: number): { lineas: string[
 	return { lineas, cursor: fin < 0 ? inicio : inicio + fin + 1, ...(reiniciado ? { reiniciado: true } : {}) };
 }
 
+/** The role a progreso.log line names (`HH:MM <rol>: …`); undefined for one that names none, as `mutate`'s. */
+const rolDeLaLinea = (linea: string) => /^\d\d:\d\d ([^\s:]+): /.exec(linea)?.[1];
+
+/** `lineasDesde` with only the lines of `rol`: the roles of a checkout share its log. A line that names no role goes with the last one named before it. */
+function lineasDelRol(contenido: Buffer, rol: string, desde: number): ReturnType<typeof lineasDesde> {
+	const leido = lineasDesde(contenido, desde);
+	const anteriores = leido.reiniciado ? [] : contenido.subarray(0, desde).toString('utf8').split('\n');
+	let actual = anteriores.map(rolDeLaLinea).findLast((r) => r !== undefined);
+	const lineas = leido.lineas.filter((linea) => {
+		actual = rolDeLaLinea(linea) ?? actual;
+		return actual === rol;
+	});
+	return { ...leido, lineas };
+}
+
 function leerProgreso(args: Argumentos): { datos: Record<string, unknown>; texto: string } {
 	const config = configActual();
 	const uso = `uso: ${config.commands.follow} <${cadenaDe(config).join('|')}>`;
@@ -233,7 +248,7 @@ function leerProgreso(args: Argumentos): { datos: Record<string, unknown>; texto
 	const desde = parametro(args, 'desde', 'integer') ?? 0;
 	if (desde < 0) invalido('el parámetro desde tiene que ser un entero desde 0');
 	const log = join(dondeTrabaja(config, rol), config.paths.tmp, 'progreso.log');
-	const leido = lineasDesde(existsSync(log) ? readFileSync(log) : Buffer.alloc(0), desde);
+	const leido = lineasDelRol(existsSync(log) ? readFileSync(log) : Buffer.alloc(0), rol, desde);
 	return { datos: { rol, ...leido }, texto: leido.lineas.map((l) => `${l}\n`).join('') };
 }
 
@@ -331,7 +346,7 @@ export const HERRAMIENTAS: Herramienta[] = [
 	},
 	{
 		nombre: 'progreso',
-		descripcion: 'Las líneas del progreso.log del rol desde el cursor desde (bytes); devuelve el cursor siguiente.',
+		descripcion: 'Las líneas del rol en el progreso.log, sin las de otros roles, desde el cursor desde (bytes); devuelve el cursor siguiente.',
 		propiedades: { rol: { type: 'string', description: 'El rol.' }, desde: { type: 'integer', description: 'El cursor de la llamada anterior (0 por defecto).' } },
 		requeridos: ['rol'],
 		...LECTURA,

@@ -161,6 +161,28 @@ describe('mcp: reads', () => {
 		expect(lineasDesde(log, 1000)).toEqual({ lineas: ['10:02 core: tests', '10:09 core: mutación'], cursor: 40, reiniciado: true });
 	});
 
+	it('progreso returns only the lines of the role, and a line that names none goes with the role before it', () => {
+		const lineas = ['10:02 core: tests', '10:04 qa: steps', '10:05 mutate src/a.ts: 1/2 mutantes', '10:06 core: crap', '10:07 mutate src/a.ts: 2/2 mutantes'];
+		const log = `${lineas.join('\n')}\n`;
+		writeFileSync(join(worktree, 'tmp/progreso.log'), log);
+		const hastaMutate = Buffer.byteLength(`${lineas.slice(0, 4).join('\n')}\n`);
+		const leer = (args: Record<string, unknown>) => llamar('progreso', args);
+		const [core, qa, desdeMutate, nadaNuevo, reiniciado] = sesion([leer({ rol: 'core' }), leer({ rol: 'qa' }), leer({ rol: 'core', desde: hastaMutate }), leer({ rol: 'qa', desde: hastaMutate }), leer({ rol: 'qa', desde: 9999 })]).respuestas;
+		const cursor = Buffer.byteLength(log);
+		expect(core.result?.structuredContent).toEqual({ rol: 'core', lineas: [lineas[0], lineas[3], lineas[4]], cursor });
+		expect(core.result?.content?.[0].text).toBe(`${lineas[0]}\n${lineas[3]}\n${lineas[4]}\n`);
+		expect(qa.result?.structuredContent).toEqual({ rol: 'qa', lineas: [lineas[1], lineas[2]], cursor });
+		// The role is known from the lines before the cursor, and the cursor moves past the other roles' lines.
+		expect(desdeMutate.result?.structuredContent).toEqual({ rol: 'core', lineas: [lineas[4]], cursor });
+		expect(nadaNuevo.result?.structuredContent).toEqual({ rol: 'qa', lineas: [], cursor });
+		expect(reiniciado.result?.structuredContent).toEqual({ rol: 'qa', lineas: [lineas[1], lineas[2]], cursor, reiniciado: true });
+	});
+
+	it('progreso gives to no role the lines before the first one that names a role', () => {
+		writeFileSync(join(worktree, 'tmp/progreso.log'), '10:01 mutate src/a.ts: 1/2 mutantes\n10:02 core: tests\n');
+		expect(unaLlamada('progreso', { rol: 'core' }).result?.structuredContent?.lineas).toEqual(['10:02 core: tests']);
+	});
+
 	it('progreso reads the log where the role works', () => {
 		writeFileSync(join(worktree, 'tmp/progreso.log'), '10:02 core: tests\n');
 		writeFileSync(join(principal, 'tmp/progreso.log'), '10:05 analyst: pedido\n');
