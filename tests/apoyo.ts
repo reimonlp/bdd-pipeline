@@ -46,7 +46,8 @@ export function gitConFecha(repo: string, fecha: number | undefined, ...args: st
 		maxBuffer: 64 * 1024 * 1024,
 		env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', ...momento }
 	};
-	const r = spawnSync('git', args, opciones);
+	// A commit starts git's maintenance in the background, and its files in .git/objects vanish while repoNuevo copies the repo.
+	const r = spawnSync('git', ['-c', 'maintenance.auto=false', ...args], opciones);
 	if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
 	return String(r.stdout).trim();
 }
