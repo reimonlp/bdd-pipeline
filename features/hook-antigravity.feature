@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=e403adc75d915a974a0914829b5cffaee0cb89c7e89107a75695462ba7beea33
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-21T18:12:02.903339632Z","feature_name":"hook-antigravity","feature_path":"features/hook-antigravity.feature","background_hash":"8d064b8061bfbeff9776939f955edb78998cffc401820e5dd11ebc2245d99d41","implementation_hash":"sha256:5a6ef05135dbef2e64587725a82400d57edd6c4b748862392a4ddf68465d3461","scenarios":[{"index":6,"name":"hook-antigravity 7","scenario_hash":"c07faf43fedd3f6411a86b024d7150c6c175fd419fe79357fe80fcb5187dd2b7","mutation_count":2,"result":{"Total":2,"Killed":2,"Survived":0,"Errors":0},"tested_at":"2026-12-21T18:12:02.903339632Z"},{"index":7,"name":"hook-antigravity 8","scenario_hash":"42a1e1d838bee5654974ac265ea88b998a2fd90e66ac19f4bd7f4160ba333d0f","mutation_count":1,"result":{"Total":1,"Killed":1,"Survived":0,"Errors":0},"tested_at":"2026-12-21T18:12:02.903339632Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: hook-antigravity
   The Stop hook of each Antigravity role (.agents/hooks/<rol>.json) runs
   «bdd-pipeline hook --agent antigravity --rol <rol>», which reads

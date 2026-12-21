@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=77e9ba48de289ec9a68080f328b0885eedf46fef1d71031b6a4d4e8f29055c65
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-21T18:11:39.071426243Z","feature_name":"hook-opencode","feature_path":"features/hook-opencode.feature","background_hash":"8d064b8061bfbeff9776939f955edb78998cffc401820e5dd11ebc2245d99d41","implementation_hash":"sha256:30c09b1c74f53cd6ee870000e6a6577adfa149ba1d5437ffcd0c8c3d71403451","scenarios":[{"index":4,"name":"hook-opencode 5","scenario_hash":"63b317781a2d38f69c0a860af56b03022eb64d05ef0cc2b68510b60566574b3c","mutation_count":1,"result":{"Total":1,"Killed":1,"Survived":0,"Errors":0},"tested_at":"2026-12-21T18:11:39.071426243Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: hook-opencode
   OpenCode's stop plugin runs this checkout's «bdd-pipeline hook» in the
   project root with { "agent_type": <agent name>, "agent_id": <child session
