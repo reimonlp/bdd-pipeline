@@ -78,7 +78,7 @@ export function main(): number {
 	const adelanto = git(worktree, 'merge', '--ff-only', integration);
 	if (!adelanto.ok) return fallar(`integré ${ramaWorktree} en ${integration}, pero no pude adelantar ${ramaWorktree}: ${adelanto.salida}`);
 	for (const archivo of ['paquete-actual', 'base-de-feature', REABIERTO]) rmSync(join(worktree, config.paths.tmp, archivo), { force: true });
-	if (leer(join(principal, anotado)) === paquete) rmSync(join(principal, anotado), { force: true });
+	if (leer(join(principal, anotado)) === paquete) rmSync(join(principal, anotado));
 	const sha = git(principal, 'rev-parse', '--short', 'HEAD').salida;
 	const commits = commitsDesde(principal, antes);
 	console.log([`SYNC ${feature}: ${integration} y ${ramaWorktree} en ${sha}`, `Commits integrados (${commits.length}):`, ...commits.map((c) => `${c.sha} ${c.asunto}`)].join('\n'));

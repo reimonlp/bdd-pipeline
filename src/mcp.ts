@@ -133,12 +133,12 @@ export function seccionDelSpec(texto: string, seccion: string): string | undefin
 	let enCodigo = false;
 	let desde: number | undefined;
 	let nivel = 0;
-	for (let i = 0; i < lineas.length; i++) {
-		if (/^\s*(```|~~~)/.test(lineas[i])) enCodigo = !enCodigo;
-		const titulo = enCodigo ? null : /^(#{1,6})\s+\S/.exec(lineas[i]);
+	for (const [i, linea] of lineas.entries()) {
+		if (/^\s*(```|~~~)/.test(linea)) enCodigo = !enCodigo;
+		const titulo = enCodigo ? null : /^(#{1,6})\s+\S/.exec(linea);
 		if (!titulo) continue;
 		if (desde !== undefined && titulo[1].length <= nivel) return `${lineas.slice(desde, i).join('\n').replace(/\n+$/, '')}\n`;
-		if (desde === undefined && textoDeTitulo(lineas[i]) === buscado) {
+		if (desde === undefined && textoDeTitulo(linea) === buscado) {
 			desde = i;
 			nivel = titulo[1].length;
 		}
@@ -213,13 +213,13 @@ function leerEtas(args: Argumentos): { datos: Record<string, unknown>; texto: st
 }
 
 /** The complete lines of a log from the byte offset `desde`, and the offset after the last one (spec «mcp: reads», the progress cursor). */
-export function lineasDesde(contenido: Buffer, desde: number): { lineas: string[]; cursor: number; reiniciado?: true } {
+export function lineasDesde(contenido: Buffer, desde: number): { lineas: string[]; cursor: number; reiniciado?: boolean } {
 	const reiniciado = desde > contenido.length;
 	const inicio = reiniciado ? 0 : desde;
 	const resto = contenido.subarray(inicio);
 	const fin = resto.lastIndexOf(0x0a);
 	const lineas = fin < 0 ? [] : resto.subarray(0, fin).toString('utf8').split('\n');
-	return { lineas, cursor: fin < 0 ? inicio : inicio + fin + 1, ...(reiniciado ? { reiniciado: true as const } : {}) };
+	return { lineas, cursor: fin < 0 ? inicio : inicio + fin + 1, ...(reiniciado ? { reiniciado: true } : {}) };
 }
 
 function leerProgreso(args: Argumentos): { datos: Record<string, unknown>; texto: string } {

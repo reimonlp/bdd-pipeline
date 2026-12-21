@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { atenderLinea, responder } from '../../src/mcp.ts';
+import { atenderLinea, lineasDesde, responder } from '../../src/mcp.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, repoNuevo } from '../apoyo.ts';
 
 const PAQUETE = 'docs/pipeline/paquetes/mi-feature.md';
@@ -78,6 +78,29 @@ describe('mcp: las tools de acción devuelven lo que imprime la CLI', () => {
 	});
 });
 
+describe('mcp: gates sin feature activa', () => {
+	it('dice que no hay feature activa en vez de una línea vacía', () => {
+		rmSync(join(worktree, 'tmp/paquete-actual'));
+		const [r] = llamadas(principal, ['gates', {}]);
+		expect(r.result?.content?.[0].text).toBe('No hay feature activa en tmp/paquete-actual.\n');
+		expect(r.result?.structuredContent).toEqual({ paquete: null, roles: [] });
+	});
+});
+
+describe('mcp: lecturas, casos límite', () => {
+	it('etas da la ETA de cada rol que status muestra con una', () => {
+		const [estado, etas] = llamadas(principal, ['estado', {}], ['etas', {}]);
+		const datos = estado.result?.structuredContent as { especificacion: { rol: string; eta?: string }[]; implementacion: { rol: string; eta?: string }[] };
+		const conEta = [...datos.especificacion, ...datos.implementacion].filter((l) => l.eta !== undefined).map((l) => [l.rol, l.eta]);
+		expect(conEta).toContainEqual(['core', 'sin historial']);
+		expect(etas.result?.structuredContent?.etaPorRol).toEqual(Object.fromEntries(conEta));
+	});
+
+	it('progreso devuelve una línea vacía al principio del log como línea', () => {
+		expect(lineasDesde(Buffer.from('\nincompleta'), 0)).toEqual({ lineas: [''], cursor: 1 });
+	});
+});
+
 describe('mcp: el protocolo, casos límite', () => {
 	it('solo las lecturas se anuncian de solo lectura', async () => {
 		const { tools } = (await responder('tools/list', {})) as { tools: { name: string; annotations: { readOnlyHint: boolean } }[] };
@@ -105,6 +128,13 @@ describe('mcp: el protocolo, casos límite', () => {
 			expect(r.id).toBe(7);
 			expect(r.result.protocolVersion).toBe('2025-06-18');
 		}
+	});
+
+	it('un parámetro de otro tipo dice qué tipo espera', async () => {
+		const llamada = async (name: string, args: object) => ((await atenderLinea(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }))) as { error: { code: number; message: string } }).error;
+		expect(await llamada('start', { feature: 3 })).toEqual({ code: -32602, message: 'el parámetro feature tiene que ser un texto' });
+		expect(await llamada('paquete', { especificacion: 'si' })).toEqual({ code: -32602, message: 'el parámetro especificacion tiene que ser true o false' });
+		expect(await llamada('etas', { ultimas: 1.5 })).toEqual({ code: -32602, message: 'el parámetro ultimas tiene que ser un entero' });
 	});
 
 	it('un error que no es del protocolo es un error interno -32603', async () => {
