@@ -1,0 +1,180 @@
+Feature: install-agente
+  install --agent installs the pipeline's access (the role agents, the gate
+  at stop and the MCP server's entry) for one agent per run: Claude Code,
+  OpenCode or Antigravity. Without --agent it is install --agent claude. Each
+  agent's files live where that agent looks for them, under the project root,
+  and a run for one agent never reads, writes or deletes another agent's
+  files.
+  The project has the roles analyst, spec-writer and gherkin-writer
+  (specification) and core, acceptance, ui, cleaner, architect, hardener and
+  qa (implementation), with paths.agents ".claude/agents" and the overlay
+  directory "bdd-pipeline/agents".
+  A list of files or path prefixes in a step is comma-separated. «Changed»
+  means written, created or deleted.
+
+  Background:
+    Given a pipeline project that doctor finds healthy
+
+  # install-agente 1
+  Scenario Outline: install-agente 1
+    When I run "bdd-pipeline install" with the options "<opciones>"
+    Then the command exits with code 1
+    And the output has the line "uso: bdd-pipeline install [--agent claude|opencode|antigravity]"
+    And no file of the project or its worktree changed
+
+    Examples:
+      | opciones                       |
+      | --agent                        |
+      | --agent cursor                 |
+      | --agent opencode --agent claude |
+      | --agent claude --agent claude  |
+      | --agent opencode extra         |
+      | --otra                         |
+      | opencode                       |
+
+  # install-agente 2
+  Scenario Outline: install-agente 2
+    When I run "bdd-pipeline install" with the options "<opciones>"
+    Then the command exits with code 0
+    And the output lists, in this order, with "escrito", exactly the files "<archivos>"
+
+    Examples:
+      | opciones             | archivos                                                                                                                                                                                                                                                                                       |
+      | --agent claude       | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
+      | --agent opencode     | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json |
+      | --agent antigravity  | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/mcp_config.json |
+
+  # install-agente 3
+  Scenario Outline: install-agente 3
+    Given "bdd-pipeline <antes>" has already run once
+    When I run "bdd-pipeline <despues>"
+    Then the command exits with code 0
+    And the output lists, in this order, with "sin cambios", exactly the files "<archivos>"
+    And no file of the project or its worktree changed
+
+    Examples:
+      | antes                         | despues                       | archivos                                                                                                                                                                                                                                                                                       |
+      | install                       | install --agent claude        | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
+      | install --agent claude        | install                       | .claude/agents/analyst.md, .claude/agents/spec-writer.md, .claude/agents/gherkin-writer.md, .claude/agents/core.md, .claude/agents/acceptance.md, .claude/agents/ui.md, .claude/agents/cleaner.md, .claude/agents/architect.md, .claude/agents/hardener.md, .claude/agents/qa.md, .claude/settings.json, .mcp.json |
+      | install --agent opencode      | install --agent opencode      | .opencode/agents/analyst.md, .opencode/agents/spec-writer.md, .opencode/agents/gherkin-writer.md, .opencode/agents/core.md, .opencode/agents/acceptance.md, .opencode/agents/ui.md, .opencode/agents/cleaner.md, .opencode/agents/architect.md, .opencode/agents/hardener.md, .opencode/agents/qa.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json |
+      | install --agent antigravity   | install --agent antigravity   | .agents/agents/analyst.md, .agents/agents/spec-writer.md, .agents/agents/gherkin-writer.md, .agents/agents/core.md, .agents/agents/acceptance.md, .agents/agents/ui.md, .agents/agents/cleaner.md, .agents/agents/architect.md, .agents/agents/hardener.md, .agents/agents/qa.md, .agents/mcp_config.json |
+
+  # install-agente 4
+  Scenario Outline: install-agente 4
+    Given the files "<ajenos>" each contain "{ roto"
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 0
+    And the command changed only files under "<propios>"
+
+    Examples:
+      | agente      | ajenos                                                                                                                          | propios          |
+      | opencode    | .claude/agents/core.md, .claude/settings.json, .mcp.json, .agents/agents/core.md, .agents/mcp_config.json, .agents/hooks.json   | .opencode/       |
+      | antigravity | .claude/agents/core.md, .claude/settings.json, .mcp.json, .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json | .agents/         |
+      | claude      | .opencode/agents/core.md, .opencode/plugins/bdd-pipeline.ts, .opencode/opencode.json, .agents/agents/core.md, .agents/mcp_config.json, .agents/hooks.json | .claude/, .mcp.json |
+
+  # install-agente 5
+  Scenario Outline: install-agente 5
+    Given the config's "paths.agents" is "agentes"
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 0
+    And the frontmatter of "<archivo>" has "name" set to "core"
+    And "agentes" does not exist
+
+    Examples:
+      | agente      | archivo                  |
+      | opencode    | .opencode/agents/core.md |
+      | antigravity | .agents/agents/core.md   |
+
+  # install-agente 6
+  Scenario Outline: install-agente 6
+    When I run "bdd-pipeline install --agent <agente>" from the subdirectory "docs"
+    Then the command exits with code 0
+    And the command changed only files under "<propios>"
+    And "docs/<propios>" does not exist
+
+    Examples:
+      | agente      | propios    |
+      | opencode    | .opencode/ |
+      | antigravity | .agents/   |
+
+  # install-agente 7
+  Scenario Outline: install-agente 7
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 0
+    And "AGENTS.md" does not exist
+    And "GEMINI.md" does not exist
+    And ".agents/rules" does not exist
+
+    Examples:
+      | agente      |
+      | claude      |
+      | opencode    |
+      | antigravity |
+
+  # install-agente 8
+  Scenario: install-agente 8
+    When I run "bdd-pipeline init" with the options "--force --install"
+    Then the command exits with code 0
+    And ".opencode" does not exist
+    And ".agents" does not exist
+
+  # install-agente 9
+  Scenario Outline: install-agente 9
+    Given the config has no "agents.roles.qa"
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 1
+    And the output has the line "bdd-pipeline: agents.roles no tiene qa (model y effort)"
+    And no file of the project or its worktree changed
+
+    Examples:
+      | agente      |
+      | opencode    |
+      | antigravity |
+
+  # install-agente 10
+  Scenario Outline: install-agente 10
+    Given the file "bdd-pipeline/agents/qa.md" contains "texto suelto"
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 1
+    And the output has a line starting with "bdd-pipeline: bdd-pipeline/agents/qa.md tiene texto fuera de un slot"
+    And no file of the project or its worktree changed
+
+    Examples:
+      | agente      |
+      | opencode    |
+      | antigravity |
+
+  # install-agente 11
+  Scenario Outline: install-agente 11
+    Given "bdd-pipeline install" has already run once
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 0
+    And the frontmatter of "<archivo>" has "name" set to "<rol>"
+    And the frontmatter of "<archivo>" has the same "description" as ".claude/agents/<rol>.md"
+    And the body of "<archivo>" is the body of ".claude/agents/<rol>.md"
+
+    Examples:
+      | agente      | rol            | archivo                            |
+      | opencode    | analyst        | .opencode/agents/analyst.md        |
+      | opencode    | core           | .opencode/agents/core.md           |
+      | antigravity | gherkin-writer | .agents/agents/gherkin-writer.md   |
+      | antigravity | qa             | .agents/agents/qa.md               |
+
+  # install-agente 12
+  Scenario Outline: install-agente 12
+    When I run "bdd-pipeline install" with the options "--agent <agente>"
+    Then the command exits with code 0
+    And the role agent "<archivo>" denies exactly the bdd-pipeline tools "next, skip, reopen, merge, audit, doctor, start, sync" and restricts no other tool
+
+    Examples:
+      | agente      | archivo                          |
+      | opencode    | .opencode/agents/analyst.md      |
+      | opencode    | .opencode/agents/gherkin-writer.md |
+      | opencode    | .opencode/agents/core.md         |
+      | opencode    | .opencode/agents/acceptance.md   |
+      | opencode    | .opencode/agents/qa.md           |
+      | antigravity | .agents/agents/analyst.md        |
+      | antigravity | .agents/agents/gherkin-writer.md |
+      | antigravity | .agents/agents/core.md           |
+      | antigravity | .agents/agents/acceptance.md     |
+      | antigravity | .agents/agents/qa.md             |

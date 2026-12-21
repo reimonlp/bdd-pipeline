@@ -1,0 +1,5 @@
+install-agente
+install-opencode
+install-antigravity
+hook-opencode
+hook-antigravity

@@ -102,16 +102,128 @@ Analyst decisions after the answers:
 
 ## Artifacts
 
+- Gherkin: `features/install-agente.feature` (S1, S2, S3, S4, S5, S6, S7, S8, S11, S12, S13, S14, S15, S16, S17, S18, S19, S21, S25, S34, S36), `features/install-opencode.feature` (S9, S10, S11, S12, S13, S18, S20, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33), `features/install-antigravity.feature` (S9, S10, S11, S12, S13, S19, S20, S34, S35, S36, S37, S38, S39), `features/hook-opencode.feature` (S40, S41, S42, S43, S44, S45, S46, S47, S49, S50, S51, S53, S54, S55), `features/hook-antigravity.feature` (S40, S41, S42, S43, S44, S45, S46, S48, S49, S52)
+- User decision received by the gherkin-writer from the orchestrator (2026-12-21), written into the scenarios before the spec-writer records it in `docs/spec.md` and `## Decisions` (it supersedes the parts of S9, S12, S16-S19, S28, S38, S39, S41-S44, S47, S48 and S52 noted below):
+  - Verified on agy 1.4.12: the `Stop` stdin carries `executionNum`, `terminationReason`, `error`, `fullyIdle` and the common fields (`conversationId`, `workspacePaths`, `transcriptPath`, `artifactDirectoryPath`, `modelName`, `lastUserInput`); none names the agent that stopped. Stdout `{"decision":"continue","reason":"…"}`, `reason` injected as a system message.
+  - Antigravity's gate at stop goes in each role's file: a `Stop` hook in the frontmatter (`hooks`) of `.agents/agents/<rol>.md`, with the role fixed in the command (`<launcher> hook --agent antigravity --rol <rol>`). `.agents/hooks.json` is not written (nor read). That a subagent's `Stop` fires at its own stop is not documented: a known limit.
+  - OpenCode's plugin: the npm package is `@opencode-ai/plugin`, and the V1 form needs no import (`export const X = async ({ client, $ }) => ({ event: async ({ event }) => {…} })`, event `session.idle` with `properties.sessionID`, a child session has `parentID`, a user message has `agent`). The scenarios fix no import and no plugin form.
+- `install-agente`: the usage, `--agent claude` as today, each agent's file list and order, a second run, independence (another agent's files, even invalid, are neither read nor changed), where the files live (not `paths.agents`, not the current directory), no rules file, `init --install`, the render/check before any write, the role agents' shared frontmatter and body, the role access in OpenCode and Antigravity.
+- `install-opencode`: the agent frontmatter and model translation, the MCP entry and file (`.json`/`.jsonc`, root files untouched, invalid JSON), the plugin's launcher, wholly-ours files, no `package.json`.
+- `install-antigravity`: the agent frontmatter and model tier, the `Stop` hook in each role file (command, launcher, `timeout`, no `statusMessage`), no `.agents/hooks.json`, the MCP entry, nothing under the home.
+- `hook-opencode`: `bdd-pipeline hook` called as the plugin calls it (`agent_type`, `agent_id`, no transcript, no `CLAUDE_PROJECT_DIR`): block, green, not a role, the working interval, the lock text.
+- `hook-antigravity`: `bdd-pipeline hook --agent antigravity --rol <rol>` with a `Stop` payload: block (`decision`/`reason` on stdout, exit 0), green, not a role, a specification role, `hook.maxBlocks`, no change since the block, fresh QUESTION/BLOCKED report, the lock text, `hook.gateMinutes`, the working interval.
+- Conventions (in each feature's description): `{dir}` the scenario's project directory; «the launcher under test»; «the HOME of the run»; JSON values in steps compare as data; `{env:HOME}` is literal text (not expanded by the steps); comma-separated lists. A value holding `"` (JSON) lives in an Examples cell.
+- Readings the scenarios fix (no decision covers them):
+  - «Another agent's files» for `install-agente 4` include `.agents/hooks.json` for every agent (after the new decision it is nobody's file of ours, so no run touches it).
+  - `install --agent X` run from a subdirectory writes at the project root (install-agente 6, S7 «under the project root (the config's directory)»).
+  - With `.opencode/opencode.json` present, `.opencode/opencode.jsonc` is not read, even if it is not valid JSON (install-opencode 9).
+  - The Antigravity tier rule matches substrings of the id in the stated order: `gemini-3-pro-flash` gives `pro` (install-antigravity 2).
+  - `hook --agent antigravity --rol <name>` with a name outside the chain passes like a non-role in Claude (hook-antigravity 3).
+  - Whether to block or let stop, Antigravity's hook always exits 0 (S52).
+- Left open on purpose: Antigravity's frontmatter mechanism for denying tools and the shape of its `hooks` field (the steps ask for «denies exactly …» and «the Stop hook in the frontmatter»); how OpenCode's permissions name an MCP tool; how Antigravity's launcher avoids the user name under the home (only that the file does not contain the HOME of the run); the progress-log wording beyond `gate OK, permitiendo cierre del rol` (today's text, «unchanged»); the plugin's code.
+- Not covered by a scenario: the plugin's own logic (it acts only on `session.idle` of a child session, reads its agent name, sends the text with the SDK): OpenCode is not in the test environment, so S41's OpenCode half, S51's «sends the text as a message» and the main session going idle (S54) have no scenario beyond the hook call they make; S15 (`next`'s `Firma:` unchanged: the existing next tests); S16's `doctor` half (existing doctor tests); S53 (known limits: docs; `next` still requires the green gate: next-gate-verde); S55 (docs, written by core in the same commit, CLAUDE.md).
+- QA: no `qa/` procedure. This repository is a CLI with no UI and `qa` is not in its chain; the scenarios drive the CLI end to end.
+
 ### Traceability (@s ↔ test)
 
+- S1: install-agente «install-agente 12»
+- S2: install-agente «install-agente 2, install-agente 3»
+- S3: install-agente «install-agente 8»
+- S4: install-agente «install-agente 2»
+- S5: install-agente «install-agente 1, install-agente 2, install-agente 3»
+- S6: install-agente «install-agente 2, install-agente 3»
+- S7: install-agente «install-agente 5, install-agente 6»
+- S8: install-agente «install-agente 4»
+- S9: install-opencode «install-opencode 6, install-opencode 7, install-opencode 8, install-opencode 10»; install-antigravity «install-antigravity 11, install-antigravity 12» (`.agents/hooks.json` is no longer written: install-antigravity 7, install-antigravity 8)
+- S10: install-opencode «install-opencode 14»; install-antigravity «install-antigravity 13»
+- S11: install-agente «install-agente 9, install-agente 10»; install-opencode «install-opencode 10»; install-antigravity «install-antigravity 12»
+- S12: install-agente «install-agente 2, install-agente 3»; install-opencode «install-opencode 7, install-opencode 8, install-opencode 9»; install-antigravity «install-antigravity 11»
+- S13: install-agente «install-agente 9, install-agente 11»; install-opencode «install-opencode 1, install-opencode 3»; install-antigravity «install-antigravity 1»
+- S14: install-agente «install-agente 7»
+- S15: install-agente «no scenario: `next` is unchanged, covered by the existing next tests»
+- S16: install-agente «install-agente 8 (init); doctor: no scenario, the existing doctor tests»
+- S17: install-agente «install-agente 2, install-agente 3»
+- S18: install-agente «install-agente 2»; install-opencode «install-opencode 4»
+- S19: install-agente «install-agente 2»; install-antigravity «install-antigravity 3, install-antigravity 7» (stop wiring in each role file, per the new decision)
+- S20: install-opencode «install-opencode 4, install-opencode 5, install-opencode 12, install-opencode 13»; install-antigravity «install-antigravity 3, install-antigravity 4, install-antigravity 9, install-antigravity 10»
+- S21: install-agente «install-agente 1, install-agente 2, install-agente 3, install-agente 4»
+- S22: install-opencode «install-opencode 1, install-opencode 4»
+- S23: install-opencode «install-opencode 1, install-opencode 3»
+- S24: install-opencode «install-opencode 2»
+- S25: install-agente «install-agente 12»; install-opencode «install-opencode 1»
+- S26: install-opencode «install-opencode 4, install-opencode 5»
+- S27: install-opencode «install-opencode 6, install-opencode 7, install-opencode 8, install-opencode 9, install-opencode 10, install-opencode 11»
+- S28: install-opencode «install-opencode 12, install-opencode 13, install-opencode 14, install-opencode 15» (form and import not fixed, per the new decision)
+- S29: install-opencode «install-opencode 2»
+- S30: install-opencode «install-opencode 2»
+- S31: install-opencode «install-opencode 2»
+- S32: install-opencode «install-opencode 3»
+- S33: install-opencode «install-opencode 1, install-opencode 2, install-opencode 4, install-opencode 5»
+- S34: install-antigravity «install-antigravity 1, install-antigravity 3»; install-agente «install-agente 11»
+- S35: install-antigravity «install-antigravity 2»
+- S36: install-agente «install-agente 12»
+- S37: install-antigravity «install-antigravity 9, install-antigravity 10, install-antigravity 11, install-antigravity 12»
+- S38: install-antigravity «install-antigravity 3, install-antigravity 4, install-antigravity 5, install-antigravity 6, install-antigravity 7, install-antigravity 8» (the hook moved to the role files, per the new decision)
+- S39: install-antigravity «install-antigravity 2, install-antigravity 3»
+- S40: hook-opencode «hook-opencode 1, hook-opencode 2»; hook-antigravity «hook-antigravity 1, hook-antigravity 2»
+- S41: hook-antigravity «hook-antigravity 1, hook-antigravity 2»; OpenCode's idle child session: no scenario (the plugin's logic, see Artifacts)
+- S42: hook-opencode «hook-opencode 3»; hook-antigravity «hook-antigravity 3, hook-antigravity 4»
+- S43: hook-opencode «hook-opencode 3»; hook-antigravity «hook-antigravity 3»
+- S44: hook-opencode «hook-opencode 1, hook-opencode 2»; hook-antigravity «hook-antigravity 1, hook-antigravity 2»
+- S45: hook-opencode «hook-opencode 5»; hook-antigravity «hook-antigravity 4, hook-antigravity 5, hook-antigravity 6, hook-antigravity 7, hook-antigravity 8, hook-antigravity 9»
+- S46: hook-opencode «hook-opencode 4»; hook-antigravity «hook-antigravity 10»
+- S47: hook-opencode «hook-opencode 1, hook-opencode 2, hook-opencode 3»
+- S48: hook-antigravity «hook-antigravity 1, hook-antigravity 2, hook-antigravity 3»
+- S49: hook-opencode «hook-opencode 1, hook-opencode 5»; hook-antigravity «hook-antigravity 1, hook-antigravity 8»
+- S50: hook-opencode «hook-opencode 1, hook-opencode 2»
+- S51: hook-opencode «hook-opencode 1, hook-opencode 2 (the hook's exit code and stderr the plugin reads; the message itself: no scenario)»
+- S52: hook-antigravity «hook-antigravity 1, hook-antigravity 2, hook-antigravity 8»
+- S53: hook-opencode «no scenario: known limits (docs); `next` still requires the green gate (next-gate-verde)»
+- S54: hook-opencode «hook-opencode 1, hook-opencode 2, hook-opencode 3»
+- S55: hook-opencode «no scenario: the docs, written by core in the same commit (CLAUDE.md)»
+
 ## core
-Allowed edits:
+**Allowed edits**: `src/install.ts`, `src/hook.ts`, `src/config.ts`, `tests/install.test.ts`, `tests/hook.test.ts`, `tests/apoyo.ts`, `docs/commands.md`, `docs/orchestration.md`, `README.md`, `README.es.md`
+
+**Visible behavior**:
+- `install [--agent claude|opencode|antigravity]`: no `--agent` is `claude`, byte for byte today's run; usage errors exit 1 with `uso: bdd-pipeline install [--agent claude|opencode|antigravity]` and write nothing. One agent's files per run, at the project root, never reading or touching another agent's (`.agents/hooks.json` included).
+- OpenCode: `.opencode/agents/<rol>.md` (frontmatter exactly `name`, `description`, `mode: subagent`, `model` when the translation gives one, `permissions` denying the eight action tools and nothing else; Claude's body), `.opencode/plugins/bdd-pipeline.ts` (written whole; launcher relative to the home or absolute; no `package.json`; its form per the new decision: no import is required), `.opencode/opencode.json` (or `.jsonc` when only it exists) with `mcp.servers.bdd-pipeline` exactly `{ "type": "local", "command": [<launcher>, "mcp"] }`, `{env:HOME}/…` under the home.
+- Antigravity (new decision in Artifacts): `.agents/agents/<rol>.md` with `name`, `description`, `model` tier, the denied tools, and exactly one hook in the frontmatter, for `Stop`: `<launcher> hook --agent antigravity --rol <rol>`, `timeout` = `hook.timeout` when set, no `statusMessage`; `.agents/mcp_config.json` `mcpServers.bdd-pipeline` `{ "command": <launcher>, "args": ["mcp"] }` without the HOME under the home; no `.agents/hooks.json`, nothing in `~/.gemini`. Output: the ten agents then `.agents/mcp_config.json`.
+- `hook --agent antigravity --rol <rol>`: reads the `Stop` payload (agent id = `conversationId`), same rule as Claude's hook for a role of the chain, nothing for another name; may stop: prints nothing, exit 0; must go on: stdout only `{"decision":"continue","reason":<the text Claude's hook would print on stderr>}`, exit 0.
+- `hook` without `--agent`, as OpenCode's plugin calls it (`agent_type`, `agent_id`, no transcript, run in the project root without `CLAUDE_PROJECT_DIR`): unchanged.
+
+**Rules**:
+- The new decision in Artifacts overrides S38/S39's `.agents/hooks.json` and S28's V2 form/import; the spec-writer updates `docs/spec.md` after this commit. If `docs/spec.md` still disagrees when you start, follow the decision and say so.
+- Every file of the run is rendered and checked before the first write (install-agente 9, 10, install-opencode 10, install-antigravity 12).
+- Docs (S55, CLAUDE.md): `install` and `hook` entries in `docs/commands.md` (the `--agent` option, each agent's files, `--rol`, the known limits), `install`'s row in `README.md` and `README.es.md`, `docs/orchestration.md`. No new config key.
 
 ## acceptance
-Allowed edits:
+**Allowed edits**: `acceptance/steps/`, `acceptance/equivalence.ts`
+
+**Features to connect**: `features/install-agente.feature`, `features/install-opencode.feature`, `features/install-antigravity.feature`, `features/hook-opencode.feature`, `features/hook-antigravity.feature`
+
+**New steps** (quoted values are captures; lists are comma-separated; JSON cells compare as data; `{dir}` expands, `{env:HOME}` does not):
+- `When I run "bdd-pipeline install" with the options "<opciones>" and HOME set to the directory of the launcher under test`, `… and HOME set to a directory that does not hold the launcher under test` (a fresh empty directory), `… and HOME set to the parent of the launcher's directory`: snapshot as `correr` does; remember the run's HOME.
+- `Given the files "<archivos>" each contain "<texto>"`; `Given the config has no "<clave>"` (dotted key removed, kept through later config rewrites as `the config's …` does).
+- `Then the output lists, in this order, with "<estado>", exactly the files "<archivos>"`: the non-empty output lines are exactly `<estado> <archivo>` for each file, in order.
+- `Then the command changed only files under "<prefijos>"`: every file of the project written, created or deleted since the snapshot starts with one of the prefixes.
+- Frontmatter (the YAML block between the first two `---` lines): `Then the frontmatter of "<archivo>" has exactly the keys "<claves>"`, `… has "<clave>" set to "<valor>"`, `… has no "<clave>"`, `… has the same "<clave>" as "<otro>"`; `Then the body of "<archivo>" is the body of "<otro>"` (the text after the frontmatter).
+- `Then the role agent "<archivo>" denies exactly the bdd-pipeline tools "<tools>" and restricts no other tool`: `.opencode/…` reads `permissions` (one `effect: deny` entry per tool, as core names an MCP tool for OpenCode, no other entry); `.agents/…` reads Antigravity's frontmatter mechanism core chose.
+- `Then the frontmatter of "<archivo>" declares exactly one hook, for the event "Stop"`; `Then the Stop hook in the frontmatter of "<archivo>" runs "<argumentos>" with the absolute path of the launcher under test` (command = absolute launcher, a space, the arguments); `… runs "<argumentos>" with a launcher that does not contain the HOME of the run` (the command ends with ` <argumentos>`); `… has the timeout "<n>"` (a number); `… has no "<campo>"`.
+- `Then "<archivo>" declares the local OpenCode server "bdd-pipeline" with the command "<comando>"` (the entry at `mcp.servers.bdd-pipeline` is exactly `{ "type": "local", "command": <comando> }`) and `… with the absolute path of the launcher under test and the arguments "mcp"`.
+- `Then the JSON of "<archivo>" has "<valor>" at "<ruta>"` (dotted path of keys).
+- `Then the text of "<archivo>" does not contain the HOME of the run`, `… contains the launcher's path relative to the HOME of the run`, `… contains the absolute path of the launcher under test`; `Then nothing was written under the HOME of the run`.
+- Hook runs (on the eta-registro world: worktree, package, gate steps; snapshot before each, as `correr` does):
+  - `the OpenCode plugin runs the hook for the agent "<agente>" in the child session "<sesion>"`: `bdd-pipeline hook` in the project root, stdin `{"agent_type": <agente>, "agent_id": <sesion>}`, no `CLAUDE_PROJECT_DIR`, no `BDD_PIPELINE_CONFIG`.
+  - `Antigravity's Stop hook of the role file "<rol>" runs in the conversation "<conversacion>"`: `bdd-pipeline hook --agent antigravity --rol <rol>` in the project root, stdin a `Stop` payload (`conversationId` = the conversation, `executionNum`, `terminationReason: "NO_TOOL_CALL"`, `fullyIdle: true`, `workspacePaths` = [project], …), same env as above.
+  - Used also as Given/And before the When: a stop that already happened (its result is not asserted there).
+- `Then the error output has a line containing "<texto>"` (stderr only); `Then the command prints on stdout only a JSON object with "decision" set to "continue" and a "reason" that contains "<texto>"` (stdout is one JSON object with exactly those two keys).
+- `Then the worktree's timing record has a stop of <rol> by the agent "<id>" with the state "<estado>"` and `Then the last stop of <rol> by the agent "<id>" in the worktree's timing record starts where the previous one ended` (`tmp/tiempos.jsonl` of the worktree: `tipo: parada`, `rol`, `agente`, `estado`, `inicio`, `fin`).
+- `Then the worktree's "<ruta>" has a line containing "<texto>"`.
+- `Given <rol> reported STATUS: <estado> after its last commit`: writes `tmp/reporte-<rol>.txt` in the role's checkout with `STATUS: <estado>`, its mtime pushed after the commit (as `stops with STATUS: QUESTION` does), without running a hook.
 
 ## ui
-Allowed edits:
+**Allowed edits**:
 
 ## Log
 
