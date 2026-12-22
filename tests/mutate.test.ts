@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
 import { comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
@@ -364,7 +365,8 @@ if (esMayor(10, 5) !== true) process.exit(1);
 				"  ✗ src/calc.js:8  retorno ('return x >= 0;' -> 'return undefined;')"
 			]);
 			const inicios = readFileSync(log(), 'utf8').split('\n').filter((l) => l.startsWith('inicio'));
-			expect(inicios).toHaveLength(7);
+			// The baseline, the six mutants, and the suite once without a mutant in a copy.
+			expect(inicios).toHaveLength(8);
 			expect(inicios.every((l) => l.endsWith(suma))).toBe(true);
 			const lugares = new Set(inicios.slice(1).map((l) => l.split(' ')[1]));
 			expect(lugares.size).toBe(2);
@@ -743,9 +745,10 @@ exit 0
 			const r = conRunner('src/math.js', '--test-command', 'vitest run --project unit');
 
 			expect(r.codigo).toBe(0);
-			// 1 baseline (full) + 2 mutants (each killed in phase 1 by tests/math.test.js, no fallback to full suite).
+			// 1 baseline (full) + 2 mutants (each killed in phase 1 by tests/math.test.js, no fallback to full suite) + that test once without a mutant.
 			expect(llamadas()).toEqual([
 				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/math.test.js',
 				'run --bail 1 --project unit tests/math.test.js',
 				'run --bail 1 --project unit tests/math.test.js'
 			]);
@@ -761,10 +764,11 @@ exit 0
 			const r = conRunner('src/math.js', '--test-command', 'vitest run --project unit');
 
 			expect(r.codigo).toBe(0);
-			// 1 baseline + mutant 1 full suite (discovers FAIL tests/integracion.test.js) + mutant 2 fast phase only!
+			// 1 baseline + mutant 1 full suite (discovers FAIL tests/integracion.test.js) + mutant 2 fast phase only, and that once without a mutant.
 			expect(llamadas()).toEqual([
 				'run --bail 1 --project unit',
 				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/integracion.test.js',
 				'run --bail 1 --project unit tests/integracion.test.js'
 			]);
 		});
@@ -779,13 +783,335 @@ exit 0
 
 			expect(r.codigo).toBe(1);
 			// Mutant 1 (> -> >=): passes fast test, falls back to full suite, survives.
-			// Mutant 2 (return undefined): killed in fast test.
+			// Mutant 2 (return undefined): killed in fast test, which then runs once without a mutant.
 			expect(llamadas()).toEqual([
 				'run --bail 1 --project unit',
 				'run --bail 1 --project unit tests/compare.test.js',
 				'run --bail 1 --project unit',
+				'run --bail 1 --project unit tests/compare.test.js',
 				'run --bail 1 --project unit tests/compare.test.js'
 			]);
+		});
+	});
+
+	describe('a failure counts only when the same run passes without the mutant', () => {
+		const llamadas = () => readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
+		const ORIGINAL = 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n';
+		/** A vitest in `ruta` that logs its arguments and refuses, as the real one, a test file taken for an environment. */
+		function vitestFalso(ruta = 'bin/vitest', antes = ''): void {
+			mkdirSync(dirname(join(proyecto, ruta)), { recursive: true });
+			writeFileSync(
+				join(proyecto, ruta),
+				`#!/bin/bash
+echo "$@" >> ${join(proyecto, 'args')}
+${antes}
+case "$*" in *"--environment tests/"*) echo "Cannot find package"; exit 1 ;; esac
+archivos=()
+for arg in "$@"; do [ -f "$arg" ] && archivos+=("$arg"); done
+[ \${#archivos[@]} -eq 0 ] && archivos=(tests/*.test.js)
+for t in "\${archivos[@]}"; do node "$t" || { echo " FAIL  $t"; exit 1; }; done
+`
+			);
+			chmodSync(join(proyecto, ruta), 0o755);
+		}
+		function proyectoConTest(test: string, nombre = 'math'): void {
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/math.js'), ORIGINAL);
+			writeFileSync(join(proyecto, `tests/${nombre}.test.js`), `const { sumar } = require('../src/math.js');\n${test}\n`);
+		}
+		// `+` -> `-` survives: 2 + 0 is 2 - 0. The other mutant returns undefined.
+		const DEBIL = 'if (sumar(2, 0) !== 2) process.exit(1);';
+		const conRunner = (...args: string[]) => runMutateCon({ PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` }, 'src/math.js', ...args);
+
+		it.each([[[]], [['--skip-baseline']]])('a quick probe that fails on its own is dropped, and the suite decides (%s)', (extra) => {
+			vitestFalso();
+			proyectoConTest(DEBIL);
+
+			const r = conRunner(...extra, '--test-command', 'vitest run --environment node');
+
+			expect(r.stdout).toContain('Muertos (killed):  1\nVivos (survived):  1');
+			expect(r.codigo).toBe(1);
+			const sonda = 'run --bail 1 --environment tests/math.test.js';
+			// The probe runs with the first mutant and once without it, and never again.
+			expect(llamadas().filter((l) => l === sonda)).toHaveLength(2);
+			expect(r.stdout).toContain('bdd-pipeline mutate: descarté «vitest run --bail 1 --environment tests/math.test.js»: falla también sin mutantes\n');
+			expect(readFileSync(join(proyecto, 'src/math.js'), 'utf8')).toBe(ORIGINAL);
+		});
+
+		it.each([[[]], [['--skip-baseline']]])('a command broken by the stop flag runs as written (%s)', (extra) => {
+			vitestFalso('mi app/vitest');
+			proyectoConTest(DEBIL);
+
+			const r = conRunner(...extra, '--test-command', 'timeout 60 "./mi app/vitest" run');
+
+			expect(r.stdout).toContain('Muertos (killed):  1\nVivos (survived):  1');
+			expect(r.codigo).toBe(1);
+			expect(new Set(llamadas())).toEqual(new Set(['run']));
+			expect(r.stdout).toContain('bdd-pipeline mutate: descarté «timeout 60 "./mi app/vitest --bail 1" run»: falla también sin mutantes\n');
+		});
+
+		it('a test file that fails when it runs alone kills no mutant by itself', () => {
+			vitestFalso('bin/vitest', 'case "$*" in *tests/*) rm -f hecho ;; *) touch hecho ;; esac');
+			proyectoConTest(`if (!require('node:fs').existsSync('hecho')) process.exit(1);\n${DEBIL}`);
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.stdout).toContain('Muertos (killed):  1\nVivos (survived):  1');
+			expect(r.codigo).toBe(1);
+		});
+
+		it('a good probe is checked once, and the mutants it kills count', () => {
+			vitestFalso();
+			proyectoConTest('if (sumar(2, 1) !== 3) process.exit(1);');
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain('descarté');
+			expect(llamadas()).toEqual(['run --bail 1', 'run --bail 1 tests/math.test.js', 'run --bail 1 tests/math.test.js', 'run --bail 1 tests/math.test.js']);
+		});
+
+		it('names the first command it dropped and counts the rest', () => {
+			vitestFalso();
+			proyectoConTest('if (sumar(2, 1) !== 3) process.exit(1);', 'uno');
+			proyectoConTest('', 'math');
+
+			const r = conRunner('--test-command', 'vitest run --environment node');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('bdd-pipeline mutate: descarté «vitest run --bail 1 --environment tests/math.test.js» y 1 más: fallan también sin mutantes\n');
+		});
+
+		it('a suite in red is not run twice when the runner names the test that fails', () => {
+			vitestFalso();
+			proyectoConTest('process.exit(1);');
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('la suite falla sin mutantes (exit 1): no hay nada que medir');
+			expect(llamadas()).toEqual(['run --bail 1']);
+		});
+
+		it('a suite in red as written too has nothing to measure', () => {
+			vitestFalso('mi app/vitest');
+			proyectoConTest('process.exit(1);');
+
+			const r = conRunner('--test-command', 'timeout 60 "./mi app/vitest" run');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('la suite falla sin mutantes');
+			// The reason of the command as written, not that of the flag.
+			expect(r.stderr).toContain('FAIL  tests/math.test.js');
+			expect(r.stdout).not.toContain('descarté');
+			expect(llamadas()).toEqual(['run']);
+		});
+
+		it('without a baseline, a suite in red measures nothing, with the flag or as written', () => {
+			vitestFalso();
+			proyectoConTest('console.log("el motivo"); process.exit(1);');
+
+			const r = conRunner('--skip-baseline', '--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('bdd-pipeline mutate: la suite falla sin mutantes (exit 1): no hay nada que medir; restauré src/math.js\nel motivo\n');
+			expect(r.stdout).not.toContain('descarté');
+			expect(r.stdout).not.toContain('Total mutantes');
+			expect(readFileSync(join(proyecto, 'src/math.js'), 'utf8')).toBe(ORIGINAL);
+			expect(llamadas()).toContain('run');
+		});
+
+		it('a kill recorded by a version that did not check it runs again', () => {
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+			vitestFalso();
+			proyectoConTest('if (sumar(2, 1) !== 3) process.exit(1);');
+			const muertos = join(proyecto, 'tmp/mutantes-muertos.json');
+			const comando = 'vitest run --bail 1';
+			const bloque = 'function sumar(a, b) {\n\treturn a + b;\n}';
+			const vieja = createHash('sha256').update(JSON.stringify(['src/math.js', comando, bloque, 1, 10, '+', '-', 'aritmética'])).digest('hex');
+			writeFileSync(muertos, JSON.stringify([vieja]));
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain('Ya muertos en una corrida anterior');
+			expect(conRunner('--test-command', 'vitest run').stdout).toContain('Ya muertos en una corrida anterior: 2');
+		});
+
+		it('a signal that cuts the run of a mutant ends everything, with no run to check it', () => {
+			vitestFalso('bin/vitest', 'case "$*" in *tests/*) kill -TERM $$ ;; esac');
+			proyectoConTest(DEBIL);
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(143);
+			expect(r.stderr).toContain('interrumpido por SIGTERM; restauré src/math.js');
+			expect(llamadas()).toEqual(['run --bail 1', 'run --bail 1 tests/math.test.js']);
+		});
+
+		it('with two related files, tries the other one before the whole suite', () => {
+			vitestFalso();
+			proyectoConTest('', 'math');
+			writeFileSync(
+				join(proyecto, 'src/math.js'),
+				'function uno(a, b) {\n\treturn a + b;\n}\nfunction dos(a, b) {\n\treturn a + b;\n}\nmodule.exports = { uno, dos };\n'
+			);
+			writeFileSync(join(proyecto, 'tests/math.test.js'), `if (require('../src/math.js').uno(2, 1) !== 3) process.exit(1);\n`);
+			writeFileSync(join(proyecto, 'tests/math.spec.js'), `if (require('../src/math.js').dos(2, 1) !== 3) process.exit(1);\n`);
+
+			const r = conRunner('--test-command', 'vitest run');
+
+			expect(r.stdout).toContain('Muertos (killed):  4\nVivos (survived):  0');
+			// The whole suite runs only as the baseline.
+			expect(llamadas().filter((l) => l === 'run --bail 1')).toHaveLength(1);
+		});
+
+		it.each([
+			['vitest run', []],
+			['vitest run', ['--skip-baseline']],
+			['node test.js', []],
+			['node test.js', ['--skip-baseline']]
+		])('a suite that passes in the project and fails in the copies of --workers measures nothing: %s %s', (comando, extra) => {
+			vitestFalso();
+			// A nested ignored folder does not reach the copies.
+			mkdirSync(join(proyecto, 'src/generado'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/generado/datos.js'), '');
+			proyectoConTest(`require('../src/generado/datos.js');\n${DEBIL}`);
+			writeFileSync(join(proyecto, 'test.js'), `require('./tests/math.test.js');\n`);
+			writeFileSync(join(proyecto, '.gitignore'), 'args\nsrc/generado/\n');
+			git(proyecto, 'init', '-q');
+			git(proyecto, 'add', '-A');
+			git(proyecto, 'commit', '-q', '-m', 'base');
+
+			const r = conRunner('--workers', '2', '--fresh', '--since', git(proyecto, 'hash-object', '-t', 'tree', '/dev/null'), ...extra, '--test-command', comando);
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('bdd-pipeline mutate: la suite falla sin mutantes en una copia de --workers (exit 1): no hay nada que medir; restauré src/math.js\n');
+			expect(r.stderr).toContain('MODULE_NOT_FOUND');
+			expect(r.stdout).not.toContain('Total mutantes');
+		});
+
+		it('a --timeout the suite does not fit in measures nothing', () => {
+			proyectoConTest(`${DEBIL}\nsetTimeout(() => {}, 1_500);`);
+
+			const r = conRunner('--timeout', '500ms', '--test-command', 'node tests/math.test.js');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('la suite falla sin mutantes (pasó el --timeout): no hay nada que medir');
+			expect(r.stdout).not.toContain('Total mutantes');
+		});
+
+		it('each worker checks in its own copy, once among all', () => {
+			vitestFalso();
+			proyectoConTest(DEBIL);
+			writeFileSync(join(proyecto, 'src/math.js'), `${ORIGINAL}function restar(a, b) {\n\treturn a - b;\n}\nmodule.exports.restar = restar;\n`);
+			writeFileSync(join(proyecto, '.gitignore'), 'args\n');
+			git(proyecto, 'init', '-q');
+			git(proyecto, 'add', '-A');
+			git(proyecto, 'commit', '-q', '-m', 'base');
+
+			const r = conRunner('--workers', '2', '--fresh', '--since', git(proyecto, 'hash-object', '-t', 'tree', '/dev/null'), '--test-command', 'vitest run --environment node');
+
+			expect(r.stdout).toContain('Muertos (killed):  1\nVivos (survived):  3');
+			// Up to one failed run per worker with a mutant, and only one without it.
+			expect(llamadas().filter((l) => l.includes('--environment tests/')).length).toBeLessThanOrEqual(3);
+			expect(git(proyecto, 'status', '--porcelain')).toBe('');
+		});
+
+		describe('--runner vitest', () => {
+			function proyectoVitest(test: string): void {
+				symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+				writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+				mkdirSync(join(proyecto, 'tests'), { recursive: true });
+				writeFileSync(join(proyecto, 'src/math.ts'), 'export function sumar(a: number, b: number): number {\n\treturn a + b;\n}\n');
+				writeFileSync(join(proyecto, 'tests/math.test.ts'), `import * as math from '../src/math.ts';\nconst { doble, sumar } = math as Record<string, (...n: number[]) => number>;\n${test}`);
+			}
+
+			it('with two related files, tries both before a file that is not related', () => {
+				proyectoVitest(`import { expect, it } from 'vitest';\nit('doble', () => expect(doble(3)).toBe(6));\n`);
+				writeFileSync(
+					join(proyecto, 'src/math.ts'),
+					'export function doble(a: number): number {\n\treturn a * 2;\n}\nexport function sumar(a: number, b: number): number {\n\treturn a + b;\n}\n'
+				);
+				writeFileSync(join(proyecto, 'tests/math.spec.ts'), `import { expect, it } from 'vitest';\nimport { sumar } from '../src/math.ts';\nit('suma', () => expect(sumar(2, 1)).toBe(3));\n`);
+				const otro = join(proyecto, 'otro.log');
+				writeFileSync(join(proyecto, 'tests/otro.test.ts'), `import { writeFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('otro', () => writeFileSync(${JSON.stringify(otro)}, ''));\n`);
+
+				const r = runMutate('src/math.ts', '--runner', 'vitest', '--skip-baseline', '--test-command', 'npx vitest run');
+
+				expect(r.stdout).toContain('Muertos (killed):  4\nVivos (survived):  0');
+				expect(existsSync(otro)).toBe(false);
+			});
+
+			it.each([[[]], [['--skip-baseline']]])('the files left fail without the others: the whole suite decides (%s)', (extra) => {
+				proyectoVitest(`import { expect, it } from 'vitest';\nit('suma', () => expect(sumar(2, 0)).toBe(2));\n`);
+				// As a coverage threshold does: a run with fewer files than the whole suite fails.
+				writeFileSync(
+					join(proyecto, 'vitest.config.ts'),
+					`import { writeFileSync } from 'node:fs';
+import { defineConfig } from 'vitest/config';
+import { BaseSequencer, type TestSpecification } from 'vitest/node';
+class Anota extends BaseSequencer {
+	async sort(archivos: TestSpecification[]) {
+		writeFileSync('cuantos', String(archivos.length));
+		return super.sort(archivos);
+	}
+}
+export default defineConfig({ test: { sequence: { sequencer: Anota } } });
+`
+				);
+				writeFileSync(join(proyecto, 'tests/zeta.test.ts'), `import { readFileSync } from 'node:fs';\nimport { expect, it } from 'vitest';\nit('todos', () => expect(readFileSync('cuantos', 'utf8')).toBe('2'));\n`);
+
+				const r = runMutate('src/math.ts', '--runner', 'vitest', ...extra, '--test-command', 'npx vitest run');
+
+				expect(r.stdout).toContain('Muertos (killed):  1\nVivos (survived):  1');
+				expect(r.codigo).toBe(1);
+			});
+
+			it('without a baseline, a test that passes alone in a file in red kills nothing', () => {
+				proyectoVitest(`import { expect, it } from 'vitest';
+const vistos: string[] = [];
+it('ensucia', () => { vistos.push('x'); });
+it('espera limpio', () => { expect(vistos).toEqual([]); expect(sumar(2, 0)).toBe(2); });
+`);
+
+				const r = runMutate('src/math.ts', '--runner', 'vitest', '--skip-baseline', '--test-command', 'npx vitest run');
+
+				expect(r.codigo).toBe(1);
+				expect(r.stderr).toContain('la suite falla sin mutantes (tests/math.test.ts): no hay nada que medir');
+				expect(r.stdout).not.toContain('Total mutantes');
+			});
+
+			it('without a baseline, a suite that already fails in it measures nothing', () => {
+				// The command has `--globals`, which this runner does not pass on: every test fails, with or without a mutant.
+				proyectoVitest(`it('suma', () => { expect(sumar(2, 1)).toBe(3); });\n`);
+
+				const r = runMutate('src/math.ts', '--runner', 'vitest', '--skip-baseline', '--test-command', 'npx vitest run --globals');
+
+				expect(r.codigo).toBe(1);
+				expect(r.stderr).toContain('bdd-pipeline mutate: la suite falla sin mutantes (tests/math.test.ts): no hay nada que medir; restauré src/math.ts');
+				expect(r.stdout).not.toContain('MUTACIÓN OK');
+				expect(readFileSync(join(proyecto, 'src/math.ts'), 'utf8')).toContain('return a + b;');
+			});
+
+			it.each([[[]], [['--skip-baseline']]])('a test that needs the one before it kills no mutant alone (%s)', (extra) => {
+				proyectoVitest(`import { expect, it } from 'vitest';
+let listo = false;
+it('prepara', () => { listo = true; });
+it('usa lo anterior', () => { expect(listo).toBe(true); expect(doble(2)).toBe(4); expect(sumar(2, 0)).toBe(2); });
+`);
+				writeFileSync(
+					join(proyecto, 'src/math.ts'),
+					'export function doble(a: number): number {\n\treturn a * 2;\n}\nexport function sumar(a: number, b: number): number {\n\treturn a + b;\n}\n'
+				);
+
+				const r = runMutate('src/math.ts', '--runner', 'vitest', '--fresh', ...extra, '--test-command', 'npx vitest run');
+				const proceso = runMutate('src/math.ts', '--fresh', '--test-command', 'npx vitest run');
+
+				const resultado = (t: string) => t.slice(t.indexOf('Total mutantes'));
+				expect(resultado(r.stdout)).toBe(resultado(proceso.stdout));
+				expect(r.stdout).toContain("aritmética ('+' -> '-')");
+			});
 		});
 	});
 
@@ -877,8 +1203,8 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 			const r = runMutateCon({ TMPDIR: temporal }, 'src/a.js', 'src/b.js', '--workers', '2', '--test-command', 'node test.js');
 
 			expect(r.codigo).toBe(0);
-			// 1 shared baseline + 2 mutants of a.js + 2 mutants of b.js = 5 runs total.
-			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(5);
+			// 1 shared baseline + 2 mutants of a.js + 2 mutants of b.js + 1 without a mutant in a copy = 6 runs total.
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(6);
 			expect(r.stdout).toContain('Total mutantes:    4');
 			expect(r.stdout).toContain('Muertos (killed):  4');
 			expect(r.stdout).toContain('MUTACIÓN OK');
@@ -1000,8 +1326,11 @@ exit 0
 			expect(r.codigo).toBe(0);
 			const llamadas = readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
 			// Mutant 1 runs `vitest related`, catches FAIL tests/indirecto.test.js; mutant 2 runs tests/indirecto.test.js directly.
+			// Each of the two commands runs once more, without a mutant.
 			expect(llamadas).toEqual([
 				'related src/logica.js --run --bail 1 --project unit --passWithNoTests',
+				'related src/logica.js --run --bail 1 --project unit --passWithNoTests',
+				'run --bail 1 --project unit tests/indirecto.test.js',
 				'run --bail 1 --project unit tests/indirecto.test.js'
 			]);
 		});
@@ -1084,11 +1413,11 @@ describe('suite', () => {
 			const r = runMutate('src/calc.ts', '--runner', 'vitest', '--skip-baseline', '--test-command', 'npx vitest run');
 
 			expect(r.codigo).toBe(0);
-			// 3 mutants (+ -> -, * -> /, return -> void): mutant 1 runs both tests (1 line in primero.log);
-			// mutants 2 and 3 are killed in Phase 0 by 'segundo mata calc' alone, so 'primero' never runs again!
+			// 3 mutants (+ -> -, * -> /, return -> void): mutant 1 runs both tests, and they run once more without it (2 lines in
+			// primero.log); mutants 2 and 3 are killed in Phase 0 by 'segundo mata calc' alone, so 'primero' never runs again!
 			expect(r.stdout).toContain('Muertos (killed):  3');
 			const vecesPrimero = readFileSync(contador, 'utf8').trimEnd().split('\n').length;
-			expect(vecesPrimero).toBe(1);
+			expect(vecesPrimero).toBe(2);
 		});
 	});
 

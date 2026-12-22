@@ -583,6 +583,9 @@ function escribirVersion(ruta: string, contenido: string): void {
 	}
 }
 
+/** Up when a recorded kill can no longer be trusted. 2: a failure counts only when the same run passes without the mutant. */
+const VERSION_MUERTOS = 2;
+
 /**
  * A killed mutant's fingerprint and its enclosing top-level block key (for per-block killer persistence).
  * Lines added elsewhere in the file move it without changing either key; any edit to its block does.
@@ -606,7 +609,7 @@ function huellasYBloques(codigo: string, archivo: string, comando: string): { hu
 		huella: (m) => {
 			const inicio = inicios[m.linea - 1];
 			return createHash('sha256')
-				.update(JSON.stringify([archivo, comando, textoDe(inicio), m.linea - 1 - inicio, m.col, m.original, m.reemplazo, m.etiqueta]))
+				.update(JSON.stringify([VERSION_MUERTOS, archivo, comando, textoDe(inicio), m.linea - 1 - inicio, m.col, m.original, m.reemplazo, m.etiqueta]))
 				.digest('hex');
 		},
 		bloque: (linea) => {
@@ -654,6 +657,13 @@ interface Corrida {
 	fallidoTest?: string;
 	vacio?: boolean;
 }
+
+const fallo = (c: Corrida): boolean => c.timeout === true || c.status !== 0;
+
+const ultimasLineas = (salida: string): string => salida.trimEnd().split('\n').slice(-20).join('\n');
+
+/** The key a run of `--runner vitest` is remembered by; without arguments, the whole suite. */
+const claveDeTests = (filtros?: string[], excluir?: string[], test?: string): string => JSON.stringify([filtros, excluir, test]);
 
 class ClienteVitestWorker {
 	private hijo: ChildProcess | undefined;
@@ -1073,7 +1083,7 @@ export async function main(args: string[]): Promise<number> {
 			sobrevivientes.push({ objetivoIdx, archivoRel: objetivo.archivoRel, indice: item.indice, mutante: item.mutante, sinCobertura: true });
 		}
 	});
-	let corte: { codigo: number; motivo: string; archivoRel: string } | undefined;
+	let corte: { codigo: number; motivo: string; archivoRel: string; salida?: string } | undefined;
 	const limite = plazo();
 	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
 	const ignorar = () => {};
@@ -1156,6 +1166,11 @@ export async function main(args: string[]): Promise<number> {
 
 		let base: Corrida | undefined;
 		let limiteMutanteMs = timeoutMs;
+		// What the runs that failed with a mutant do without it. A command built here can be wrong (an option it does not
+		// know, a path it cut), and a test may not pass alone: such a run fails with every mutant, and kills none.
+		const sinMutante = new Map<string, Promise<Corrida>>();
+		const descartados: string[] = [];
+		let comandoEntero = testCommand;
 		const lugares: { dir: string; raizCopia?: string; vitest?: ClienteVitestWorker }[] = [{ dir: cwd }];
 		const objetivosRelAlCwd = objetivos.map((o) => relative(cwd, o.rutaAbs));
 
@@ -1193,20 +1208,29 @@ export async function main(args: string[]): Promise<number> {
 				else if (base.status !== 0) {
 					await restoInicios.catch(() => {});
 					console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
-					if (base.salida) console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
+					if (base.salida) console.error(ultimasLineas(base.salida));
 					return 1;
 				}
 				limiteMutanteMs ??= Math.max(30_000, base.duracionMs * 5);
+				if (base.duracionMs <= limiteMutanteMs) sinMutante.set(claveDeTests(), Promise.resolve(base));
 			}
 			await restoInicios;
 		} else {
 			// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
 			// With every mutant already killed there is nothing to measure, so the suite does not run either.
 			base = skipBaseline || sinTiempo(limite) || trabajos.length === 0 ? undefined : await correrComando(cwd, testCommand);
+			// When no test is named as the one that failed, the stop flag may have broken the command: try it as written.
+			if (base && !base.senal && fallo(base) && testCommand !== comandoEscrito && !extraerTestFallido(base.salida, cwd)) {
+				base = await correrComando(cwd, comandoEscrito);
+				if (!fallo(base)) {
+					comandoEntero = comandoEscrito;
+					descartados.push(testCommand);
+				}
+			}
 			if (base?.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
 			else if (base && base.status !== 0) {
 				console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
-				console.error(base.salida.trimEnd().split('\n').slice(-20).join('\n'));
+				console.error(ultimasLineas(base.salida));
 				return 1;
 			}
 			limiteMutanteMs = timeoutMs ?? (base ? Math.max(30_000, base.duracionMs * 5) : undefined);
@@ -1214,6 +1238,12 @@ export async function main(args: string[]): Promise<number> {
 			if (workers > 1 && !corte && !sinTiempo(limite) && trabajos.length > 1) {
 				copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined, noCompartir);
 				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
+			}
+			// What passed in the project may fail in a copy of it, so there nothing is known beforehand.
+			if (!copias) {
+				if (base && base.duracionMs <= (limiteMutanteMs ?? Infinity)) sinMutante.set(comandoEntero, Promise.resolve(base));
+				// Without a baseline, a command with nothing added to it is taken at its word: --skip-baseline vouches for it.
+				else if (skipBaseline && testCommand === comandoEscrito) sinMutante.set(comandoEscrito, Promise.resolve({ status: 0, salida: '', duracionMs: 0 }));
 			}
 		}
 
@@ -1243,8 +1273,32 @@ export async function main(args: string[]): Promise<number> {
 					if (modificado && modificado.ruta !== archivoEnLugar) restaurarModificado();
 					if (!lugar.raizCopia) registrarSiCambia(objetivo);
 
-					escribirVersion(archivoEnLugar, aplicarMutante(objetivo.original, mutante));
+					const mutado = aplicarMutante(objetivo.original, mutante);
+					escribirVersion(archivoEnLugar, mutado);
 					modificado = { objetivo, ruta: archivoEnLugar };
+					let roja: Corrida | undefined;
+					/**
+					 * Runs `correr` on the mutant, and the first time it fails, once among all the workers, on the original file.
+					 * Undefined when it fails there too: it says nothing about the mutant, and it never runs again.
+					 */
+					const intentar = async (clave: string, correr: () => Promise<Corrida>): Promise<Corrida | undefined> => {
+						const previa = await sinMutante.get(clave);
+						if (previa && fallo(previa)) {
+							roja = previa;
+							return previa.senal ? previa : undefined;
+						}
+						const intento = await correr();
+						if (previa || intento.senal || !fallo(intento)) return intento;
+						let prueba = sinMutante.get(clave);
+						if (!prueba) {
+							escribirVersion(archivoEnLugar, objetivo.original);
+							prueba = correr().finally(() => escribirVersion(archivoEnLugar, mutado));
+							sinMutante.set(clave, prueba);
+						}
+						roja = await prueba;
+						if (roja.senal) return roja;
+						return fallo(roja) ? undefined : intento;
+					};
 
 					const claveBloque = objetivo.bloque(mutante.linea);
 					const asesinoPrevio =
@@ -1261,42 +1315,28 @@ export async function main(args: string[]): Promise<number> {
 								asesinosSucios = true;
 							}
 						};
-						// Phase 0: re-run only the single test case that killed a mutant in this block/file (~10x-30x faster).
-						if (asesinoPrevio?.archivo && asesinoPrevio.test) {
-							const intento0 = await lugar.vitest.correr(archivoEnLugar, [asesinoPrevio.archivo], undefined, limiteMutanteMs, asesinoPrevio.test);
-							if (intento0.senal || intento0.timeout || intento0.status !== 0) {
-								r = intento0;
-								registrarAsesino(intento0);
-							}
-						}
-						// Phase 1: killer file or related specs without test-name filter.
+						const vitest = lugar.vitest;
+						const intentarTests = async (filtros?: string[], excluir?: string[], test?: string) => {
+							const intento = await intentar(claveDeTests(filtros, excluir, test), () => vitest.correr(archivoEnLugar, filtros, excluir, limiteMutanteMs, test));
+							if (intento && fallo(intento)) registrarAsesino(intento);
+							return intento;
+						};
 						const probados: string[] = [];
-						const fase1 = asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados;
-						if (!r && fase1.length > 0) {
-							probados.push(...fase1);
-							const intento = await lugar.vitest.correr(archivoEnLugar, fase1, undefined, limiteMutanteMs);
-							if (intento.senal || intento.timeout || intento.status !== 0) {
-								r = intento;
-								registrarAsesino(intento);
-							}
-						}
+						const probar = async (filtros: string[], test?: string) => {
+							if (r || filtros.length === 0) return;
+							const intento = await intentarTests(filtros, undefined, test);
+							if (intento && fallo(intento)) r = intento;
+							else if (intento && !test) probados.push(...filtros);
+						};
+						// Phase 0: re-run only the single test case that killed a mutant in this block/file (~10x-30x faster).
+						if (asesinoPrevio?.archivo && asesinoPrevio.test) await probar([asesinoPrevio.archivo], asesinoPrevio.test);
+						// Phase 1: killer file or related specs without test-name filter.
+						await probar(asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados);
 						// Phase 1.5: remaining related specs not yet executed when Phase 1 probed only the killer file.
-						if (!r && asesinoPrevio?.archivo) {
-							const otrosRel = objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo);
-							if (otrosRel.length > 0) {
-								probados.push(...otrosRel);
-								const intento15 = await lugar.vitest.correr(archivoEnLugar, otrosRel, undefined, limiteMutanteMs);
-								if (intento15.senal || intento15.timeout || intento15.status !== 0) {
-									r = intento15;
-									registrarAsesino(intento15);
-								}
-							}
-						}
-						// Phase 2: remaining specs not already executed in Phase 1 / 1.5.
-						if (!r) {
-							r = await lugar.vitest.correr(archivoEnLugar, undefined, probados.length > 0 ? probados : undefined, limiteMutanteMs);
-							if (!r.senal && !r.timeout && r.status !== 0) registrarAsesino(r);
-						}
+						if (asesinoPrevio?.archivo) await probar(objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo));
+						// Phase 2: remaining specs not already executed in Phase 1 / 1.5, or the whole suite when they cannot run without those.
+						if (!r && probados.length > 0) r = await intentarTests(undefined, probados);
+						if (!r) r = await intentarTests();
 					} else {
 						// Two-phase execution: try the block/last killer, stem-matching test file(s), or vitest related first; fall back to the full suite on green.
 						const registrarAsesinoCmd = (salida: string) => {
@@ -1307,34 +1347,41 @@ export async function main(args: string[]): Promise<number> {
 								asesinosSucios = true;
 							}
 						};
-						const rapidos = asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados;
-						const rapido =
-							comandoRapido(testCommand, rapidos) ??
-							(usarRelated ? comandoRelacionados(testCommand, relative(cwd, objetivo.rutaAbs)) : undefined);
-						if (rapido) {
-							const intento = await correrComando(lugar.dir, rapido, limiteMutanteMs);
-							if (intento.senal || intento.timeout || intento.status !== 0) {
-								r = intento;
-								if (!intento.senal && !intento.timeout) registrarAsesinoCmd(intento.salida);
-							}
-						}
-						if (!r && asesinoPrevio?.archivo) {
-							const otrosRel = objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo);
-							const cmdOtros = comandoRapido(testCommand, otrosRel);
-							if (cmdOtros) {
-								const intento15 = await correrComando(lugar.dir, cmdOtros, limiteMutanteMs);
-								if (intento15.senal || intento15.timeout || intento15.status !== 0) {
-									r = intento15;
-									if (!intento15.senal && !intento15.timeout) registrarAsesinoCmd(intento15.salida);
-								}
-							}
-						}
+						const intentarComando = async (cmd: string) => {
+							const intento = await intentar(cmd, () => correrComando(lugar.dir, cmd, limiteMutanteMs));
+							if (!intento && !descartados.includes(cmd)) descartados.push(cmd);
+							if (intento && fallo(intento) && !intento.senal && !intento.timeout) registrarAsesinoCmd(intento.salida);
+							return intento;
+						};
+						const probar = async (cmd: string | undefined) => {
+							const intento = r || cmd === undefined ? undefined : await intentarComando(cmd);
+							if (intento && fallo(intento)) r = intento;
+						};
+						await probar(
+							comandoRapido(comandoEntero, asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados) ??
+								(usarRelated ? comandoRelacionados(comandoEntero, relative(cwd, objetivo.rutaAbs)) : undefined)
+						);
+						if (asesinoPrevio?.archivo) await probar(comandoRapido(comandoEntero, objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo)));
 						if (!r) {
-							r = await correrComando(lugar.dir, testCommand, limiteMutanteMs);
-							if (!r.senal && !r.timeout && r.status !== 0) registrarAsesinoCmd(r.salida);
+							const entero = comandoEntero;
+							r = await intentarComando(entero);
+							if (!r && entero !== comandoEscrito) {
+								comandoEntero = comandoEscrito;
+								r = await intentarComando(comandoEscrito);
+							}
 						}
 					}
 
+					if (!r) {
+						restaurarModificado();
+						corte ??= {
+							codigo: 1,
+							motivo: `la suite falla sin mutantes${lugar.raizCopia ? ' en una copia de --workers' : ''} (${roja?.fallidoArchivo ?? (roja?.timeout ? 'pasó el --timeout' : `exit ${roja?.status}`)}): no hay nada que medir`,
+							archivoRel: objetivo.archivoRel,
+							salida: roja?.salida
+						};
+						return;
+					}
 					if (r.senal) {
 						restaurarModificado();
 						corte ??= interrumpido(r.senal, objetivo.archivoRel);
@@ -1342,7 +1389,7 @@ export async function main(args: string[]): Promise<number> {
 					}
 					hechosTotales++;
 					objetivo.hechos++;
-					if (r.timeout || r.status !== 0) {
+					if (fallo(r)) {
 						muertos++;
 						objetivo.muertos++;
 						process.stdout.write(r.timeout ? 'T' : '.');
@@ -1364,6 +1411,10 @@ export async function main(args: string[]): Promise<number> {
 		};
 		await Promise.all(lugares.map(trabajar));
 		console.log('\n');
+		if (descartados.length > 0 && !descartados.includes(comandoEscrito)) {
+			const resto = descartados.length - 1;
+			console.log(`bdd-pipeline mutate: descarté «${descartados[0]}»${resto > 0 ? ` y ${resto} más: fallan` : ': falla'} también sin mutantes\n`);
+		}
 	} finally {
 		// Restauración GARANTIZADA de todos los archivos originales y volcado atómico de cachés
 		await Promise.all(clientesVitest.map((c) => c.cerrar()));
@@ -1376,6 +1427,7 @@ export async function main(args: string[]): Promise<number> {
 	}
 	if (corte) {
 		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${corte.archivoRel}`);
+		if (corte.salida) console.error(ultimasLineas(corte.salida));
 		return corte.codigo;
 	}
 	sobrevivientes.sort((a, b) => a.objetivoIdx - b.objetivoIdx || a.indice - b.indice);
