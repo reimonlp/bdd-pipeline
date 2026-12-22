@@ -812,6 +812,35 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 			});
 		});
 
+		it.each([
+			['./node_modules/.bin/vitest run', './node_modules/.bin/vitest related src/salto.ts --run --passWithNoTests'],
+			['TZ=UTC ./node_modules/.bin/vitest run --project unit', 'TZ=UTC ./node_modules/.bin/vitest related src/salto.ts --run --project unit --passWithNoTests'],
+			['vitest', 'vitest related src/salto.ts --run --passWithNoTests']
+		])('keeps the path vitest is called by: %s', (comando, relacionado) => {
+			expect(comandoRelacionados(comando, 'src/salto.ts')).toBe(relacionado);
+		});
+
+		it.each(['npm run vitest:unit', 'node node_modules/vitest/vitest.mjs run', 'node scripts/vitest-ci.mjs'])(
+			'builds no related command when vitest is only part of a name: %s',
+			(comando) => {
+				expect(comandoRelacionados(comando, 'src/salto.ts')).toBeUndefined();
+			}
+		);
+
+		it('reports a survivor when vitest is called by its path in node_modules', () => {
+			const bin = join(proyecto, 'node_modules', '.bin');
+			mkdirSync(bin, { recursive: true });
+			writeFileSync(join(bin, 'vitest'), `#!/bin/bash\necho "$@" >> ${join(proyecto, 'args')}\nexit 0\n`);
+			chmodSync(join(bin, 'vitest'), 0o755);
+			writeFileSync(join(proyecto, 'src/logica.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+
+			const r = runMutate('src/logica.js', '--related', '--skip-baseline', '--test-command', './node_modules/.bin/vitest run');
+
+			expect(r.codigo).toBe(1);
+			const llamadas = readFileSync(join(proyecto, 'args'), 'utf8').trimEnd().split('\n');
+			expect(llamadas.slice(0, 2)).toEqual(['related src/logica.js --run --bail 1 --passWithNoTests', 'run --bail 1']);
+		});
+
 		it('runs vitest related in phase 1 when no stem-matched test exists and remembers the killer', () => {
 			const ruta = join(proyecto, 'bin', 'vitest');
 			writeFileSync(

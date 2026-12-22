@@ -401,9 +401,11 @@ export function comandoRapido(testCommand: string, archivosTest: string[]): stri
  */
 export function comandoRelacionados(testCommand: string, archivoRel: string): string | undefined {
 	if (/&&|\|\||[;|<>]/.test(testCommand)) return undefined;
-	const match = /\bvitest(?:\s+run)?\b/.exec(testCommand);
+	// The program is a whole word, with the path it is called by: a command cut in the middle of a path would fail, and
+	// each failure would count as a killed mutant.
+	const match = /((?:^|[\s/])vitest)(?:\s+run)?(?=\s|$)/.exec(testCommand);
 	if (!match) return undefined;
-	const prefijo = testCommand.slice(0, match.index).trimEnd();
+	const programa = testCommand.slice(0, match.index + match[1].length);
 	const resto = testCommand.slice(match.index + match[0].length).trim();
 	const tokens = resto === '' ? [] : resto.match(/'[^']*'|\"[^\"]*\"|\S+/g) ?? [];
 	const flags: string[] = [];
@@ -417,7 +419,7 @@ export function comandoRelacionados(testCommand: string, archivoRel: string): st
 	if (!flags.includes('--run')) flags.unshift('--run');
 	if (!flags.includes('--passWithNoTests')) flags.push('--passWithNoTests');
 	const citado = /[\s'"]/.test(archivoRel) ? JSON.stringify(archivoRel) : archivoRel;
-	return [prefijo, 'vitest', 'related', citado, ...flags].filter(Boolean).join(' ');
+	return [programa, 'related', citado, ...flags].join(' ');
 }
 
 /** Extracts `--project` and `--config`/`-c` options from a Vitest command for the persistent worker. */
