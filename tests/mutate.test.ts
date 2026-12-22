@@ -382,6 +382,17 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(eventos.some((e, i) => e === 'inicio' && eventos[i + 1] === 'inicio')).toBe(true);
 		});
 
+		it('each copy compiles its own Python: it does not share the __pycache__ of the project', () => {
+			repo();
+			writeFileSync(join(proyecto, '.gitignore'), 'node_modules/\ntmp/\nlog\n__pycache__/\n');
+			mkdirSync(join(proyecto, '__pycache__'));
+
+			const r = conWorkers('src/calc.js', '--workers', '2', '--test-command', 'test ! -L __pycache__');
+
+			expect(r.stdout).toContain('Muertos (killed):  0');
+			expect(r.stdout).toContain('Vivos (survived):  6');
+		});
+
 		it('records the kills for the next run, as one worker does', () => {
 			repo();
 			mkdirSync(join(proyecto, 'tmp'));

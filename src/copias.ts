@@ -7,7 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 /**
  * `n` copies of the project in the system's temp dir, for workers that run mutants side by side: what git sees in the
  * working tree (tracked and untracked files, not the ignored ones), plus a link to each top-level ignored entry
- * (node_modules, a virtualenv) except the pipeline's tmp dir. Outside the project, so its own suite never finds them.
+ * (node_modules, a virtualenv) except the pipeline's tmp dir and __pycache__, where one worker would run the mutant
+ * another one compiled. Outside the project, so its own suite never finds them.
  *
  * The first copy clones from `raiz` with COPYFILE_FICLONE (CoW on Btrfs/XFS/APFS, copy fallback elsewhere) so the
  * working tree is never shared by inode. Additional copies hardlink immutable files from the first copy (same FS,
@@ -41,7 +42,7 @@ function llenarCopias(raiz: string, base: string, n: number, excluida: string | 
 	const git = (...args: string[]) => spawnSync('git', args, { cwd: raiz, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean);
 	const candidatos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard');
 	const ignoradas = [...new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory').map((r) => r.split('/')[0]))].filter(
-		(r) => resolve(raiz, r) !== excluida
+		(r) => resolve(raiz, r) !== excluida && r !== '__pycache__'
 	);
 	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
 	const prefijos = [...noCompartir].filter((p) => p.endsWith('/'));

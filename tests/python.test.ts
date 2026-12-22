@@ -1,7 +1,7 @@
 // The `python` preset end to end: generated pytest entrypoints, Gherkin mutation with a Python
 // equivalence module, and code mutation that reads Python.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -239,21 +239,47 @@ describe('mutate on Python', () => {
 		expect(mutar('"""doc"""\na + b')).toEqual(['"""doc"""\na - b']);
 	});
 
-	it.skipIf(!hayPytest)('runs the suite on each mutant even when a compiled copy of the original looks fresh', () => {
-		escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo({ gate: { vars: { testCommand: 'pytest' } } }));
+	// pipx writes `-E` in the scripts it installs, and with it Python ignores every PYTHON* variable.
+	it.skipIf(!hayPytest).each([
+		['pytest', 'pytest'],
+		['a pytest that ignores the environment', 'bash sin-entorno.sh']
+	])('runs the suite on each mutant even when a compiled copy of another version looks fresh: %s', (_, testCommand) => {
 		escribir('suma.py', 'def suma(a, b):\n    return a + b\n');
 		escribir('test_suma.py', 'from suma import suma\n\n\ndef test_suma():\n    assert suma(2, 1) == 3\n');
 		// pyc files are matched by size and mtime in seconds: one dated in the second of every mutant is the worst case.
 		escribir(
 			'conftest.py',
-			'import os\n\nos.utime("suma.py", (1_000_000_000, 1_000_000_000))\n'
+			'import os\nimport sys\n\nos.utime("suma.py", (1_000_000_000, 1_000_000_000))\nopen("sin-entorno.sh", "w").write(f"exec \'{sys.executable}\' -E -m pytest\\n")\n'
 		);
 		expect(pytest().codigo).toBe(0);
+		escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo({ gate: { vars: { testCommand } } }));
 		expect(Math.round(statSync(join(proyecto, 'suma.py')).mtimeMs / 1000)).toBe(1_000_000_000);
 		const r = cli(['mutate', 'suma.py', '--fresh']);
 		expect(r.salida).toMatch(/killed\):\s+2\n/);
 		expect(r.codigo).toBe(0);
 		expect(leer('suma.py')).toBe('def suma(a, b):\n    return a + b\n');
+		// No mutant stays compiled behind the restored file.
+		expect(readdirSync(join(proyecto, '__pycache__')).filter((f) => f.startsWith('suma.'))).toEqual([]);
 		utimesSync(join(proyecto, 'suma.py'), new Date(), new Date());
+	});
+
+	it.skipIf(!hayPytest)('measures and restores the file even when its compiled copy cannot be deleted', () => {
+		escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo({ gate: { vars: { testCommand: 'pytest' } } }));
+		mkdirSync(join(proyecto, 'tmp'));
+		escribir('suma.py', 'def suma(a, b):\n    return a + b\n');
+		escribir('test_suma.py', 'from suma import suma\n\n\ndef test_suma():\n    assert suma(2, 1) == 3\n');
+		expect(pytest().codigo).toBe(0);
+		// A cache that belongs to someone else, such as the root of a container.
+		chmodSync(join(proyecto, '__pycache__'), 0o555);
+		try {
+			const r = cli(['mutate', 'suma.py', '--fresh']);
+			expect(r.salida).toMatch(/killed\):\s+2\n/);
+			expect(r.codigo).toBe(0);
+			expect(leer('suma.py')).toBe('def suma(a, b):\n    return a + b\n');
+			// Without this record the next run does not take the file for one left mutated, and keeps its edits.
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+		} finally {
+			chmodSync(join(proyecto, '__pycache__'), 0o755);
+		}
 	});
 });

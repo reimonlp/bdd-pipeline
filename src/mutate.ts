@@ -540,6 +540,24 @@ interface Asesino {
 }
 
 /**
+ * Writes one version of a mutated file. Python matches a compiled copy by size and mtime in seconds, so a run could take
+ * another version's: each write deletes it. Telling Python to keep none is not enough, since an interpreter started with
+ * -E (pipx writes it in the scripts it installs) ignores the PYTHON* variables.
+ */
+function escribirVersion(ruta: string, contenido: string): void {
+	writeFileSync(ruta, contenido);
+	const cache = join(dirname(ruta), '__pycache__');
+	if (!ruta.endsWith('.py') || !existsSync(cache)) return;
+	try {
+		for (const compilado of readdirSync(cache)) {
+			if (compilado.startsWith(`${basename(ruta, '.py')}.`) && compilado.endsWith('.pyc')) rmSync(join(cache, compilado), { force: true });
+		}
+	} catch {
+		// A cache of another user (root in a container): no run compiles a mutant into it either, and restoring the file must go on.
+	}
+}
+
+/**
  * A killed mutant's fingerprint and its enclosing top-level block key (for per-block killer persistence).
  * Lines added elsewhere in the file move it without changing either key; any edit to its block does.
  */
@@ -1179,7 +1197,7 @@ export async function main(args: string[]): Promise<number> {
 			let modificado: { objetivo: ObjetivoArchivo; ruta: string } | undefined;
 			const restaurarModificado = () => {
 				if (!modificado) return;
-				writeFileSync(modificado.ruta, modificado.objetivo.original);
+				escribirVersion(modificado.ruta, modificado.objetivo.original);
 				modificado = undefined;
 			};
 			try {
@@ -1199,7 +1217,7 @@ export async function main(args: string[]): Promise<number> {
 					if (modificado && modificado.ruta !== archivoEnLugar) restaurarModificado();
 					if (!lugar.raizCopia) registrarSiCambia(objetivo);
 
-					writeFileSync(archivoEnLugar, aplicarMutante(objetivo.original, mutante));
+					escribirVersion(archivoEnLugar, aplicarMutante(objetivo.original, mutante));
 					modificado = { objetivo, ruta: archivoEnLugar };
 
 					const claveBloque = objetivo.bloque(mutante.linea);
@@ -1323,7 +1341,7 @@ export async function main(args: string[]): Promise<number> {
 	} finally {
 		// Restauración GARANTIZADA de todos los archivos originales y volcado atómico de cachés
 		await Promise.all(clientesVitest.map((c) => c.cerrar()));
-		for (const objetivo of objetivos) writeFileSync(objetivo.rutaAbs, objetivo.original);
+		for (const objetivo of objetivos) escribirVersion(objetivo.rutaAbs, objetivo.original);
 		volcarMuertos(true);
 		volcarAsesinos();
 		copias?.borrar();
