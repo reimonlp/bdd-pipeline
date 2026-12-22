@@ -39,9 +39,17 @@ the stable copy, writes `.mcp.json` with the stable launcher
 an agent calls judge with the promoted code, never with the code under change.
 A change to the server reaches the agents when it is promoted.
 
-Promote a commit to the tool only by hand, after its feature closes green on
-`main`. A role never moves the stable copy:
+Every push of `main` promotes the pushed commit: a `PostToolUse` hook in the
+user's `.claude/settings.local.json` moves the stable copy after a `git push`
+that Claude Code runs. After any other push, or when the hook reports nothing,
+do it by hand:
 
 ```sh
-git -C ~/Work/bdd-pipeline-worktrees/stable checkout --detach main
+git fetch origin
+git -C ~/Work/bdd-pipeline-worktrees/stable checkout --detach origin/main
 ```
+
+So the push is the last check of the tool: `.githooks/pre-push` runs the types,
+the tests and the acceptance on the commit before it leaves (`npm ci` installs
+the hook), and CI repeats them on a clean machine. A role never pushes nor
+moves the stable copy.

@@ -16,8 +16,16 @@ jobs:
           cache: npm
       - name: Install babashka
         run: curl -sSfL https://raw.githubusercontent.com/babashka/babashka/master/install | sudo bash -s -- --version 1.13.230
+      # The Gherkin parser (`tools.apsBbEdn`): without it the acceptance fails and the tests that need it are skipped.
+      - name: Install the Acceptance Pipeline Specification
+        run: |
+          git clone -q https://github.com/unclebob/Acceptance-Pipeline-Specification.git ~/Work/vendor/Acceptance-Pipeline-Specification
+          git -C ~/Work/vendor/Acceptance-Pipeline-Specification checkout -q accaa33d503340c56513ef387258f8da929ba902
       # The CLI under test commits in scratch repos; the test helpers set an identity, the CLI inherits this one.
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
       - run: npm ci
       - run: npm run check
       - run: npm test
+      # `npm run acceptance` calls the `bdd-pipeline` on PATH.
+      - run: echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+      - run: npm run acceptance

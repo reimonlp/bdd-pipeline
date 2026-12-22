@@ -1,0 +1,15 @@
+#!/bin/sh
+# A push of main moves the stable copy, which judges every project (docs/self-hosting.md): it runs every check first.
+# Installed by `npm install` (the prepare script sets core.hooksPath).
+while read -r _ sha destino _; do
+	[ "$destino" = refs/heads/main ] || continue
+	# All zeros: the push deletes the branch.
+	[ -n "$(printf %s "$sha" | tr -d 0)" ] || continue
+	if [ "$sha" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
+		echo 'pre-push: main se publica desde un checkout limpio y parado en ese commit: los chequeos corren sobre estos archivos.' >&2
+		exit 1
+	fi
+	# The tests run git in repos of their own: this one's GIT_DIR must not reach them.
+	unset $(git rev-parse --local-env-vars)
+	npm run check </dev/null && npm test </dev/null && npm run acceptance </dev/null || exit 1
+done

@@ -241,7 +241,7 @@ npm test        # bb date-mutation tests, then Vitest
 npm run check   # tsc type check
 ```
 
-CI (`.github/workflows/ci.yml`) runs `npm run check` and `npm test` on every push to `main` and every pull request. The tests that need the APS checkout in `~/Work/vendor` skip themselves in CI, and `npm run acceptance` stays local because it calls the `bdd-pipeline` on `PATH`.
+CI (`.github/workflows/ci.yml`) runs `npm run check`, `npm test` and `npm run acceptance` on every push to `main` and every pull request, with the APS checkout the Gherkin tests need. A push of `main` runs the same three first, on your machine (`.githooks/pre-push`).
 
 ## License
 

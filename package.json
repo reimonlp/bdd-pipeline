@@ -9,6 +9,7 @@
     "bdd-pipeline": "./bdd-pipeline"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "check": "tsc",
     "test": "bb tests/date-mutation.test.clj && vitest run --project unit --project smoke",
     "test:clj": "bb tests/date-mutation.test.clj",

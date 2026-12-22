@@ -5,7 +5,8 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 ## Rules
 
 - **Never edit the stable copy** (`~/Work/bdd-pipeline-worktrees/stable`): it is the tool that judges your work. The code under change is the checkout you work in.
-- The stable copy reads this repo's `bdd-pipeline.config.json`: config that uses a new option or template value lands after promoting stable (`git -C ~/Work/bdd-pipeline-worktrees/stable checkout --detach main`, the user's call).
+- The stable copy reads this repo's `bdd-pipeline.config.json`: config that uses a new option or template value lands in a later push than the code that reads it: every push of `main` promotes stable (`docs/self-hosting.md`).
+- A push of `main` runs the types, the tests and the acceptance first (`.githooks/pre-push`, 3 to 4 minutes): run it in the foreground with a 10-minute timeout, from a clean checkout of that commit.
 - Node 24+ runs the TypeScript directly: no build step, only erasable syntax (`erasableSyntaxOnly`), imports with the `.ts` extension.
 - No new dependencies.
 - Identifiers and the CLI's user-facing messages are in Spanish (`bdd-pipeline: no encontré …`), matching the existing code. Code comments, docs and commit messages are in English.
