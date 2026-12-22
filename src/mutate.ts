@@ -335,15 +335,41 @@ function lineasCambiadas(archivo: string, ref: string, cwd: string): { lineas: S
 	return { lineas };
 }
 
+/**
+ * A runner's name where it is the program: on its own, at the end of a path, by its file (`vitest.mjs`, `jest.js`) or with
+ * a version (`jest@30`). A folder named after it, or a longer name that contains it (`vitest:unit`), is not the runner.
+ */
+const comoPrograma = (nombre: string) => new RegExp(`(?<![\\w.@:=-])${nombre}(?:\\.[cm]?js|@[^\\s'"]+)?(?![\\w/.@:=-])`);
+
 /** Each known runner, the words that invoke it, its stop-at-the-first-failure flag and how that flag may already be written. */
-const CORTES: { runner: RegExp; flag: string; yaEsta: RegExp; aceptaArchivos: boolean }[] = [
-	{ runner: /\bvitest(?:\s+run)?\b/, flag: '--bail 1', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
-	{ runner: /\bjest\b/, flag: '--bail', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
-	{ runner: /\bmocha\b/, flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
-	{ runner: /\bpytest\b/, flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/, aceptaArchivos: true },
-	{ runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/, aceptaArchivos: true },
-	{ runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false }
+const CORTES: { nombre: string; runner: RegExp; flag: string; yaEsta: RegExp; aceptaArchivos: boolean }[] = [
+	{ nombre: 'vitest', runner: comoPrograma('vitest'), flag: '--bail 1', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
+	{ nombre: 'jest', runner: comoPrograma('jest'), flag: '--bail', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
+	{ nombre: 'mocha', runner: comoPrograma('mocha'), flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
+	{ nombre: 'pytest', runner: comoPrograma('pytest'), flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/, aceptaArchivos: true },
+	{ nombre: 'flutter', runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/, aceptaArchivos: true },
+	{ nombre: 'go', runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false }
 ];
+
+/**
+ * The runner a single command calls: the first one named in it, as the names after it are its arguments. `finPrograma` is
+ * where the program ends, with the quote that closes its own path, and `fin` where its words do (`vitest run`). `suelto`
+ * says whether they stand outside any open quote or parenthesis, so the command can be cut there and written anew.
+ */
+function ubicarRunner(comando: string): { corte: (typeof CORTES)[number]; finPrograma: number; fin: number; suelto: boolean } | undefined {
+	const [primero] = CORTES.flatMap((corte) => {
+		const match = corte.runner.exec(comando);
+		return match ? [{ corte, inicio: match.index, fin: match.index + match[0].length }] : [];
+	}).sort((a, b) => a.inicio - b.inicio);
+	if (!primero) return undefined;
+	const { corte } = primero;
+	let finPrograma = primero.fin;
+	// A quote right after the program closes its path, unless it closes the text of a `sh -c`.
+	if (/^['"]/.test(comando.slice(finPrograma)) && !/\s-\w*c\s+(?:'[^']*|"[^"]*)$/.test(comando.slice(0, finPrograma))) finPrograma++;
+	const run = corte.nombre === 'vitest' ? /^\s+run(?![\w/.@:=-])/.exec(comando.slice(finPrograma)) : null;
+	const suelto = !/['"(`]/.test(comando.slice(0, finPrograma).replace(/'[^']*'|"[^"]*"/g, ''));
+	return { corte, finPrograma, fin: finPrograma + (run?.[0].length ?? 0), suelto };
+}
 
 /**
  * The test command with each known runner told to stop at its first failing test: a mutant only needs the suite to
@@ -353,13 +379,11 @@ const CORTES: { runner: RegExp; flag: string; yaEsta: RegExp; aceptaArchivos: bo
 export function conCorteAlPrimerFallo(comando: string): { comando: string; reconocido: boolean } {
 	let reconocido = false;
 	const partes = comando.split(/(\s*(?:&&|\|\||;|\|)\s*)/).map((parte) => {
-		const corte = CORTES.find(({ runner }) => runner.test(parte));
-		if (!corte) return parte;
+		const runner = ubicarRunner(parte);
+		if (!runner) return parte;
 		reconocido = true;
-		if (corte.yaEsta.test(parte)) return parte;
-		const encontrado = corte.runner.exec(parte)!;
-		const fin = encontrado.index + encontrado[0].length;
-		return `${parte.slice(0, fin)} ${corte.flag}${parte.slice(fin)}`;
+		if (runner.corte.yaEsta.test(parte)) return parte;
+		return `${parte.slice(0, runner.fin)} ${runner.corte.flag}${parte.slice(runner.fin)}`;
 	});
 	return { comando: partes.join(''), reconocido };
 }
@@ -370,27 +394,33 @@ const FLAGS_CON_VALOR = new Set([
 	'--testPathPattern', '--testNamePattern', '-t', '-k', '-m', '--timeout', '--maxfail', '--concurrency', '--shard'
 ]);
 
+/** The options written after the runner, each with its value, without the path filters. `--bail` takes a value only when it is a number. */
+function opciones(resto: string): string[] {
+	const tokens = resto.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+	const flags: string[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (!t.startsWith('-')) continue;
+		flags.push(t);
+		const siguiente = tokens[i + 1];
+		if (siguiente !== undefined && FLAGS_CON_VALOR.has(t) && (t !== '--bail' || /^\d+$/.test(siguiente))) flags.push(tokens[++i]);
+	}
+	return flags;
+}
+
 /**
  * Builds a fast probe command targeting specific test files for a known single-command runner, stripping any trailing
- * positional path filters from the full command. Returns undefined for compound commands or unsupported runners.
+ * positional path filters from the full command. Returns undefined for compound commands, unsupported runners or a runner
+ * inside quotes or parentheses, whose end would be lost: the shell would refuse the command, and that counts as a kill.
  */
 export function comandoRapido(testCommand: string, archivosTest: string[]): string | undefined {
 	if (archivosTest.length === 0) return undefined;
 	if (/&&|\|\||[;|<>]/.test(testCommand)) return undefined;
-	const corte = CORTES.find(({ runner, aceptaArchivos }) => aceptaArchivos && runner.test(testCommand));
-	if (!corte) return undefined;
-	const match = corte.runner.exec(testCommand)!;
-	const prefijo = testCommand.slice(0, match.index + match[0].length).trimEnd();
-	const resto = testCommand.slice(match.index + match[0].length).trim();
-	const tokens = resto === '' ? [] : resto.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
-	const flags: string[] = [];
-	for (let i = 0; i < tokens.length; i++) {
-		const t = tokens[i];
-		if (t.startsWith('-')) {
-			flags.push(t);
-			if (!t.includes('=') && FLAGS_CON_VALOR.has(t) && i + 1 < tokens.length) flags.push(tokens[++i]);
-		}
-	}
+	const runner = ubicarRunner(testCommand);
+	if (!runner?.corte.aceptaArchivos || !runner.suelto) return undefined;
+	const prefijo = testCommand.slice(0, runner.fin);
+	const resto = testCommand.slice(runner.fin).trim();
+	const flags = opciones(resto);
 	const citados = archivosTest.map((a) => (/[\s'"]/.test(a) ? JSON.stringify(a) : a));
 	return [prefijo, ...flags, ...citados].join(' ');
 }
@@ -401,21 +431,11 @@ export function comandoRapido(testCommand: string, archivosTest: string[]): stri
  */
 export function comandoRelacionados(testCommand: string, archivoRel: string): string | undefined {
 	if (/&&|\|\||[;|<>]/.test(testCommand)) return undefined;
-	// The program is a whole word, with the path it is called by: a command cut in the middle of a path would fail, and
-	// each failure would count as a killed mutant.
-	const match = /((?:^|[\s/])vitest)(?:\s+run)?(?=\s|$)/.exec(testCommand);
-	if (!match) return undefined;
-	const programa = testCommand.slice(0, match.index + match[1].length);
-	const resto = testCommand.slice(match.index + match[0].length).trim();
-	const tokens = resto === '' ? [] : resto.match(/'[^']*'|\"[^\"]*\"|\S+/g) ?? [];
-	const flags: string[] = [];
-	for (let i = 0; i < tokens.length; i++) {
-		const t = tokens[i];
-		if (t.startsWith('-')) {
-			flags.push(t);
-			if (!t.includes('=') && FLAGS_CON_VALOR.has(t) && i + 1 < tokens.length) flags.push(tokens[++i]);
-		}
-	}
+	const runner = ubicarRunner(testCommand);
+	if (runner?.corte.nombre !== 'vitest' || !runner.suelto) return undefined;
+	const programa = testCommand.slice(0, runner.finPrograma);
+	const resto = testCommand.slice(runner.fin).trim();
+	const flags = opciones(resto);
 	if (!flags.includes('--run')) flags.unshift('--run');
 	if (!flags.includes('--passWithNoTests')) flags.push('--passWithNoTests');
 	const citado = /[\s'"]/.test(archivoRel) ? JSON.stringify(archivoRel) : archivoRel;

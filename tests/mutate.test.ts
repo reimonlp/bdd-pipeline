@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
-import { comandoRelacionados, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
+import { comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -520,6 +520,93 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(r.stdout).not.toContain('no sé cortar');
 		});
 
+		it.each([
+			// By its file in node_modules: the folder has the runner's name too.
+			['node node_modules/vitest/vitest.mjs run src/', 'node node_modules/vitest/vitest.mjs run --bail 1 src/'],
+			['node --experimental-vm-modules node_modules/jest/bin/jest.js src/', 'node --experimental-vm-modules node_modules/jest/bin/jest.js --bail src/'],
+			['node node_modules/mocha/bin/mocha.js', 'node node_modules/mocha/bin/mocha.js --bail'],
+			['./node_modules/.bin/vitest run', './node_modules/.bin/vitest run --bail 1'],
+			// The interpreter lives in a folder named after the runner, as pipx makes it.
+			['/opt/venvs/pytest/bin/python -m pytest -q', '/opt/venvs/pytest/bin/python -m pytest -x -q'],
+			// With a version.
+			['npx vitest@4 run src/', 'npx vitest@4 run --bail 1 src/'],
+			['npx jest@^30.1', 'npx jest@^30.1 --bail'],
+			// Between quotes: the program's own path, or the text a shell runs.
+			['"/home/ana maria/app/node_modules/.bin/vitest" run src/', '"/home/ana maria/app/node_modules/.bin/vitest" run --bail 1 src/'],
+			["'/home/ana maria/app/node_modules/.bin/jest'", "'/home/ana maria/app/node_modules/.bin/jest' --bail"],
+			["sh -c 'npx vitest'", "sh -c 'npx vitest --bail 1'"],
+			['bash -lc "npx jest" ', 'bash -lc "npx jest --bail" '],
+			['(cd web; npx vitest run)', '(cd web; npx vitest run --bail 1)'],
+			// Another runner's name among the arguments.
+			['pytest tests/jest -k mocha', 'pytest -x tests/jest -k mocha'],
+			['pytest tests/vitest/test_a.py', 'pytest -x tests/vitest/test_a.py'],
+			['npx jest --config vitest.config.js', 'npx jest --bail --config vitest.config.js']
+		])('the flag goes after the runner, never inside a path: «%s»', (comando, esperado) => {
+			expect(conCorteAlPrimerFallo(comando)).toEqual({ comando: esperado, reconocido: true });
+		});
+
+		it.each(['npm run vitest:unit', 'npm run test:jest', 'node scripts/vitest-ci.mjs', 'node node_modules/vitest/dist/cli.js run', 'make pytest/all'])(
+			'a name that only contains the runner\'s is not the runner: «%s»',
+			(comando) => {
+				expect(conCorteAlPrimerFallo(comando)).toEqual({ comando, reconocido: false });
+			}
+		);
+
+		it.each([
+			['node node_modules/vitest/vitest.mjs run --bail 1 src/', 'node node_modules/vitest/vitest.mjs run --bail 1 tests/a.test.js'],
+			['"/home/ana maria/.bin/vitest" run --bail 1 src/', '"/home/ana maria/.bin/vitest" run --bail 1 tests/a.test.js'],
+			['/opt/venvs/pytest/bin/python -m pytest -x tests/', '/opt/venvs/pytest/bin/python -m pytest -x tests/a.test.js'],
+			['npx jest --bail tests/', 'npx jest --bail tests/a.test.js'],
+			['npx mocha --bail tests/', 'npx mocha --bail tests/a.test.js'],
+			// Without a number, --bail takes no value: what follows it is another option.
+			['npx jest --bail --config jest.config.js tests/', 'npx jest --bail --config jest.config.js tests/a.test.js'],
+			['npx jest --bail 2 --config jest.config.js', 'npx jest --bail 2 --config jest.config.js tests/a.test.js'],
+			['flutter test --fail-fast test/', 'flutter test --fail-fast tests/a.test.js'],
+			// go tests packages, not files.
+			['go test -failfast ./...', undefined]
+		])('the probe of one test file keeps the program whole: «%s»', (comando, esperado) => {
+			expect(comandoRapido(comando, ['tests/a.test.js'])).toBe(esperado);
+		});
+
+		it.each(['(npx vitest run --bail 1 src/)', "sh -c 'pytest -x tests/'", 'bash -lc "npx jest --bail src/"', 'echo $(npx vitest run --bail 1)'])(
+			'no probe is cut out of quotes or parentheses: «%s»',
+			(comando) => {
+				expect(comandoRapido(comando, ['tests/a.test.js'])).toBeUndefined();
+				expect(comandoRelacionados(comando, 'src/a.js')).toBeUndefined();
+			}
+		);
+
+		it('reports a survivor when the command goes between parentheses', () => {
+			runnerFalso('vitest');
+			sumarConTest();
+			writeFileSync(join(proyecto, 'test.js'), '');
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'tests/math.test.js'), '');
+
+			const r = conRunners('src/math.js', '--skip-baseline', '--test-command', '(vitest run)');
+
+			expect(r.codigo).toBe(1);
+			expect(new Set(llamadas())).toEqual(new Set(['run --bail 1']));
+		});
+
+		it('kills with a runner called by its file, in a folder that also runs on its own', () => {
+			sumarConTest();
+			const paquete = join(proyecto, 'node_modules', 'jest');
+			mkdirSync(join(paquete, 'bin'), { recursive: true });
+			// `node node_modules/jest` runs this and passes: a flag cut into the path made every mutant survive.
+			writeFileSync(join(paquete, 'index.js'), '');
+			writeFileSync(
+				join(paquete, 'bin/jest.js'),
+				`require('node:fs').appendFileSync(${JSON.stringify(join(proyecto, 'args'))}, process.argv.slice(2).join(' ') + '\\n');\nrequire(${JSON.stringify(join(proyecto, 'test.js'))});\n`
+			);
+
+			const r = runMutate('src/math.js', '--test-command', 'node node_modules/jest/bin/jest.js src/');
+
+			expect(r.codigo).toBe(0);
+			expect(llamadas()).toEqual(['--bail src/', '--bail src/', '--bail src/']);
+			expect(r.stdout).not.toContain('no sé cortar');
+		});
+
 		it('a command whose runner it cannot see runs as written and says so once', () => {
 			sumarConTest();
 
@@ -814,14 +901,17 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 
 		it.each([
 			['./node_modules/.bin/vitest run', './node_modules/.bin/vitest related src/salto.ts --run --passWithNoTests'],
+			['node node_modules/vitest/vitest.mjs run', 'node node_modules/vitest/vitest.mjs related src/salto.ts --run --passWithNoTests'],
+			['npx vitest@4 run', 'npx vitest@4 related src/salto.ts --run --passWithNoTests'],
+			['"/home/ana maria/.bin/vitest" run', '"/home/ana maria/.bin/vitest" related src/salto.ts --run --passWithNoTests'],
 			['TZ=UTC ./node_modules/.bin/vitest run --project unit', 'TZ=UTC ./node_modules/.bin/vitest related src/salto.ts --run --project unit --passWithNoTests'],
 			['vitest', 'vitest related src/salto.ts --run --passWithNoTests']
 		])('keeps the path vitest is called by: %s', (comando, relacionado) => {
 			expect(comandoRelacionados(comando, 'src/salto.ts')).toBe(relacionado);
 		});
 
-		it.each(['npm run vitest:unit', 'node node_modules/vitest/vitest.mjs run', 'node scripts/vitest-ci.mjs'])(
-			'builds no related command when vitest is only part of a name: %s',
+		it.each(['npm run vitest:unit', 'node scripts/vitest-ci.mjs', 'pytest tests/vitest'])(
+			'builds no related command when vitest is not the runner: %s',
 			(comando) => {
 				expect(comandoRelacionados(comando, 'src/salto.ts')).toBeUndefined();
 			}
