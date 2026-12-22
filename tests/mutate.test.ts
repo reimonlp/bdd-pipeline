@@ -1041,6 +1041,23 @@ it('mayor', () => expect(mayor(5, 2)).toBe(true));
 			expect(readFileSync(join(proyecto, 'src/calc.ts'), 'utf8')).toBe(original);
 		});
 
+		it.each([[[]], [['--skip-baseline']]])('a test file that failed with one mutant kills no other one when it does not run (%s)', (extra) => {
+			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			for (const nombre of ['uno', 'dos']) {
+				writeFileSync(join(proyecto, `src/${nombre}.ts`), `export function ${nombre}(a: number, b: number): number {\n\treturn a + b;\n}\n`);
+			}
+			writeFileSync(join(proyecto, 'tests/uno.test.ts'), `import { expect, it } from 'vitest';\nimport { uno } from '../src/uno.ts';\nit('uno', () => expect(uno(2, 1)).toBe(3));\n`);
+			writeFileSync(join(proyecto, 'tests/dos.test.ts'), `import { expect, it } from 'vitest';\nimport { dos } from '../src/dos.ts';\nit('dos', () => expect(dos).toBeTypeOf('function'));\n`);
+
+			const r = runMutate('src/uno.ts', 'src/dos.ts', '--runner', 'vitest', ...extra, '--test-command', 'npx vitest run');
+
+			expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  2');
+			expect(r.stdout).not.toContain('src/uno.ts:');
+			expect(r.codigo).toBe(1);
+		});
+
 		it('re-runs only the single killer test case in Phase 0 without re-running earlier tests in the file', () => {
 			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
 			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));

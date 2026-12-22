@@ -75,6 +75,9 @@ async function cargarCreateVitest(cwd: string): Promise<(mode: string, cliOption
 let vitest: VitestLike | undefined;
 let todosSpecs: TestSpecificationLike[] = [];
 const specsPorRuta = new Map<string, TestSpecificationLike[]>();
+let ultimoArchivo: string | undefined;
+/** The modules of earlier runs: Vitest returns them again, the same objects, with the ones it has just run. */
+const deAntes = new WeakSet<TestModuleLike>();
 
 async function iniciar(opciones: OpcionesVitestWorker, objetivos: string[]): Promise<void> {
 	const cwd = process.cwd();
@@ -138,6 +141,9 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 	}
 	const inicio = Date.now();
 	const cwd = process.cwd();
+	// The file mutated before this one is back to its original on disk, but Vite still has the last mutant.
+	if (ultimoArchivo) vitest.invalidateFile(ultimoArchivo);
+	ultimoArchivo = archivoAbs;
 	vitest.invalidateFile(archivoAbs);
 
 	let specs: TestSpecificationLike[];
@@ -169,7 +175,9 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 	} finally {
 		if (nombreTest) vitest.resetGlobalTestNamePattern?.();
 	}
-	const fallido = res.testModules.find((m) => m.state() === 'failed' || m.errors().length > 0);
+	const corridos = res.testModules.filter((m) => !deAntes.has(m));
+	for (const m of corridos) deAntes.add(m);
+	const fallido = corridos.find((m) => m.state() === 'failed' || m.errors().length > 0);
 	const fallo = fallido !== undefined || res.unhandledErrors.length > 0 || (process.exitCode !== undefined && process.exitCode !== 0);
 	process.exitCode = 0;
 	enviar({
