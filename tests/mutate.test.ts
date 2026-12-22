@@ -537,6 +537,19 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			["sh -c 'npx vitest'", "sh -c 'npx vitest --bail 1'"],
 			['bash -lc "npx jest" ', 'bash -lc "npx jest --bail" '],
 			['(cd web; npx vitest run)', '(cd web; npx vitest run --bail 1)'],
+			['node "/home/ana maria/node_modules/jest/bin/jest.js" src/', 'node "/home/ana maria/node_modules/jest/bin/jest.js" --bail src/'],
+			['TZ=UTC "/home/ana maria/.bin/vitest" run', 'TZ=UTC "/home/ana maria/.bin/vitest" run --bail 1'],
+			['cd web && "../my app/.bin/jest"', 'cd web && "../my app/.bin/jest" --bail'],
+			// The last word of a text that another program runs, whichever way it takes it.
+			['bash -c "cd web && pytest"', 'bash -c "cd web && pytest -x"'],
+			['bash -c "source .venv/bin/activate && pytest"', 'bash -c "source .venv/bin/activate && pytest -x"'],
+			['script -qec "cd web; pytest" /dev/null', 'script -qec "cd web; pytest -x" /dev/null'],
+			["npx start-server-and-test start http://localhost:3000 'mocha'", "npx start-server-and-test start http://localhost:3000 'mocha --bail'"],
+			['firebase emulators:exec "./node_modules/.bin/jest"', 'firebase emulators:exec "./node_modules/.bin/jest --bail"'],
+			['nix-shell --run "npx vitest run"', 'nix-shell --run "npx vitest run --bail 1"'],
+			['sh -c "./node_modules/.bin/vitest"', 'sh -c "./node_modules/.bin/vitest --bail 1"'],
+			['cd web && "./my app/jest --ci"', 'cd web && "./my app/jest --bail --ci"'],
+			['npx ts-mocha tests/', 'npx ts-mocha --bail tests/'],
 			// Another runner's name among the arguments.
 			['pytest tests/jest -k mocha', 'pytest -x tests/jest -k mocha'],
 			['pytest tests/vitest/test_a.py', 'pytest -x tests/vitest/test_a.py'],
@@ -562,13 +575,14 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			['npx jest --bail --config jest.config.js tests/', 'npx jest --bail --config jest.config.js tests/a.test.js'],
 			['npx jest --bail 2 --config jest.config.js', 'npx jest --bail 2 --config jest.config.js tests/a.test.js'],
 			['flutter test --fail-fast test/', 'flutter test --fail-fast tests/a.test.js'],
+			['$(npm bin)/vitest run --bail 1 src/', '$(npm bin)/vitest run --bail 1 tests/a.test.js'],
 			// go tests packages, not files.
 			['go test -failfast ./...', undefined]
 		])('the probe of one test file keeps the program whole: «%s»', (comando, esperado) => {
 			expect(comandoRapido(comando, ['tests/a.test.js'])).toBe(esperado);
 		});
 
-		it.each(['(npx vitest run --bail 1 src/)', "sh -c 'pytest -x tests/'", 'bash -lc "npx jest --bail src/"', 'echo $(npx vitest run --bail 1)'])(
+		it.each(['(npx vitest run --bail 1 src/)', "sh -c 'pytest -x tests/'", 'bash -lc "npx jest --bail src/"', 'echo $(npx vitest run --bail 1)', "npx start-server-and-test start http://localhost:3000 'npx vitest --bail 1'"])(
 			'no probe is cut out of quotes or parentheses: «%s»',
 			(comando) => {
 				expect(comandoRapido(comando, ['tests/a.test.js'])).toBeUndefined();
@@ -587,6 +601,17 @@ if (esMayor(10, 5) !== true) process.exit(1);
 
 			expect(r.codigo).toBe(1);
 			expect(new Set(llamadas())).toEqual(new Set(['run --bail 1']));
+		});
+
+		it('reports a survivor when a shell runs the command as the end of a quoted text', () => {
+			runnerFalso('pytest');
+			sumarConTest();
+			writeFileSync(join(proyecto, 'test.js'), '');
+
+			const r = conRunners('src/math.js', '--skip-baseline', '--test-command', 'bash -c "cd . && pytest"');
+
+			expect(r.codigo).toBe(1);
+			expect(new Set(llamadas())).toEqual(new Set(['-x']));
 		});
 
 		it('kills with a runner called by its file, in a folder that also runs on its own', () => {

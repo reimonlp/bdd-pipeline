@@ -345,11 +345,14 @@ const comoPrograma = (nombre: string) => new RegExp(`(?<![\\w.@:=-])${nombre}(?:
 const CORTES: { nombre: string; runner: RegExp; flag: string; yaEsta: RegExp; aceptaArchivos: boolean }[] = [
 	{ nombre: 'vitest', runner: comoPrograma('vitest'), flag: '--bail 1', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
 	{ nombre: 'jest', runner: comoPrograma('jest'), flag: '--bail', yaEsta: /(^|\s)--bail\b/, aceptaArchivos: true },
-	{ nombre: 'mocha', runner: comoPrograma('mocha'), flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
+	{ nombre: 'mocha', runner: comoPrograma('(?:ts-)?mocha'), flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
 	{ nombre: 'pytest', runner: comoPrograma('pytest'), flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/, aceptaArchivos: true },
 	{ nombre: 'flutter', runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/, aceptaArchivos: true },
 	{ nombre: 'go', runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false }
 ];
+
+/** What comes before a program whose quoted path opens the command: at most variables and the interpreter that runs it. */
+const RUTA_ENTRE_COMILLAS = /^[\s({]*(?:\w+=\S*\s+)*(?:(?:\S*\/)?(?:node|bun|python[\d.]*)\s+(?:-\S+\s+)*)?(['"])(?:[^'"]*\/)?$/;
 
 /**
  * The runner a single command calls: the first one named in it, as the names after it are its arguments. `finPrograma` is
@@ -363,11 +366,12 @@ function ubicarRunner(comando: string): { corte: (typeof CORTES)[number]; finPro
 	}).sort((a, b) => a.inicio - b.inicio);
 	if (!primero) return undefined;
 	const { corte } = primero;
-	let finPrograma = primero.fin;
-	// A quote right after the program closes its path, unless it closes the text of a `sh -c`.
-	if (/^['"]/.test(comando.slice(finPrograma)) && !/\s-\w*c\s+(?:'[^']*|"[^"]*)$/.test(comando.slice(0, finPrograma))) finPrograma++;
+	// A quote right after the program is the program's own only when it opened its path; if not, it closes a text that
+	// another program runs (`sh -c "cd web && pytest"`), and the flag belongs inside.
+	const comilla = RUTA_ENTRE_COMILLAS.exec(comando.slice(0, primero.inicio))?.[1];
+	const finPrograma = primero.fin + (comilla !== undefined && comando[primero.fin] === comilla ? 1 : 0);
 	const run = corte.nombre === 'vitest' ? /^\s+run(?![\w/.@:=-])/.exec(comando.slice(finPrograma)) : null;
-	const suelto = !/['"(`]/.test(comando.slice(0, finPrograma).replace(/'[^']*'|"[^"]*"/g, ''));
+	const suelto = !/['"(`]/.test(comando.slice(0, finPrograma).replace(/'[^']*'|"[^"]*"|\$\([^()]*\)|`[^`]*`/g, ''));
 	return { corte, finPrograma, fin: finPrograma + (run?.[0].length ?? 0), suelto };
 }
 
