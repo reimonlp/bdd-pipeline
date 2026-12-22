@@ -241,7 +241,7 @@ npm test        # bb date-mutation tests, then Vitest
 npm run check   # tsc type check
 ```
 
-CI (`.github/workflows/ci.yml`) runs `npm run check`, `npm test` and `npm run acceptance` on every push to `main` and every pull request, with the APS checkout the Gherkin tests need. A push of `main` runs the same three first, on your machine (`.githooks/pre-push`).
+CI (`.github/workflows/ci.yml`) runs `npm run check`, `npm test` and `npm run acceptance` on every push to `main` and every pull request, with the APS checkout the Gherkin tests need and the pytest the Python ones do. A push of `main` runs the same three first, on your machine (`.githooks/pre-push`).
 
 ## License
 
