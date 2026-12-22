@@ -10,10 +10,11 @@
   },
   "scripts": {
     "check": "tsc",
-    "test": "bb tests/date-mutation.test.clj && vitest run --project unit",
+    "test": "bb tests/date-mutation.test.clj && vitest run --project unit --project smoke",
     "test:clj": "bb tests/date-mutation.test.clj",
-    "test:ts": "vitest run --project unit",
+    "test:ts": "vitest run --project unit --project smoke",
     "test:unit": "vitest run --project unit",
+    "test:smoke": "vitest run --project smoke",
     "acceptance:generate": "bdd-pipeline generate",
     "acceptance": "npm run --silent acceptance:generate && vitest run --project acceptance --passWithNoTests",
     "acceptance:mutate": "bdd-pipeline acceptance-mutate"

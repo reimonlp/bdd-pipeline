@@ -118,8 +118,25 @@
 					"package.json"
 				]
 			},
-			"test:unit": {
-				"command": "./node_modules/.bin/vitest run --project unit",
+			"test:ts": {
+				"command": "./node_modules/.bin/vitest run --project unit --project smoke",
+				"inputs": [
+					"src",
+					"tests",
+					"vitest.config.ts",
+					"package.json"
+				]
+			},
+			"test:smoke": {
+				"command": "./node_modules/.bin/vitest run --project smoke",
+				"when": {
+					"paths": [
+						"src/doctor.ts",
+						"src/doctor-smoke.ts",
+						"tests/proyecto-con-gates.ts",
+						"tests/smoke/"
+					]
+				},
 				"inputs": [
 					"src",
 					"tests",
@@ -169,8 +186,15 @@
 				"kind": "perChangedFile",
 				"batch": true,
 				"match": "^src/.+\\.ts$",
+				"exclude": "^src/doctor-smoke\\.ts$",
 				"name": "mutate {{files}}",
 				"command": "bdd-pipeline mutate {{files}} --since {{featureBase}} --workers 3 --skip-baseline --runner vitest --test-command '{{unitTestCommand}}'"
+			},
+			"mutate:smoke": {
+				"kind": "perChangedFile",
+				"match": "^src/doctor-smoke\\.ts$",
+				"name": "mutate {{file}}",
+				"command": "bdd-pipeline mutate {{file}} --since {{featureBase}} --workers 3 --skip-baseline --runner vitest --test-command './node_modules/.bin/vitest run --project unit --project smoke'"
 			},
 			"acceptance:mutate": {
 				"kind": "perChangedFile",
@@ -219,6 +243,7 @@
 						"test:clj",
 						"test:unit:related"
 					],
+					"test:smoke",
 					"acceptance:package"
 				]
 			},
@@ -229,6 +254,7 @@
 						"test:clj",
 						"test:unit:related"
 					],
+					"test:smoke",
 					"acceptance:package"
 				]
 			},
@@ -240,6 +266,7 @@
 						"test:clj",
 						"test:unit:related"
 					],
+					"test:smoke",
 					"acceptance:package"
 				]
 			},
@@ -250,6 +277,7 @@
 						"test:clj",
 						"test:unit:related"
 					],
+					"test:smoke",
 					"acceptance:package"
 				]
 			},
@@ -258,10 +286,11 @@
 					[
 						"check",
 						"test:clj",
-						"test:unit"
+						"test:ts"
 					],
 					"acceptance",
 					"mutate",
+					"mutate:smoke",
 					"acceptance:mutate"
 				]
 			}
@@ -340,7 +369,7 @@
 			"uiDir": "tests/hardening",
 			"routesDir": "acceptance/steps",
 			"adaptersDir": "~/Work/bdd-pipeline-worktrees/stable",
-			"unitCommand": "npm test",
+			"unitCommand": "npm run test:unit",
 			"acceptanceCommand": "npm run acceptance",
 			"acceptanceMutateCommand": "npm run acceptance:mutate",
 			"frameworks": "Node.js, git y Vitest",

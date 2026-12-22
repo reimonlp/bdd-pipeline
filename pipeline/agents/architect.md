@@ -3,4 +3,4 @@
 <!-- slot: propertyTests -->
 **Property tests**: este repo no usa fast-check y no se agregan dependencias. Si una regla nueva tiene una propiedad expresable (idempotencia, orden, rangos), cubrila con un test de tabla en `tests/`.
 <!-- slot: architectGreen -->
-`npm test`, `npm run acceptance` y `npm run check`
+`npm run test:unit`, `npm run acceptance` y `npm run check`

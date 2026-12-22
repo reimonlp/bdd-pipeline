@@ -14,7 +14,7 @@ A CLI (`./bdd-pipeline`, entry `src/cli.ts`) that runs deterministic gates, role
 
 ## Tests
 
-- `npm test`: babashka tests, then the Vitest `unit` project (`tests/**/*.test.ts`). The tests spawn the CLI, git and fake tools in temporary directories (helpers in `tests/apoyo.ts`).
+- `npm test`: babashka tests, then the Vitest projects `unit` (`tests/**/*.test.ts`) and `smoke` (`tests/smoke/`: `doctor --smoke` on a toy project, about a minute). While iterating, `npm run test:unit` leaves the smoke out. The tests spawn the CLI, git and fake tools in temporary directories (helpers in `tests/apoyo.ts`).
 - `npm run acceptance`: generates and runs the `acceptance` project from `features/`. Step handlers live in `acceptance/steps/` and drive the CLI through `runCli` (`acceptance/steps/world.ts`).
 - `npm run check`: `tsc`.
 - `tests/fixtures/tareas-hogar-agents/` is the rendered copy of `templates/agents/`: a template change updates its fixture in the same commit.

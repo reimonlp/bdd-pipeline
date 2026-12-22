@@ -15,6 +15,13 @@ checkout under test, never the installed one, and drops `BDD_PIPELINE_CONFIG`
 so the CLI under test reads the scenario's config. The project has no UI, so
 the `ui` and `qa` roles are left out.
 
+`tests/smoke/` runs whole gates of a toy project and takes about a third of the
+CPU of all the tests, so it is a Vitest project apart from `unit`. The
+hardener's gate always runs it (`test:ts`); the other roles' gates run it only
+when the commits touch `doctor --smoke` or its tests (`test:smoke`). `mutate`
+measures with `unit` alone, except `src/doctor-smoke.ts`, which only the smoke
+tests cover (`mutate:smoke`).
+
 Set up once:
 
 ```sh
