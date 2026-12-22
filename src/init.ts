@@ -204,14 +204,14 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			}
 		},
 		models: {
-			default: 'claude-opus-5-5',
+			default: 'claude-opus-5-6',
 			escalated: 'opus',
 			claudeNames: {
-				opus: 'Opus 5.5',
-				sonnet: 'Sonnet 5.5',
+				opus: 'Opus 5.6',
+				sonnet: 'Sonnet 5.6',
 				haiku: 'Haiku 5.5',
-				'opus-5-5': 'Opus 5.5',
-				'sonnet-5-5': 'Sonnet 5.5',
+				'opus-5-6': 'Opus 5.6',
+				'sonnet-5-6': 'Sonnet 5.6',
 				'haiku-5-5': 'Haiku 5.5'
 			},
 			geminiNames: {}
@@ -238,17 +238,17 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 		agents: {
 			overlayDir: 'bdd-pipeline/agents',
 			roles: {
-				// Claude only, sized to the role: high effort where a miss reaches the product (questions, examples), Sonnet where the work is already specified.
-				analyst: { model: 'claude-opus-5-5', effort: 'high' },
-				'spec-writer': { model: 'claude-sonnet-5-5', effort: 'medium' },
-				'gherkin-writer': { model: 'claude-opus-5-5', effort: 'high' },
-				core: { model: 'claude-opus-5-5', effort: 'medium' },
-				acceptance: { model: 'claude-sonnet-5-5', effort: 'medium' },
-				ui: { model: 'claude-sonnet-5-5', effort: 'medium' },
-				cleaner: { model: 'claude-sonnet-5-5', effort: 'medium' },
-				architect: { model: 'claude-sonnet-5-5', effort: 'medium' },
-				hardener: { model: 'claude-sonnet-5-5', effort: 'medium' },
-				qa: { model: 'claude-sonnet-5-5', effort: 'medium' }
+				// Claude only, sized to the role: Opus where the role decides (questions, examples, rules, design), Sonnet where the work is already specified; the most effort on the questions, the least on the clean-up.
+				analyst: { model: 'claude-opus-5-6', effort: 'xhigh' },
+				'spec-writer': { model: 'claude-sonnet-5-6', effort: 'high' },
+				'gherkin-writer': { model: 'claude-opus-5-6', effort: 'high' },
+				core: { model: 'claude-opus-5-6', effort: 'high' },
+				acceptance: { model: 'claude-sonnet-5-6', effort: 'high' },
+				ui: { model: 'claude-opus-5-6', effort: 'high' },
+				cleaner: { model: 'claude-sonnet-5-6', effort: 'medium' },
+				architect: { model: 'claude-sonnet-5-6', effort: 'high' },
+				hardener: { model: 'claude-sonnet-5-6', effort: 'high' },
+				qa: { model: 'claude-sonnet-5-6', effort: 'high' }
 			},
 			vars: {
 				...agentVars,

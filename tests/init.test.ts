@@ -79,16 +79,16 @@ describe('bdd-pipeline init', () => {
 		const config = cargarConfig(join(proyecto, 'bdd-pipeline.config.json'));
 		const roles = Object.fromEntries(Object.entries(config.agents?.roles ?? {}).map(([rol, { model, effort }]) => [rol, `${model} ${effort}`]));
 		expect(roles).toEqual({
-			analyst: 'claude-opus-5-5 high',
-			'spec-writer': 'claude-sonnet-5-5 medium',
-			'gherkin-writer': 'claude-opus-5-5 high',
-			core: 'claude-opus-5-5 medium',
-			acceptance: 'claude-sonnet-5-5 medium',
-			ui: 'claude-sonnet-5-5 medium',
-			cleaner: 'claude-sonnet-5-5 medium',
-			architect: 'claude-sonnet-5-5 medium',
-			hardener: 'claude-sonnet-5-5 medium',
-			qa: 'claude-sonnet-5-5 medium'
+			analyst: 'claude-opus-5-6 xhigh',
+			'spec-writer': 'claude-sonnet-5-6 high',
+			'gherkin-writer': 'claude-opus-5-6 high',
+			core: 'claude-opus-5-6 high',
+			acceptance: 'claude-sonnet-5-6 high',
+			ui: 'claude-opus-5-6 high',
+			cleaner: 'claude-sonnet-5-6 medium',
+			architect: 'claude-sonnet-5-6 high',
+			hardener: 'claude-sonnet-5-6 high',
+			qa: 'claude-sonnet-5-6 high'
 		});
 		expect(config.models.geminiNames).toEqual({});
 	});
@@ -120,7 +120,7 @@ describe('bdd-pipeline init', () => {
 			expect(trailer.test(`By core.\n\n${linea}`), linea).toBe(true);
 		}
 		expect(trailer.test('By core.\n\nCo-Authored-By: Google Gemini 2.5 Pro <noreply@google.com>')).toBe(true);
-		expect(trailer.test('By core.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic-com>')).toBe(false);
+		expect(trailer.test('By core.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic-com>')).toBe(false);
 		expect(trailer.test('By core.\n\nCo-Authored-By: Google Gemini 2.5 Pro <noreply@google-com>')).toBe(false);
 		expect(trailer.test('By core.')).toBe(false);
 	});

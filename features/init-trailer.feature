@@ -54,19 +54,19 @@ Feature: init-trailer
     Then the gate does not reject the commit for its trailer
 
     # The Firma lines next prints for the models init configures:
-    # Opus 5.5 is models.default, models.escalated and the Opus roles of agents.roles;
-    # Sonnet 5.5 is the Sonnet roles of agents.roles; the Gemini line is the form
+    # Opus 5.6 is models.default, models.escalated and the Opus roles of agents.roles;
+    # Sonnet 5.6 is the Sonnet roles of agents.roles; the Gemini line is the form
     # next prints for a Gemini model in agents.roles.
     Examples:
       | trailer                                                    |
-      | Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>    |
-      | Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>  |
+      | Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>    |
+      | Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>  |
       | Co-Authored-By: Google Gemini 2.5 Pro <noreply@google.com> |
 
   # init-trailer 6
   Scenario: init-trailer 6
     Given a project freshly initialized with bdd-pipeline init
-    And everything is committed with the message "By core." and the trailer line "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic-com>"
+    And everything is committed with the message "By core." and the trailer line "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic-com>"
     When I run "bdd-pipeline gate core"
     Then the command exits with code 1
     And the output has the line "GATE core: FALLA — el último commit no tiene el trailer Co-Authored-By (la línea Firma: del prompt)"
@@ -92,7 +92,7 @@ Feature: init-trailer
   Scenario: init-trailer 9
     Given a project freshly initialized with bdd-pipeline init
     And the gate.trailer of "bdd-pipeline.config.json" is set to parse to "^Co-Authored-By: (Claude .+ <noreply@anthropic\\.com>|Google Gemini .+ <noreply@google\\.com>)$"
-    And everything is committed with the message "By core." and the trailer line "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+    And everything is committed with the message "By core." and the trailer line "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
     When I run "bdd-pipeline gate core"
     Then the command exits with code 1
     And the output has the line "GATE core: FALLA — el último commit no tiene el trailer Co-Authored-By (la línea Firma: del prompt)"
