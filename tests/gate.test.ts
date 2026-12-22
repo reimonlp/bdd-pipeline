@@ -1321,6 +1321,104 @@ describe('el gate anota cada ejecución en tmp/tiempos.jsonl, para el desglose d
 	});
 });
 
+describe('gate: warns of a step that took more than twice its usual time', () => {
+	const MINUTO = 60_000;
+	const registro = () => join(repo, 'tmp/tiempos.jsonl');
+	const progreso = () => readFileSync(join(repo, 'tmp/progreso.log'), 'utf8');
+
+	/** Past gates of the step, in ms, oldest first; they ended before now. */
+	function historia(paso: string, tiempos: number[], resultado = 'paso'): void {
+		mkdirSync(join(repo, 'tmp'), { recursive: true });
+		const ahora = Date.now();
+		const lineas = tiempos.map((ms, i) => {
+			const fin = ahora - (tiempos.length - i) * 60 * MINUTO;
+			return JSON.stringify({ tipo: 'gate', rol: 'qa', inicio: fin - ms, fin, resultado, pasos: { [paso]: ms } });
+		});
+		writeFileSync(registro(), `${lineas.join('\n')}\n`, { flag: 'a' });
+	}
+
+	/** A Date.now that jumps ahead by `<raiz>/salto` ms while the step runs, so a slow step does not need a slow test. */
+	function correrConReloj(ms: number, pasos: Record<string, unknown>, orden: unknown[] = Object.keys(pasos)) {
+		const ejemplo = configEjemplo();
+		const gate = ejemplo.gate as { roles: Record<string, unknown> };
+		config = escribirConfig(join(raiz, 'bdd-pipeline.config.json'), configEjemplo({ gate: { ...gate, steps: pasos, roles: { ...gate.roles, qa: { steps: orden } } } }));
+		const reloj = join(raiz, 'reloj.mjs');
+		writeFileSync(reloj, `import { existsSync } from 'node:fs';\nconst real = Date.now;\nDate.now = () => real() + (existsSync(${JSON.stringify(join(raiz, 'salto'))}) ? ${ms} : 0);\n`);
+		const bin = join(raiz, 'bin');
+		const r = spawnSync(process.execPath, ['--import', reloj, CLI, 'gate', 'qa'], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config } });
+		return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+	}
+
+	const saltar = () => `touch ${raiz}/salto`;
+
+	it('names the step, its time and the usual one, in the output and in progreso.log, and the gate still passes', () => {
+		historia('e2e', [5, 5, 6, 5, 5].map((m) => m * MINUTO));
+		const { codigo, salida } = correrConReloj(15 * MINUTO, { e2e: { command: saltar() } });
+		expect(codigo).toBe(0);
+		expect(salida).toContain('GATE qa: OK');
+		expect(salida).toContain('⚠ e2e tardó 15 min, más del doble de lo habitual (5 min en sus últimas 5 corridas)');
+		expect(progreso()).toMatch(/ qa: gate: e2e tardó 15 min, más del doble de lo habitual \(5 min en sus últimas 5 corridas\)\n/);
+	});
+
+	it('says nothing at up to twice the usual time', () => {
+		historia('e2e', [5, 5, 5, 5, 5].map((m) => m * MINUTO));
+		const { codigo, salida } = correrConReloj(9 * MINUTO, { e2e: { command: saltar() } });
+		expect(codigo).toBe(0);
+		expect(salida).not.toContain('lo habitual');
+		expect(progreso()).not.toContain('lo habitual');
+	});
+
+	it('says nothing when the extra time is under a minute: a short step doubles for any reason', () => {
+		historia('types', [5, 5, 5, 5, 5].map((s) => s * 1000));
+		expect(correrConReloj(50_000, { types: { command: saltar() } }).salida).not.toContain('lo habitual');
+	});
+
+	it('gives times under two minutes in seconds', () => {
+		historia('types', [5, 5, 5, 5, 5].map((s) => s * 1000));
+		expect(correrConReloj(80_000, { types: { command: saltar() } }).salida).toContain('⚠ types tardó 80 s, más del doble de lo habitual (5 s en sus últimas 5 corridas)');
+	});
+
+	it('says nothing with fewer than five passed runs: failed ones do not count', () => {
+		historia('e2e', [5, 5, 5, 5].map((m) => m * MINUTO));
+		historia('e2e', [5, 5, 5].map((m) => m * MINUTO), 'fallo');
+		expect(correrConReloj(30 * MINUTO, { e2e: { command: saltar() } }).salida).not.toContain('lo habitual');
+	});
+
+	it('the usual time is the median of the last twenty runs, so one slow run does not hide the next', () => {
+		historia('e2e', [...Array(30).fill(40), ...Array(19).fill(5), 40].map((m) => m * MINUTO));
+		expect(correrConReloj(15 * MINUTO, { e2e: { command: saltar() } }).salida).toContain('⚠ e2e tardó 15 min, más del doble de lo habitual (5 min en sus últimas 20 corridas)');
+	});
+
+	it('says nothing of a step whose work follows the size of the change', () => {
+		commitDeQa('src/a.ts');
+		historia('lint {{file}}', Array(5).fill(MINUTO));
+		historia('related', Array(5).fill(MINUTO));
+		const porArchivo = { 'lint {{file}}': { kind: 'perChangedFile', match: '^src/.*\\.ts$', name: 'lint {{file}}', command: `${saltar()}; test -f {{file}}` } };
+		expect(correrConReloj(30 * MINUTO, porArchivo).salida).not.toContain('lo habitual');
+		rmSync(join(raiz, 'salto'));
+		expect(correrConReloj(30 * MINUTO, { related: { command: `${saltar()}; : {{changedFiles}}` } }).salida).not.toContain('lo habitual');
+	});
+
+	it('nor of one that runs the generated tests of the package', () => {
+		historia('acceptance', Array(5).fill(MINUTO));
+		mkdirSync(join(repo, 'docs/pipeline/paquetes'), { recursive: true });
+		mkdirSync(join(repo, 'features'), { recursive: true });
+		writeFileSync(join(repo, 'features/una.feature'), 'Feature: una\n');
+		writeFileSync(join(repo, 'docs/pipeline/paquetes/una.md'), '# una\n\n## Artefactos\n\n- Gherkin: `features/una.feature` (S1)\n');
+		commitDeQa();
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/pipeline/paquetes/una.md\n');
+		const { codigo, salida } = correrConReloj(30 * MINUTO, { acceptance: { command: `${saltar()}; echo {{packageTests}} > ${raiz}/lista` } });
+		expect(codigo).toBe(0);
+		expect(readFileSync(join(raiz, 'lista'), 'utf8')).toContain('una.acceptance.test.ts');
+		expect(salida).not.toContain('lo habitual');
+	});
+
+	it('also warns of a step of a parallel group', () => {
+		historia('e2e', Array(5).fill(5 * MINUTO));
+		expect(correrConReloj(15 * MINUTO, { e2e: { command: `${saltar()}; sleep 0.2` }, types: { command: 'true' } }, [['e2e', 'types']]).salida).toContain('⚠ e2e tardó 15 min');
+	});
+});
+
 describe('the V8 compile cache of the CLI', () => {
 	/** A copy of the tool, so its cache starts empty, run through its launcher. */
 	function correrCopia(env: NodeJS.ProcessEnv = {}) {

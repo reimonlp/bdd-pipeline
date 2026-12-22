@@ -1,5 +1,3 @@
-<!-- slot: suiteTime -->
-11 a 22 minutos
 <!-- slot: qaSpec -->
 e2e/<feature>.spec.ts
 <!-- slot: qaSuiteCommand -->

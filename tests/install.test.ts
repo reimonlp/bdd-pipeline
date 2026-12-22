@@ -67,11 +67,21 @@ describe('install: agents', () => {
 	it('fills project facts from config vars and from the role overlay', () => {
 		const agents = configEjemplo().agents as { vars: Record<string, string> };
 		config({ agents: { ...agents, vars: { ...agents.vars, coreDir: 'lib/dominio' } } });
-		escribirOverlay('qa', readFileSync(join(OVERLAY, 'qa.md'), 'utf8').replace('11 a 22 minutos', '3 minutos'));
+		escribirOverlay('qa', readFileSync(join(OVERLAY, 'qa.md'), 'utf8').replace('npm run qa', 'npm run e2e'));
 		expect(install().codigo).toBe(0);
 		expect(agente('core')).toContain('Implementa las reglas de la feature en lib/dominio/ con TDD.');
 		expect(agente('core')).not.toContain('src/lib/core');
-		expect(agente('qa')).toContain('**Suite completa** (3 minutos)');
+		expect(agente('qa')).toContain('Corré `npm run e2e` (la suite completa) una sola vez');
+	});
+
+	it('ignores a slot the template no longer has, as the suiteTime of older overlays', () => {
+		expect(install().codigo).toBe(0);
+		const sinEl = agente('qa');
+		escribirOverlay('qa', `<!-- slot: suiteTime -->\n11 a 22 minutos\n${readFileSync(join(OVERLAY, 'qa.md'), 'utf8')}`);
+		const r = install();
+		expect(r.stderr).toBe('');
+		expect(r.codigo).toBe(0);
+		expect(agente('qa')).toBe(sinEl);
 	});
 
 	it('fails naming the role and the slot when an overlay misses one, and writes nothing', () => {

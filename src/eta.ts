@@ -256,6 +256,23 @@ export function percentil(valores: number[], p: number): number | undefined {
 	return Math.ceil(orden[Math.min(orden.length - 1, Math.floor(orden.length * p))]);
 }
 
+const duracion = (ms: number) => (ms < 2 * MINUTO_MS ? `${Math.round(ms / 1000)} s` : `${Math.round(minutos(ms))} min`);
+
+/**
+ * That a gate step took more than twice its usual time (the median of its last passed gates, of any role); undefined
+ * when it did not, when the difference is under a minute, or with fewer than five gates to compare with.
+ */
+export function avisoDeLentitud(paso: string, ms: number, mediciones: Medicion[]): string | undefined {
+	const previas = mediciones
+		.flatMap((m) => (m.tipo === 'gate' && m.resultado === 'paso' && typeof m.pasos?.[paso] === 'number' ? [{ fin: m.fin, ms: m.pasos[paso] }] : []))
+		.sort((a, b) => a.fin - b.fin)
+		.slice(-MUESTRAS)
+		.map((p) => p.ms);
+	const habitual = percentil(previas, 0.5);
+	if (habitual === undefined || previas.length < 5 || ms <= 2 * habitual || ms - habitual < MINUTO_MS) return undefined;
+	return `${paso} tardó ${duracion(ms)}, más del doble de lo habitual (${duracion(habitual)} en sus últimas ${previas.length} corridas)`;
+}
+
 /** The first entry of a subagent's transcript after `despues`: when that working interval started. */
 export function inicioDelTranscript(ruta: string | undefined, despues: number): number | null {
 	if (!ruta) return null;

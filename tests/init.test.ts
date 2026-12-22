@@ -198,7 +198,7 @@ describe('bdd-pipeline init', () => {
 		expect(r.stderr).toBe('');
 		expect(r.codigo).toBe(0);
 		const overlay = (rol: string) => readFileSync(join(proyecto, 'bdd-pipeline/agents', `${rol}.md`), 'utf8');
-		expect(overlay('qa')).toContain('<!-- slot: suiteTime -->\nPENDIENTE: suiteTime\n');
+		expect(overlay('qa')).toContain('<!-- slot: qaSpec -->\nPENDIENTE: qaSpec\n');
 		expect(overlay('cleaner')).toContain('<!-- slot: crap -->\nPENDIENTE: crap\n');
 		expect(overlay('cleaner')).not.toContain('unitCommand');
 		expect(existsSync(join(proyecto, 'bdd-pipeline/agents/core.md'))).toBe(false);
@@ -209,8 +209,8 @@ describe('bdd-pipeline init', () => {
 
 	it('keeps an overlay the project already has', () => {
 		runInit();
-		writeFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), '<!-- slot: suiteTime -->\n3 minutos\n');
+		writeFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), '<!-- slot: qaSpec -->\ne2e/x.spec.ts\n');
 		expect(runInit('--force').codigo).toBe(0);
-		expect(readFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), 'utf8')).toBe('<!-- slot: suiteTime -->\n3 minutos\n');
+		expect(readFileSync(join(proyecto, 'bdd-pipeline/agents/qa.md'), 'utf8')).toBe('<!-- slot: qaSpec -->\ne2e/x.spec.ts\n');
 	});
 });

@@ -16,14 +16,14 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoPorArchivo, type PasoPorFeatureDelPaquete, publicarDatos } from './config.ts';
+import { cargarConfig, type Chequeo, type Config, type DefinicionDePaso, expandir, type PasoDeComando, type PasoPorArchivo, type PasoPorFeatureDelPaquete, publicarDatos } from './config.ts';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, plazo, sinTiempo, tomarBloqueo } from './bloqueo.ts';
 import { guardarSnapshot, ofensoresDeCrap } from './crap.ts';
 import { liberarPuertos, type Servidor, servidoresDeComando } from './puertos.ts';
 import { lineaDeGherkin, MARCADORES, seccionDe, tieneLineaDeSuperficie } from './marcadores.ts';
 import { contarLineasDeNumstat, evaluarSalto, MARCA_DE_SALTO, superficieDelPaquete } from './salto.ts';
 import { NOMBRE_DE_PLACEHOLDER } from './acceptance/dispatch.ts';
-import { anotarEvento, type EjecucionDeGate } from './eta.ts';
+import { anotarEvento, avisoDeLentitud, type EjecucionDeGate, leerMediciones } from './eta.ts';
 
 interface Paso {
 	nombre: string;
@@ -749,6 +749,14 @@ function medirPaso(ejecucion: EjecucionDeGate, paso: Paso, desde: number): void 
 	ejecucion.pasos[clave] = (ejecucion.pasos[clave] ?? 0) + (Date.now() - desde);
 }
 
+/** The notice that a step got slow. A step whose work follows the size of the change has no usual time. */
+function lentitud(paso: Paso, ejecucion: EjecucionDeGate): string | undefined {
+	const definicion = paso.clave === undefined ? undefined : config.gate.steps[paso.clave];
+	if (paso.clave === undefined || !definicion || (definicion.kind ?? 'command') !== 'command') return undefined;
+	if (/\{\{\s*(changedFiles|packageTests)\s*\}\}/.test((definicion as PasoDeComando).command)) return undefined;
+	return avisoDeLentitud(paso.clave, ejecucion.pasos[paso.clave], leerMediciones(config.paths.tmp));
+}
+
 /** Runs the gate; marks `ejecucion` as `reuso` when it returns a whole recorded result and adds each step's time to it. */
 async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<number> {
 	cache = nuevaCache();
@@ -810,6 +818,11 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 		restaurar?.();
 		anotarPasado(rol, paso);
 		console.log(`✓ ${paso.nombre}`);
+		const lento = lentitud(paso, ejecucion);
+		if (lento) {
+			anotar(rol, lento);
+			console.log(`⚠ ${lento}`);
+		}
 		return 0;
 	};
 	let corrioAlgunPaso = false;

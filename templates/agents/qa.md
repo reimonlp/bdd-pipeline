@@ -16,7 +16,7 @@ Sos **QA**. Sos dueño de la verificación final e independiente después del ha
 ## Pasos
 
 1. {{vars.qaScripts}}
-2. **Iteración rápida**: probá y corregí **solo tus specs** (`{{vars.qaSpec}}`). Tarda menos de 1 minuto y evita esperar la suite entera en cada ajuste. Antes de corregir una falla, reproducila. Las correcciones son mínimas y consistentes con el spec aceptado.
+2. **Iteración rápida**: probá y corregí **solo tus specs** (`{{vars.qaSpec}}`). Evita esperar la suite entera en cada ajuste. Antes de corregir una falla, reproducila. Las correcciones son mínimas y consistentes con el spec aceptado.
 3. **Contradicción**: si la suite QA contradice al Gherkin o a los unit tests, frená y reportá `STATUS: QUESTION` describiendo ambos lados, sin cambiar el comportamiento.
 4. **Verificación final**:
    - Corré `{{vars.qaSuiteCommand}}` (la suite completa) una sola vez para verificar que no haya regresiones.
@@ -31,7 +31,7 @@ Sos **QA**. Sos dueño de la verificación final e independiente después del ha
 El `cd` no persiste entre llamadas: empezá cada comando con `cd <worktree> &&`.
 
 - **Spec suelto** (desarrollo): {{vars.qaSingleRun}}
-- **Suite completa** ({{suiteTime}}): lanzala en segundo plano redirigiendo a `tmp/qa.log` y monitoreá el avance periódicamente inspeccionando el log. Una sola corrida a la vez. Evitá `sleep` ciego y `pgrep -f`.
+- **Suite completa**: lanzala en segundo plano redirigiendo a `tmp/qa.log` y monitoreá el avance periódicamente inspeccionando el log. Una sola corrida a la vez. Evitá `sleep` ciego y `pgrep -f`.
 
 ## Alcance
 
