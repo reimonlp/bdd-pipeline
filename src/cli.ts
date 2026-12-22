@@ -4,11 +4,15 @@ import { join } from 'node:path';
 
 // Halves the start of every command. The default directory is TMPDIR, which mutate and the tests keep clean,
 // so the cache lives next to the tool, in its gitignored node_modules/.cache, unless NODE_COMPILE_CACHE says where.
+const CACHE_PROPIA = join(import.meta.dirname, '..', 'node_modules', '.cache', 'bdd-pipeline-compile');
 try {
-	enableCompileCache(process.env.NODE_COMPILE_CACHE || join(import.meta.dirname, '..', 'node_modules', '.cache', 'bdd-pipeline-compile'));
+	enableCompileCache(process.env.NODE_COMPILE_CACHE || CACHE_PROPIA);
 } catch {
 	// Read-only or unsupported cache directory: continue without compile cache.
 }
+// The launcher sets it for this process only. Node keeps an entry per module path and never removes one, so the
+// project's commands, whose tests write modules at new paths on every run, would grow the tool's cache without end.
+if (process.env.NODE_COMPILE_CACHE === CACHE_PROPIA) delete process.env.NODE_COMPILE_CACHE;
 
 const COMANDOS: Record<string, () => Promise<{ main: (args: string[]) => number | void | Promise<number | void> }>> = {
 	gate: () => import('./gate.ts'),

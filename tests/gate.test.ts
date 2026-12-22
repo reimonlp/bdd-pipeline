@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { commitDelSelloVerde, registroRojo } from '../src/gate.ts';
@@ -1318,5 +1318,44 @@ describe('el gate anota cada ejecución en tmp/tiempos.jsonl, para el desglose d
 		writeFileSync(join(repo, 'tmp/gate.lock'), JSON.stringify({ pid: process.pid, role: 'core', since: Date.now() }));
 		expect(correrGate().codigo).toBe(3);
 		expect(registro()).toHaveLength(1);
+	});
+});
+
+describe('the V8 compile cache of the CLI', () => {
+	/** A copy of the tool, so its cache starts empty, run through its launcher. */
+	function correrCopia(env: NodeJS.ProcessEnv = {}) {
+		const herramienta = join(raiz, 'herramienta');
+		cpSync('src', join(herramienta, 'src'), { recursive: true });
+		cpSync('bdd-pipeline', join(herramienta, 'bdd-pipeline'));
+		const { NODE_COMPILE_CACHE: _, ...limpio } = process.env;
+		const r = spawnSync(join(herramienta, 'bdd-pipeline'), ['gate', 'qa'], { cwd: repo, encoding: 'utf8', env: { ...limpio, BDD_PIPELINE_CONFIG: config, ...env } });
+		return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
+	}
+	const entradas = (carpeta: string) => (existsSync(carpeta) ? readdirSync(carpeta, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length : 0);
+	const propia = () => entradas(join(raiz, 'herramienta/node_modules/.cache/bdd-pipeline-compile'));
+
+	/** The step runs a module at a path of its own each time, as tests that write temporary modules do. */
+	beforeEach(() => {
+		const gate = configEjemplo().gate as { steps: object; roles: object };
+		const command = `node -e 'require("fs").writeFileSync("tmp/m" + Date.now() + ".mjs", "export const uno = 1;")' && node "$(ls -t tmp/m*.mjs | head -1)" && printf '%s' "$NODE_COMPILE_CACHE" > "${raiz}/heredada"`;
+		escribirConfig(config, configEjemplo({ gate: { ...gate, steps: { ...gate.steps, propio: { command } }, roles: { ...gate.roles, qa: { steps: ['propio'] } } } }));
+	});
+
+	it('keeps the CLI\'s modules and none of the project\'s, so it does not grow with every run', () => {
+		expect(correrCopia()).toMatchObject({ codigo: 0 });
+		const primera = propia();
+		expect(primera).toBeGreaterThan(0);
+		commitDeQa();
+		expect(correrCopia()).toMatchObject({ codigo: 0 });
+		expect(propia()).toBe(primera);
+		expect(readFileSync(join(raiz, 'heredada'), 'utf8')).toBe('');
+	});
+
+	it('a NODE_COMPILE_CACHE of the user reaches the project\'s commands too', () => {
+		const suya = join(raiz, 'cache-suya');
+		expect(correrCopia({ NODE_COMPILE_CACHE: suya })).toMatchObject({ codigo: 0 });
+		expect(readFileSync(join(raiz, 'heredada'), 'utf8')).toBe(suya);
+		expect(entradas(suya)).toBeGreaterThan(0);
+		expect(propia()).toBe(0);
 	});
 });

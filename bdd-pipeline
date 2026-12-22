@@ -1,7 +1,8 @@
 #!/bin/sh
 # bdd-pipeline <command> [args...] — see README.md.
 REAL=$(readlink -f -- "$0")
-# V8 compile cache from the first module on (src/cli.ts enables it too, but only for what it imports).
+# V8 compile cache from the first module on (src/cli.ts enables it too, but only for what it imports, and keeps
+# this directory from the commands it runs).
 : "${NODE_COMPILE_CACHE:=${REAL%/*}/node_modules/.cache/bdd-pipeline-compile}"
 export NODE_COMPILE_CACHE
 exec node "${REAL%/*}/src/cli.ts" "$@"
