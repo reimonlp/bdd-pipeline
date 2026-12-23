@@ -4,7 +4,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copiasDelProyecto } from './copias.ts';
@@ -580,7 +580,10 @@ function escribirVersion(ruta: string, contenido: string): void {
 			if (compilado.startsWith(`${basename(ruta, '.py')}.`) && compilado.endsWith('.pyc')) rmSync(join(cache, compilado), { force: true });
 		}
 	} catch {
-		// A cache of another user (root in a container): no run compiles a mutant into it either, and restoring the file must go on.
+		// A cache of another user (root in a container): no run compiles a mutant into it either. What it holds is from the
+		// past, so a version dated in the future never matches it.
+		const fecha = Date.now() / 1000 + 2;
+		utimesSync(ruta, fecha, fecha);
 	}
 }
 

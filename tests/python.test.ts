@@ -295,4 +295,25 @@ describe('mutate on Python', () => {
 			chmodSync(join(proyecto, '__pycache__'), 0o755);
 		}
 	});
+
+	it.skipIf(!hayPytest)('a compiled copy that cannot be deleted never passes for a mutant written in the same second', () => {
+		escribir('suma.py', 'def suma(a, b):\n    return a + b\n');
+		escribir('test_suma.py', 'from suma import suma\n\n\ndef test_suma():\n    assert suma(2, 1) == 3\n');
+		escribir('conftest.py', `import sys\n\nopen("correr.sh", "w").write(f"'{sys.executable}' fechar.py && exec '{sys.executable}' -E -m pytest\\n")\n`);
+		// The worst case, on every run: the compiled original says that its source is from the second the file was last written.
+		escribir(
+			'fechar.py',
+			`import glob\nimport os\nimport struct\n\nfor ruta in glob.glob("__pycache__/suma.*.pyc"):\n    with open(ruta, "r+b") as f:\n        f.seek(8)\n        f.write(struct.pack("<I", int(os.stat("suma.py").st_ctime)))\n`
+		);
+		expect(pytest().codigo).toBe(0);
+		expect(readdirSync(join(proyecto, '__pycache__')).filter((f) => f.startsWith('suma.'))).toHaveLength(1);
+		chmodSync(join(proyecto, '__pycache__'), 0o555);
+		try {
+			const r = cli(['mutate', 'suma.py', '--fresh', '--test-command', 'bash correr.sh']);
+			expect(r.salida).toMatch(/killed\):\s+2\n/);
+			expect(leer('suma.py')).toBe('def suma(a, b):\n    return a + b\n');
+		} finally {
+			chmodSync(join(proyecto, '__pycache__'), 0o755);
+		}
+	});
 });
