@@ -117,7 +117,10 @@ async function correr(opciones: { archivo?: string; filtros?: string[]; excluir?
 	const { archivo = 'src/x.ts', ...resto } = opciones;
 	const r = await pedir({ tipo: 'correr', id: ++id, archivoAbs: join(dir, archivo), ...resto });
 	expect(r).toMatchObject({ id });
-	if (r.tipo === 'resultado') expect(r.duracionMs).toBeGreaterThanOrEqual(0);
+	if (r.tipo === 'resultado') {
+		expect(r.duracionMs).toBeGreaterThanOrEqual(0);
+		expect(r.duracionMs).toBeLessThan(60_000);
+	}
 	const { id: _, duracionMs: __, ...respuesta } = r as unknown as Record<string, unknown>;
 	return respuesta;
 }
@@ -167,6 +170,12 @@ describe('mutate-vitest-worker: a run of a mutant', () => {
 		await iniciar({});
 		expect(await correr(opciones)).toEqual({ ...PASO, vacio: true });
 		expect(llamadas().filter(([que]) => que !== 'invalidar' && que !== 'glob')).toEqual([]);
+	});
+
+	it('in a project without tests it passes as empty, and asks Vitest for nothing', async () => {
+		await iniciar({ specs: [] });
+		expect(await correr()).toEqual({ ...PASO, vacio: true });
+		expect(llamadas()).toEqual([['invalidar', 'src/x.ts']]);
 	});
 
 	it('runs only the named test, matched as text at the end of its name, and takes the pattern away after', async () => {
