@@ -247,7 +247,6 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 	};
 }
 
-
 const textoDeLinea = (l: LineaDeRol) => `  ${l.marca} ${l.rol.padEnd(14)} - ${l.detalle}${l.eta === undefined ? '' : ` · ${l.eta}`}`;
 
 /** What `status` prints: a function of its data alone. */

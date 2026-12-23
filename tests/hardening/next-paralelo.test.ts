@@ -121,6 +121,15 @@ describe('next: qué da de un grupo paralelo', () => {
 		expect(salida.endsWith(`\n\n${cierre()}`)).toBe(true);
 	});
 
+	it('la espera por la aprobación es de los roles que siguen, no del primero que se lanza', () => {
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as { roles: object };
+		escribirConfig(config, { ...actual, roles: { ...actual.roles, parallel: [['core', 'acceptance']] } });
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		const salida = next();
+		expect(salida).toContain('PARALELO: core, acceptance');
+		expect(salida).not.toContain('ESPERAS');
+	});
+
 	it('con uno hecho y verde da solo el otro, en su worktree', () => {
 		const dir = paralelo('acceptance');
 		commitEn(dir, 'acceptance', 20);
@@ -163,6 +172,7 @@ describe('next: qué da de un grupo paralelo', () => {
 			expect(salida).toContain('SALTEAR: ui — ');
 			expect(salida).not.toContain('SALTEAR: acceptance');
 			expect(salida).not.toContain('SALTEADO');
+			expect(salida).not.toContain('AUTO-SKIP');
 		}
 		expect(git(worktree, 'rev-parse', 'HEAD')).toBe(antes);
 	});

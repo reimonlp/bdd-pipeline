@@ -162,6 +162,9 @@ describe('datosDeStatus: de dónde sale cada dato', () => {
 		expect(datos()).toMatchObject({ paquete: PAQUETE, paqueteFaltante: true });
 		expect(datos(worktree).feature).toBe('login');
 		expect(datos(worktree).especificacion.map((l) => l.marca)).toEqual(['[✓]', '[✓]', '[✓]']);
+		// In both, the one of the main checkout.
+		writeFileSync(join(principal, PAQUETE), '# login\n');
+		expect(datos(worktree).especificacion.map((l) => l.marca)).toEqual(['[→]', '[ ]', '[ ]']);
 	});
 
 	it('la base es la del worktree, si no la del checkout principal; la que git no conoce se muestra como está, y sin ninguna cuentan los commits desde la rama de integración', () => {

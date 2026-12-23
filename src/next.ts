@@ -503,11 +503,12 @@ function unRol(marcha: Marcha, datos: DatosDeNext, rol: string): DatosDeNext {
 	const { implementation: IMPLEMENTACION } = config.roles;
 	const pendiente = cadena.pendiente(rol);
 	const preambulo = pendiente ? undefined : preambuloDelGate(rol, cadena.commitDe(rol), WORKTREE);
+	const estimado = estimacion(rol, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(rol) + 1), paquete);
 	const traspaso = traspasoDe(cadena, rol);
 	return {
 		...datos,
 		...(preambulo ? { preambulo } : {}),
-		estimado: estimacion(rol, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(rol) + 1), paquete),
+		estimado,
 		roles: [{ rol, prompt: prompt(rol, feature, paquete, traspaso, diffStat), traspaso, ...(pendiente ? lineaDeSalto(marcha, datos, rol) : {}) }]
 	};
 }
@@ -544,7 +545,6 @@ export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeN
 	if (opciones.autoSkip) saltearSeguidos(marcha, datos);
 	return deImplementacion(marcha, datos);
 }
-
 
 function textoDelEstimado(estimado: EstimadoDeNext): string {
 	return [estimado.estimado, ...(estimado.esperas ? [estimado.esperas] : []), estimado.seguir, estimado.aprendizajes, ''].join('\n');

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
@@ -87,6 +87,21 @@ describe('next --auto-skip: hasta el primer rol que no se saltea', () => {
 		expect(salida).not.toContain('AUTO-SKIP');
 		expect(git(worktree, 'log', '-1', '--format=%B')).toContain('By cleaner.');
 	});
+});
+
+describe('next --auto-skip: un salteo que sale con 0 y no deja commit', () => {
+	it('no se repite: el rol se da como salteado una vez y se lanza', () => {
+		commits(['core', 'acceptance', 'ui']);
+		const antes = git(worktree, 'rev-parse', 'HEAD');
+		// The gate of the role undoes the commit of its skip.
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as { gate: { roles: object } };
+		escribirConfig(config, { ...actual, gate: { ...actual.gate, steps: { deshacer: { command: 'git reset -q --soft HEAD~1' } }, roles: { ...actual.gate.roles, cleaner: { steps: ['deshacer'] } } } });
+		const r = spawnSync(process.execPath, [CLI, 'next', '--auto-skip'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		expect(r.status).toBe(0);
+		expect(r.stdout.match(/SALTEADO: cleaner/g)).toHaveLength(1);
+		expect(r.stdout).toContain('SIGUIENTE: cleaner');
+		expect(git(worktree, 'rev-parse', 'HEAD')).toBe(antes);
+	}, 30_000);
 });
 
 describe('next: las salidas sin rol y lo que anota', () => {
