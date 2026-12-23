@@ -117,9 +117,8 @@ export function probarConHumo(config: Config, avisar: (r: ResultadoDeHumo) => vo
 	}
 }
 
-function correrHumo(config: Config, raiz: string, base: string, avisar: (r: ResultadoDeHumo) => void): void {
-	const principal = join(base, 'proyecto');
-	const worktree = join(base, 'worktree');
+/** The environment of what runs in the copy: bdd-pipeline first in the PATH, an author for git, and nothing that points at the project. */
+function entornoDeHumo(): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		PATH: `${MOTOR}${delimiter}${process.env.PATH ?? ''}`,
@@ -129,133 +128,216 @@ function correrHumo(config: Config, raiz: string, base: string, avisar: (r: Resu
 		GIT_COMMITTER_EMAIL: 'humo@example.invalid'
 	};
 	for (const clave of Object.keys(env)) if (/^(GIT_(DIR|WORK_TREE|INDEX_FILE)|BDD_PIPELINE_(CONFIG|DEADLINE))$/.test(clave)) delete env[clave];
-	const git = (cwd: string, ...args: string[]): string => {
-		const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args], { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+	return env;
+}
+
+function escribir(dir: string, ruta: string, texto: string): void {
+	mkdirSync(dirname(join(dir, ruta)), { recursive: true });
+	writeFileSync(join(dir, ruta), texto);
+}
+
+/** The throwaway clone of the project and its worktree, and what is run in them. */
+class Copia {
+	readonly principal: string;
+	readonly worktree: string;
+	private readonly env = entornoDeHumo();
+
+	constructor(base: string) {
+		this.principal = join(base, 'proyecto');
+		this.worktree = join(base, 'worktree');
+	}
+
+	git(cwd: string, ...args: string[]): string {
+		const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args], { cwd, env: this.env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 		if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
 		return r.stdout;
-	};
-	const escribir = (dir: string, ruta: string, texto: string) => {
-		mkdirSync(dirname(join(dir, ruta)), { recursive: true });
-		writeFileSync(join(dir, ruta), texto);
-	};
+	}
 
-	git(raiz, 'clone', '-q', '--no-hardlinks', raiz, principal);
-	git(principal, 'checkout', '-q', '-B', config.branches.integration);
-	const rastreados = git(principal, 'ls-files').split('\n');
-	const importar = ruteador(
-		rastreados.some((f) => f.endsWith('.ts') && existsSync(join(principal, f)) && /^import .* from '\.[^']*\.ts'/m.test(readFileSync(join(principal, f), 'utf8')))
-	);
+	/** Commits what the worktree has as the work of `rol`. */
+	commit(rol: string): void {
+		this.git(this.worktree, 'add', '-A');
+		this.git(this.worktree, 'commit', '-q', '--allow-empty', '-m', `humo\n\nBy ${rol}.`);
+	}
 
-	const { featuresDir, generatedDir } = config.acceptance;
-	const core = config.agents?.vars.coreDir ?? 'src';
-	const codigo = `${core}/humo.ts`;
+	/** Runs bdd-pipeline in the worktree. */
+	correr(...args: string[]): { ok: boolean; salida: string } {
+		const r = spawnSync(process.execPath, [join(MOTOR, 'src/cli.ts'), ...args], { cwd: this.worktree, env: this.env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+		return { ok: r.status === 0, salida: `${r.stdout}${r.stderr}`.trim() };
+	}
+}
+
+/** Where the files of the toy feature go in the project. */
+interface Rutas {
+	codigo: string;
+	prueba: string;
+	modulo: string;
+	feature: string;
+}
+
+function rutasDe({ acceptance, agents }: Config, rastreados: string[]): Rutas {
+	const core = agents?.vars.coreDir ?? 'src';
 	// The unit test goes where the project keeps its own: beside the code or under tests/.
 	const juntos = rastreados.some((f) => f.startsWith(`${core}/`) && f.endsWith('.test.ts'));
-	const pruebaUnitaria = !juntos && rastreados.some((f) => /^tests\/[^/]+\.test\.ts$/.test(f)) ? 'tests/humo.test.ts' : `${core}/humo.test.ts`;
-	const modulo = `${posix.dirname(config.acceptance.stepsModule)}/humo.ts`;
-	const feature = `${featuresDir}/humo.feature`;
-	const textoPrueba = (limites: string) => prueba(importar(pruebaUnitaria, codigo), limites);
+	const aparte = !juntos && rastreados.some((f) => /^tests\/[^/]+\.test\.ts$/.test(f));
+	return {
+		codigo: `${core}/humo.ts`,
+		prueba: aparte ? 'tests/humo.test.ts' : `${core}/humo.test.ts`,
+		modulo: `${posix.dirname(acceptance.stepsModule)}/humo.ts`,
+		feature: `${acceptance.featuresDir}/humo.feature`
+	};
+}
 
-	// The project's own features go away: their steps are not the toy ones. The equivalence module stays, it is under test.
-	git(principal, 'rm', '-r', '-q', '--ignore-unmatch', '--', featuresDir, generatedDir);
-	const { archivo: _, texto: __, ...copia } = config;
+/** Whether some tracked source of the project imports its own files with `.ts`. */
+function importaConExtension(dir: string, rastreados: string[]): boolean {
+	return rastreados.some((f) => f.endsWith('.ts') && existsSync(join(dir, f)) && /^import .* from '\.[^']*\.ts'/m.test(readFileSync(join(dir, f), 'utf8')));
+}
+
+/** The toy feature in its copy of the project. */
+interface Humo {
+	config: Config;
+	copia: Copia;
+	rutas: Rutas;
+	importar: (desde: string, hasta: string) => string;
+	avisar: (r: ResultadoDeHumo) => void;
+}
+
+const textoDePrueba = ({ importar, rutas }: Humo, limites: string) => prueba(importar(rutas.prueba, rutas.codigo), limites);
+
+/** The project's config, for the copy: its paths, its tools from anywhere, the toy steps and commits without the author trailer. */
+function configDeLaCopia(config: Config, modulo: string): string {
+	const { archivo: _, texto: __, ...resto } = config;
 	const ajustada = {
-		...copia,
+		...resto,
 		paths: { ...config.paths, mainCheckout: '.', worktree: '../worktree' },
 		tools: Object.fromEntries(Object.entries(config.tools).map(([n, ruta]) => [n, rutaDelProyecto(config, ruta)])),
 		acceptance: { ...config.acceptance, stepsModule: modulo },
 		gate: { ...config.gate, trailer: '' }
 	};
-	escribir(principal, 'bdd-pipeline.config.json', JSON.stringify(ajustada, null, '\t'));
-	escribir(principal, feature, FEATURE);
+	return JSON.stringify(ajustada, null, '\t');
+}
+
+/** Clones the last commit, puts the toy feature in the place of the project's own and starts its worktree. */
+function armarCopia(config: Config, raiz: string, base: string, avisar: Humo['avisar']): Humo {
+	const copia = new Copia(base);
+	const { principal, worktree } = copia;
+	copia.git(raiz, 'clone', '-q', '--no-hardlinks', raiz, principal);
+	copia.git(principal, 'checkout', '-q', '-B', config.branches.integration);
+	const rastreados = copia.git(principal, 'ls-files').split('\n');
+	const importar = ruteador(importaConExtension(principal, rastreados));
+	const rutas = rutasDe(config, rastreados);
+	const { featuresDir, generatedDir } = config.acceptance;
+
+	// The project's own features go away: their steps are not the toy ones. The equivalence module stays, it is under test.
+	copia.git(principal, 'rm', '-r', '-q', '--ignore-unmatch', '--', featuresDir, generatedDir);
+	escribir(principal, 'bdd-pipeline.config.json', configDeLaCopia(config, rutas.modulo));
+	escribir(principal, rutas.feature, FEATURE);
 	escribir(principal, `${featuresDir}/humo-pendiente.feature`, FEATURE_PENDIENTE);
 	escribir(principal, config.paths.pending, 'humo\nhumo-pendiente\n');
-	escribir(principal, PAQUETE, paquete([codigo, pruebaUnitaria], [modulo, feature]));
+	escribir(principal, PAQUETE, paquete([rutas.codigo, rutas.prueba], [rutas.modulo, rutas.feature]));
 	// A link is not a directory for a `node_modules/` ignore rule.
 	writeFileSync(join(principal, '.git/info/exclude'), `node_modules\n${config.paths.tmp}/\n`);
-	git(principal, 'add', '-A');
-	git(principal, 'commit', '-q', '-m', 'humo');
-	git(principal, 'worktree', 'add', '-q', worktree, '-B', config.branches.worktree);
+	copia.git(principal, 'add', '-A');
+	copia.git(principal, 'commit', '-q', '-m', 'humo');
+	copia.git(principal, 'worktree', 'add', '-q', worktree, '-B', config.branches.worktree);
 	for (const dir of [principal, worktree]) {
 		if (existsSync(join(raiz, 'node_modules'))) symlinkSync(join(raiz, 'node_modules'), join(dir, 'node_modules'));
 		escribir(dir, join(config.paths.tmp, 'paquete-actual'), `${PAQUETE}\n`);
 	}
+	return { config, copia, rutas, importar, avisar };
+}
 
-	const commit = (rol: string) => {
-		git(worktree, 'add', '-A');
-		git(worktree, 'commit', '-q', '--allow-empty', '-m', `humo\n\nBy ${rol}.`);
-	};
-	const correr = (...args: string[]) => {
-		const r = spawnSync(process.execPath, [join(MOTOR, 'src/cli.ts'), ...args], { cwd: worktree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-		return { ok: r.status === 0, salida: `${r.stdout}${r.stderr}`.trim() };
-	};
-	const final = (salida: string) => salida.split('\n').slice(-15).join('\n');
+const final = (salida: string) => salida.split('\n').slice(-15).join('\n');
 
-	const trabajo: Record<string, () => void> = {
-		core: () => {
-			escribir(worktree, codigo, CODIGO);
-			escribir(worktree, pruebaUnitaria, textoPrueba(LIMITES));
-		},
-		acceptance: () => {
-			escribir(worktree, modulo, pasos(importar(modulo, codigo)));
-			escribir(worktree, config.paths.pending, 'humo-pendiente\n');
-		},
-		hardener: () => {
-			const r = correr('acceptance-mutate', feature, '--level', 'full');
-			const total = /^total=(\d+) killed=(\d+)/m.exec(r.salida);
-			const muertos = r.ok && total !== null && Number(total[1]) > 0 && total[1] === total[2];
-			avisar(muertos ? { tipo: 'ok', mensaje: `Humo: la mutación del Gherkin mató ${total[2]}/${total[1]} mutantes` } : { tipo: 'error', mensaje: 'Humo: falla la mutación del Gherkin', detalle: final(r.salida) });
-		}
-	};
-	const roles = config.roles.implementation;
-	for (const rol of Object.keys(trabajo)) {
-		if (!roles.includes(rol)) {
-			avisar({ tipo: 'error', mensaje: `Humo: roles.implementation no tiene ${rol}, --smoke lo necesita` });
-			return;
-		}
+/** The Gherkin mutation of the toy feature has to kill every mutant. */
+function mutarElGherkin({ copia, rutas, avisar }: Humo): void {
+	const r = copia.correr('acceptance-mutate', rutas.feature, '--level', 'full');
+	const total = /^total=(\d+) killed=(\d+)/m.exec(r.salida);
+	const muertos = r.ok && total !== null && Number(total[1]) > 0 && total[1] === total[2];
+	avisar(muertos ? { tipo: 'ok', mensaje: `Humo: la mutación del Gherkin mató ${total[2]}/${total[1]} mutantes` } : { tipo: 'error', mensaje: 'Humo: falla la mutación del Gherkin', detalle: final(r.salida) });
+}
+
+/** What each role that `--smoke` needs does with the toy feature, before its gate. */
+const TRABAJO: Record<string, (humo: Humo) => void> = {
+	core: (humo) => {
+		escribir(humo.copia.worktree, humo.rutas.codigo, CODIGO);
+		escribir(humo.copia.worktree, humo.rutas.prueba, textoDePrueba(humo, LIMITES));
+	},
+	acceptance: ({ config, copia, rutas, importar }) => {
+		escribir(copia.worktree, rutas.modulo, pasos(importar(rutas.modulo, rutas.codigo)));
+		escribir(copia.worktree, config.paths.pending, 'humo-pendiente\n');
+	},
+	hardener: mutarElGherkin
+};
+
+const pasosDe = ({ gate }: Config, rol: string) => (gate.roles[rol]?.steps ?? []).flat().map((nombre) => ({ nombre, paso: gate.steps[nombre] }));
+
+/** Runs the gate of `rol` on its toy work: whether it is green. One that starts a server is not run. */
+function probarGate({ config, copia, avisar }: Humo, rol: string): boolean {
+	const conServidor = pasosDe(config, rol).filter(({ paso }) => 'startsServer' in paso && paso.startsServer && !paso.when);
+	if (conServidor.length > 0) {
+		avisar({ tipo: 'aviso', mensaje: `Humo: no probé el gate de ${rol}, que levanta un servidor (${conServidor.map((p) => p.nombre).join(', ')})` });
+		return false;
 	}
+	const r = copia.correr('gate', rol);
+	avisar(r.ok ? { tipo: 'ok', mensaje: `Humo: el gate de ${rol} pasa con la feature de prueba` } : { tipo: 'error', mensaje: `Humo: el gate de ${rol} falla con la feature de prueba`, detalle: final(r.salida) });
+	return r.ok;
+}
 
-	const pasosDe = (rol: string) => (config.gate.roles[rol]?.steps ?? []).flat().map((nombre) => ({ nombre, paso: config.gate.steps[nombre] }));
-	const sinProbar = new Set<string>();
+/** Does the work of each role in order and runs its gate; the roles whose gate is green. */
+function probarGates(humo: Humo): Set<string> {
+	const { config, copia, avisar } = humo;
+	const roles = config.roles.implementation;
 	const verdes = new Set<string>();
 	for (const rol of roles) {
-		trabajo[rol]?.();
-		commit(rol);
-		const conServidor = pasosDe(rol).filter(({ paso }) => 'startsServer' in paso && paso.startsServer && !paso.when);
-		for (const { nombre, paso } of pasosDe(rol)) if (paso.when || paso.kind === 'playwright') sinProbar.add(nombre);
-		if (conServidor.length > 0) {
-			avisar({ tipo: 'aviso', mensaje: `Humo: no probé el gate de ${rol}, que levanta un servidor (${conServidor.map((p) => p.nombre).join(', ')})` });
-			continue;
-		}
-		const r = correr('gate', rol);
-		if (r.ok) verdes.add(rol);
-		avisar(r.ok ? { tipo: 'ok', mensaje: `Humo: el gate de ${rol} pasa con la feature de prueba` } : { tipo: 'error', mensaje: `Humo: el gate de ${rol} falla con la feature de prueba`, detalle: final(r.salida) });
+		TRABAJO[rol]?.(humo);
+		copia.commit(rol);
+		if (probarGate(humo, rol)) verdes.add(rol);
 	}
+	const sinProbar = new Set(roles.flatMap((rol) => pasosDe(config, rol)).filter(({ paso }) => paso.when || paso.kind === 'playwright').map(({ nombre }) => nombre));
 	if (sinProbar.size > 0) avisar({ tipo: 'aviso', mensaje: `Humo: pasos que la feature de prueba no ejercita: ${[...sinProbar].join(', ')}` });
+	return verdes;
+}
 
-	/** A gate that was green has to turn red once `romper` spoils the work; the commit is undone afterwards. */
-	const debeFallar = (rol: string, romper: () => void, queRompe: string, arreglo: string) => {
-		if (!verdes.has(rol)) return;
-		const antes = git(worktree, 'rev-parse', 'HEAD').trim();
-		romper();
-		commit(rol);
-		const r = correr('gate', rol);
-		avisar(r.ok ? { tipo: 'error', mensaje: `Humo: el gate de ${rol} da OK ${queRompe}`, detalle: arreglo } : { tipo: 'ok', mensaje: `Humo: el gate de ${rol} falla ${queRompe}, como debe` });
-		git(worktree, 'reset', '-q', '--hard', antes);
-	};
-	debeFallar(
-		'acceptance',
-		() => escribir(worktree, feature, readFileSync(join(worktree, feature), 'utf8').replace(/\| Oficina \| Oficina +\|/, '| Oficina | Ofi      |')),
-		'con un escenario roto',
-		'Su paso de aceptación no corre los escenarios del paquete: usá {{packageTests}} o {{implementedTests}}.'
-	);
-	const mutaCodigo = pasosDe('hardener').some(({ paso }) => paso.kind === 'perChangedFile' && new RegExp(paso.match).test(codigo));
-	if (mutaCodigo) {
+/** A gate that was green has to turn red once `romper` spoils the work; the commit is undone afterwards. */
+function debeFallar({ copia, avisar }: Humo, rol: string, romper: () => void, queRompe: string, arreglo: string): void {
+	const antes = copia.git(copia.worktree, 'rev-parse', 'HEAD').trim();
+	romper();
+	copia.commit(rol);
+	const r = copia.correr('gate', rol);
+	avisar(r.ok ? { tipo: 'error', mensaje: `Humo: el gate de ${rol} da OK ${queRompe}`, detalle: arreglo } : { tipo: 'ok', mensaje: `Humo: el gate de ${rol} falla ${queRompe}, como debe` });
+	copia.git(copia.worktree, 'reset', '-q', '--hard', antes);
+}
+
+/** Spoils a scenario and weakens a test: the gates that look at them have to notice. */
+function probarQueFallan(humo: Humo, verdes: Set<string>): void {
+	const { config, copia, rutas } = humo;
+	if (verdes.has('acceptance')) {
 		debeFallar(
+			humo,
+			'acceptance',
+			() => escribir(copia.worktree, rutas.feature, readFileSync(join(copia.worktree, rutas.feature), 'utf8').replace(/\| Oficina \| Oficina +\|/, '| Oficina | Ofi      |')),
+			'con un escenario roto',
+			'Su paso de aceptación no corre los escenarios del paquete: usá {{packageTests}} o {{implementedTests}}.'
+		);
+	}
+	const mutaCodigo = pasosDe(config, 'hardener').some(({ paso }) => paso.kind === 'perChangedFile' && new RegExp(paso.match).test(rutas.codigo));
+	if (mutaCodigo && verdes.has('hardener')) {
+		debeFallar(
+			humo,
 			'hardener',
-			() => escribir(worktree, pruebaUnitaria, textoPrueba('')),
+			() => escribir(copia.worktree, rutas.prueba, textoDePrueba(humo, '')),
 			'con un test debilitado',
 			`Reusa la mutación de un archivo aunque cambien sus tests: agregá "inputs" con los tests y --fresh al paso que muta.\nVer ${join(MOTOR, 'docs/tuning.md')}, punto 4`
 		);
 	}
+}
+
+function correrHumo(config: Config, raiz: string, base: string, avisar: Humo['avisar']): void {
+	const humo = armarCopia(config, raiz, base, avisar);
+	const falta = Object.keys(TRABAJO).find((rol) => !config.roles.implementation.includes(rol));
+	if (falta) {
+		avisar({ tipo: 'error', mensaje: `Humo: roles.implementation no tiene ${falta}, --smoke lo necesita` });
+		return;
+	}
+	probarQueFallan(humo, probarGates(humo));
 }
