@@ -21,3 +21,4 @@ Delivery: local commits, one per task; merge and push need the user's OK. Runner
 - L4 (2026-12-23): after the split: check 0, 1222 tests, 423 of acceptance; the three lines left `EXCEPCIONES`.
 - L5 (2026-12-23): T5, independent verifier: clean. Old against new on the gate (154 runs and 210 with random groups), follow (28 runs and 4,600 sequences on a virtual clock) and doctor (38 runs, and `--smoke`): equal but for the order of `pasos` when a group is cancelled, which also varies in the old code, and one case, corrected after it: with a `progreso.log` that cannot be written, a reused result was recorded as `fallo`.
 - L6 (2026-12-23): found, also in 31b06ce, not fixed: `follow --continuar` with a record of `{}` or `[]` ends with a `NaN` error.
+- L7 (2026-12-23, user): «corregi el error y luego si merge y push si pasa todo»: the error of L6 is fixed; a record without its numbers counts as no record.

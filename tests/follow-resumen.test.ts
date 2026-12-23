@@ -163,6 +163,14 @@ describe('follow: what it reads', () => {
 		expect(existsSync(join(ajena, 'seguimiento-qa.json'))).toBe(false);
 	});
 
+	it.each(['{}', '[]', 'null', '{"start":1,"lastUpdate":2}', '{"start":1,"lastUpdate":"x","leido":0}', '{"start":null,"lastUpdate":2,"leido":0}'])('starts anew when the record is %s', (registro) => {
+		writeFileSync(join(tmp, 'seguimiento-qa.json'), registro);
+		main(['qa', '27', '--continuar']);
+		expect(avisos).toEqual([]);
+		expect(resumenes()).toEqual(['qa: lleva 0 min (estimado 27); última novedad hace 0 min']);
+		expect(JSON.parse(readFileSync(join(tmp, 'seguimiento-qa.json'), 'utf8'))).toMatchObject({ start: Date.now(), lastUpdate: Date.now(), leido: 16 });
+	});
+
 	it('without --continuar it does not resume from the record of an earlier follow', () => {
 		escribirRegistro({ start: Date.now() - 50 * MINUTO_MS, lastUpdate: Date.now(), leido: 0 });
 		main(['qa', '27']);

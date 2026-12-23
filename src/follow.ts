@@ -66,6 +66,7 @@ function leerSeguimiento(anotado: string): Seguimiento | undefined {
 	if (!existsSync(anotado)) return undefined;
 	try {
 		const previo = normalizarSeguimiento(JSON.parse(readFileSync(anotado, 'utf8')));
+		if (![previo.start, previo.lastUpdate, previo.leido].every(Number.isFinite)) return undefined;
 		// Nobody was following for over an hour: the role was interrupted and resumed, so its clock starts now (what was logged meanwhile is still shown).
 		return Date.now() - Math.max(previo.lastUpdate, previo.visto ?? 0) > PAUSA_MS ? { ...previo, start: Date.now(), lastUpdate: Date.now() } : previo;
 	} catch {
