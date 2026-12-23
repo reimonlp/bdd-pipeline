@@ -283,46 +283,60 @@ function pasoDeArchivo(definicion: PasoPorArchivo | PasoPorFeatureDelPaquete, fi
 	};
 }
 
+function pasoDeComando(nombre: string, definicion: PasoDeComando): Paso {
+	const { comando, omitido } = comandoDelPaso(definicion.command);
+	return {
+		nombre,
+		comando,
+		omitido,
+		reusoComun: !omitido && definicion.inputs ? huellaDeInputs(comando, definicion.inputs) : undefined,
+		servidores: definicion.startsServer ? servidoresDelPaso(comando) : undefined,
+		crap: definicion.diagnose === 'crap'
+	};
+}
+
+/** The changed files a perChangedFile step runs on. */
+function archivosDelPaso({ match, exclude, skipPending }: PasoPorArchivo): string[] {
+	const patron = new RegExp(match);
+	const excluido = exclude ? new RegExp(exclude) : undefined;
+	const fuera = skipPending ? pendientes() : new Set<string>();
+	const featuresDir = `${config.acceptance.featuresDir}/`;
+	const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
+	return cambiados().filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f));
+}
+
+/** The files that already passed, each as a step of its own to say so, and one step that runs all the others. */
+function pasosEnTanda(rol: string, definicion: PasoPorArchivo, archivos: string[]): Paso[] {
+	const registrados = pasados(rol);
+	const items = archivos.map((file) => ({
+		file,
+		nombre: expandir(definicion.name, valores({ file, files: file })),
+		huella: huellaDeArchivo(definicion.command, file, definicion.inputs)
+	}));
+	const yaPaso = ({ nombre, huella }: { nombre: string; huella: string }) => registrados[nombre] === huella;
+	const reutilizados = items.filter(yaPaso).map(({ nombre, huella }): Paso => ({ nombre, comando: '', reuso: huella }));
+	const porCorrer = items.filter((item) => !yaPaso(item));
+	if (porCorrer.length === 0) return reutilizados;
+	const lista = porCorrer.map((p) => p.file).join(' ');
+	const { comando, omitido } = comandoDelPaso(definicion.command, { files: lista, file: lista });
+	const tanda: Paso = {
+		nombre: expandir(definicion.name, valores({ files: lista, file: lista })),
+		comando,
+		omitido,
+		verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
+		reusosPorArchivo: porCorrer.map(({ nombre, huella }) => ({ nombre, huella }))
+	};
+	return [...reutilizados, tanda];
+}
+
 function pasosDe(rol: string, nombre: string, definicion: DefinicionDePaso, paquete: string | undefined): Paso[] {
 	switch (definicion.kind) {
 		case undefined:
-		case 'command': {
-			const { comando, omitido } = comandoDelPaso(definicion.command);
-			const reusoComun = !omitido && definicion.inputs ? huellaDeInputs(comando, definicion.inputs) : undefined;
-			return [{ nombre, comando, omitido, reusoComun, servidores: definicion.startsServer ? servidoresDelPaso(comando) : undefined, crap: definicion.diagnose === 'crap' }];
-		}
+		case 'command':
+			return [pasoDeComando(nombre, definicion)];
 		case 'perChangedFile': {
-			const patron = new RegExp(definicion.match);
-			const excluido = definicion.exclude ? new RegExp(definicion.exclude) : undefined;
-			const fuera = definicion.skipPending ? pendientes() : new Set<string>();
-			const featuresDir = `${config.acceptance.featuresDir}/`;
-			const pendiente = (f: string) => f.startsWith(featuresDir) && fuera.has(stemDeFeature(f.slice(featuresDir.length)));
-			const archivos = cambiados().filter((f) => patron.test(f) && !excluido?.test(f) && !pendiente(f) && existsSync(f));
-			if (!definicion.batch) return archivos.map((file) => pasoDeArchivo(definicion, file));
-			if (archivos.length === 0) return [];
-			const registrados = pasados(rol);
-			const reutilizados: Paso[] = [];
-			const porCorrer: { file: string; nombre: string; huella: string }[] = [];
-			for (const file of archivos) {
-				const nombreArchivo = expandir(definicion.name, valores({ file, files: file }));
-				const huellaArchivo = huellaDeArchivo(definicion.command, file, definicion.inputs);
-				if (registrados[nombreArchivo] === huellaArchivo) {
-					reutilizados.push({ nombre: nombreArchivo, comando: '', reuso: huellaArchivo });
-				} else {
-					porCorrer.push({ file, nombre: nombreArchivo, huella: huellaArchivo });
-				}
-			}
-			if (porCorrer.length === 0) return reutilizados;
-			const lista = porCorrer.map((p) => p.file).join(' ');
-			const { comando, omitido } = comandoDelPaso(definicion.command, { files: lista, file: lista });
-			const pasoBatch: Paso = {
-				nombre: expandir(definicion.name, valores({ files: lista, file: lista })),
-				comando,
-				omitido,
-				verificar: definicion.check ? VERIFICACIONES[definicion.check] : undefined,
-				reusosPorArchivo: porCorrer.map((p) => ({ nombre: p.nombre, huella: p.huella }))
-			};
-			return [...reutilizados, pasoBatch];
+			const archivos = archivosDelPaso(definicion);
+			return definicion.batch ? pasosEnTanda(rol, definicion, archivos) : archivos.map((file) => pasoDeArchivo(definicion, file));
 		}
 		case 'perPackageFeature':
 			return paquete ? artefactos(paquete).map(({ feature: file }) => pasoDeArchivo(definicion, file)) : [];
