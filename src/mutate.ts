@@ -998,6 +998,10 @@ function abrirMuertos(tmp: string | undefined) {
 			sinGuardar++;
 			if (sinGuardar >= 10 || Date.now() - guardado >= 2_000) guardar();
 		},
+		/** With --fresh a mutant that an earlier run killed can survive. */
+		olvidar: (huella: string) => {
+			if (muertos.delete(huella)) sinGuardar++;
+		},
 		guardar
 	};
 }
@@ -1336,8 +1340,9 @@ async function baseConComando(m: Medicion): Promise<Corrida | undefined> {
 function confiarEnLaBase(m: Medicion, base: Corrida | undefined): void {
 	if (base) {
 		if (base.duracionMs <= (m.limiteMutanteMs ?? Infinity)) m.sinMutante.set(m.comandoEntero, Promise.resolve(base));
-	} else if (m.opciones.skipBaseline && m.testCommand === m.comandoEscrito) {
-		// Without a baseline, a command with nothing added to it is taken at its word: --skip-baseline vouches for it.
+	} else if (m.opciones.skipBaseline && m.testCommand === m.comandoEscrito && m.opciones.timeoutMs === undefined) {
+		// Without a baseline, a command with nothing added to it is taken at its word: --skip-baseline vouches for it, but
+		// not for the time it takes.
 		m.sinMutante.set(m.comandoEscrito, Promise.resolve({ status: 0, salida: '', duracionMs: 0 }));
 	}
 }
@@ -1503,6 +1508,7 @@ function anotarResultado(m: Medicion, { objetivo, indice, mutante }: Trabajo, r:
 	} else {
 		objetivo.vivos.push({ indice, mutante });
 		process.stdout.write('S');
+		m.muertos.olvidar(objetivo.huella(mutante));
 	}
 	if (!m.progreso || !existsSync(dirname(m.progreso))) return;
 	const cuenta = `${objetivo.reusados + objetivo.hechos}/${objetivo.total} mutantes (${objetivo.muertos} muertos, ${objetivo.vivos.length} vivos)`;

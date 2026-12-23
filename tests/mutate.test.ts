@@ -432,6 +432,18 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(corridasDe(() => runMutate('src/calc.js', '--test-command', COMANDO)).corridas).toBe(3);
 		});
 
+		it('a mutant that survives with --fresh is no longer a recorded kill', () => {
+			proyectoConTmp();
+			runMutate('src/calc.js', '--test-command', COMANDO);
+			writeFileSync(join(proyecto, 'test.js'), `const { a } = require('./src/calc.js');\nif (a(1) !== 2) process.exit(1);\n`);
+			expect(runMutate('src/calc.js', '--fresh', '--test-command', COMANDO).stdout).toContain('Muertos (killed):  2');
+
+			const r = runMutate('src/calc.js', '--test-command', COMANDO);
+
+			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 2 (no se repiten)');
+			expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  4');
+		});
+
 		it('when every mutant died before, it does not run the suite at all', () => {
 			proyectoConTmp(muertas);
 			expect(runMutate('src/calc.js', '--test-command', COMANDO).codigo).toBe(0);
@@ -1249,6 +1261,18 @@ it('usa lo anterior', () => { expect(listo).toBe(true); expect(doble(2)).toBe(4)
 			expect(r.codigo).toBe(0);
 			// Only 2 mutant runs, no baseline run.
 			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(2);
+		});
+
+		it('a suite that does not fit in --timeout kills no mutant', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\n');
+
+			const r = runMutate('src/math.js', '--skip-baseline', '--timeout', '200ms', '--test-command', 'echo x >> corridas; sleep 5');
+
+			expect(r.codigo).toBe(1);
+			expect(r.stdout).not.toContain('Score de mutación');
+			expect(r.stderr).toBe('bdd-pipeline mutate: la suite falla sin mutantes (pasó el --timeout): no hay nada que medir; restauré src/math.js\n');
+			// The first mutant, and the same run without it.
+			expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('x\nx\n');
 		});
 	});
 
