@@ -191,6 +191,62 @@ describe('acceptance-mutate', () => {
 		expect(registro('bb')).toEqual([]);
 	});
 
+	it('sin un código de salida, el de la generación o el del mutador es 1', () => {
+		writeFileSync(join(raiz, 'bin', 'npm'), '#!/bin/bash\nkill -9 $$\n');
+		expect(correr(['una.feature']).codigo).toBe(1);
+		expect(registro('bb')).toEqual([]);
+		falso('npm');
+		writeFileSync(join(raiz, 'bin', 'bb'), '#!/bin/bash\nkill -9 $$\n');
+		expect(correr(['una.feature']).codigo).toBe(1);
+		falso('bb', 7);
+		expect(correr(['una.feature']).codigo).toBe(7);
+	});
+
+	it('si falla el empaquetado del filtro no empaqueta los pasos ni corre el mutador', () => {
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), mutationRunner: 'in-process' } }));
+		falso('npx', 5);
+		expect(correr(['una.feature']).codigo).toBe(5);
+		expect(registro('npx').filter((l) => l === 'esbuild')).toHaveLength(1);
+		expect(registro('bb')).toEqual([]);
+	});
+
+	it('el feature es el primer argumento que no es una opción ni el valor de --level o --workers', () => {
+		expect(correr(['--level', 'hard', '--workers', '1', 'otra/ruta/una.feature', '--timeout', '5m']).codigo).toBe(0);
+		const bb = registro('bb').join(' ');
+		expect(bb).toContain(`--feature otra/ruta/una.feature --work-dir tmp/acceptance-mutation/una --generated-dir acceptance/generated --runner-worker node ${WORKER} --status-interval 30s --level hard --workers 1 --timeout 5m`);
+		expect(correr(['--level', 'hard']).codigo).toBe(2);
+	});
+
+	it('el mutador recibe dónde dejar los sobrevivientes, la huella del feature si existe, y que aísle los workers si son más de uno', () => {
+		falso('bb', 0, ['BDD_PIPELINE_SURVIVORS', 'BDD_PIPELINE_ONLY_SURVIVORS', 'BDD_PIPELINE_AISLAR', 'BDD_PIPELINE_FEATURE_HASH']);
+		const variables = (...args: string[]) => {
+			const antes = registro('bb').length;
+			expect(correr(['una.feature', ...args]).codigo).toBe(0);
+			return registro('bb').slice(antes).filter((l) => l.startsWith('BDD_PIPELINE_'));
+		};
+		const lista = 'BDD_PIPELINE_SURVIVORS=tmp/acceptance-mutation/una/sobrevivientes.json';
+		expect(variables('--workers', '1')).toEqual([lista, 'BDD_PIPELINE_ONLY_SURVIVORS=', 'BDD_PIPELINE_AISLAR=', 'BDD_PIPELINE_FEATURE_HASH=']);
+		expect(variables()).toEqual([lista, 'BDD_PIPELINE_ONLY_SURVIVORS=', 'BDD_PIPELINE_AISLAR=1', 'BDD_PIPELINE_FEATURE_HASH=']);
+		mkdirSync(join(proyecto, 'features'));
+		writeFileSync(join(proyecto, 'features/una.feature'), 'Feature: una\n\n  Scenario Outline: uno\n    Given a "<x>"\n\n    Examples:\n      | x |\n      | 1 |\n');
+		expect(variables('--workers', '2').at(-1)).toMatch(/^BDD_PIPELINE_FEATURE_HASH=[0-9a-f]{64}$/);
+	});
+
+	it('un módulo de equivalencias en Python no se empaqueta: el filtro es un puente que lo llama', () => {
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), equivalenceModule: 'tests/acceptance/equivalence.py' } }));
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(registro('npx')).toEqual([]);
+		expect(readFileSync(join(proyecto, 'tmp/mutation-equivalence.mjs'), 'utf8')).toContain(join(proyecto, 'tests/acceptance/equivalence.py'));
+		expect(registro('bb')).toContain('features/una.feature');
+	});
+
+	it('un generateCommand de bdd-pipeline con más argumentos se corre como cualquier otro', () => {
+		falso('bdd-pipeline');
+		config = escribirConfig(config, configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), generateCommand: ['bdd-pipeline', 'generate', 'otro'] } }));
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(registro('bdd-pipeline')).toEqual(['generate', 'otro']);
+	});
+
 	it('la config decide los comandos, las rutas y la herramienta APS', () => {
 		const acceptance = { ...(configEjemplo().acceptance as object), featuresDir: 'specs', generatedDir: 'gen', generateCommand: ['npm', 'run', 'gen'], equivalenceModule: 'eq.ts', mutationWorkDir: 'tmp/mut' };
 		config = escribirConfig(config, configEjemplo({ acceptance, tools: { ...(configEjemplo().tools as object), apsBbEdn: '/aps/bb.edn' } }));

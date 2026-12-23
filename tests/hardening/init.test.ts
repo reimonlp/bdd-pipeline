@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configInicial, detectarPreset, main, slotsDelRol } from '../../src/init.ts';
 import { CLI, directorioTemporal, git } from '../apoyo.ts';
@@ -152,6 +152,41 @@ describe('hardening: init scaffolding', () => {
 		writeFileSync(join(dir, '.gitignore'), 'tmpx\n');
 		init();
 		expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('tmpx\ntmp/\n');
+	});
+
+	it('says what it writes, in order, and says nothing of what it leaves as it was', () => {
+		const ajustes = `\najustes por proyecto que init no puede adivinar: ${resolve('docs/tuning.md')}\n`;
+		writeFileSync(join(dir, '.gitignore'), 'dist');
+		const primera = init();
+		const escritos = primera.stdout.split('\n').filter((l) => l.startsWith('escrito bdd-pipeline/agents/')).map((l) => l.replace('escrito bdd-pipeline/agents/', '').replace('.md', ''));
+		expect(escritos).toEqual(expect.arrayContaining(['cleaner', 'qa']));
+		expect(primera.stdout).toBe(
+			`${[
+				'escrito bdd-pipeline.config.json (preset: ts)',
+				'escrito docs/pipeline/paquete.plantilla.md',
+				'escrito docs/pipeline/pendientes.txt',
+				'escrito docs/spec.md',
+				'escrito docs/pipeline/CHECKPOINTS.md',
+				...escritos.map((rol) => `escrito bdd-pipeline/agents/${rol}.md`),
+				'actualizado .gitignore (agregado tmp/)'
+			].join('\n')}\n${ajustes}`
+		);
+		expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('dist\ntmp/\n');
+		expect(readFileSync(join(dir, 'docs/pipeline/paquetes/.gitkeep'), 'utf8')).toBe('');
+		expect(readFileSync(join(dir, 'features/.gitkeep'), 'utf8')).toBe('');
+
+		writeFileSync(join(dir, 'docs/spec.md'), 'del proyecto');
+		spawnSync('rm', [join(dir, 'features/.gitkeep')]);
+		expect(init('-f').stdout).toBe(
+			`${['escrito bdd-pipeline.config.json (preset: ts)', 'escrito docs/pipeline/paquete.plantilla.md', 'escrito docs/pipeline/pendientes.txt', 'escrito docs/pipeline/CHECKPOINTS.md'].join('\n')}\n${ajustes}`
+		);
+		expect(readFileSync(join(dir, 'docs/spec.md'), 'utf8')).toBe('del proyecto');
+		expect(existsSync(join(dir, 'features/.gitkeep'))).toBe(false);
+	});
+
+	it('without a .gitignore it does not write one, and an argument that is not an option is ignored', () => {
+		expect(init('algo', '-x').codigo).toBe(0);
+		expect(existsSync(join(dir, '.gitignore'))).toBe(false);
 	});
 
 	it('main returns exactly 0', () => {
