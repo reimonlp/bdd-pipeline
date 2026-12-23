@@ -1782,6 +1782,23 @@ describe('gate: in what order the steps run, and which ones at the same time', (
 		expect(grupos()).toEqual([['extra'], ['otro'], ['suelto'], ['junto', 'z']]);
 	});
 
+	it('a step named twice runs twice, and a message that only mentions the mark of a skip is no skip', () => {
+		conPasos(comandos('a', 'extra'), ['a', 'a'], { skippable: { qa: { whenStepsPass: ['extra', 'extra'] } } });
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `algo\n\nNo lleva Skipped-By: bdd-pipeline\n\nBy qa.\n\n${FIRMA}`);
+		expect(correrGate().salida).toBe('✓ a\n✓ a\nGATE qa: OK\n');
+		git(repo, 'commit', '-q', '--allow-empty', '-m', 'Saltear qa: nada\n\nBy qa.\n\nSkipped-By: bdd-pipeline');
+		expect(correrGate().salida).toBe('✓ extra\n✓ extra\n✓ a\n✓ a\nGATE qa: OK\n');
+	});
+
+	it('progreso.log names the steps their `when` leaves out in the order they would run', () => {
+		const fuera = { command: 'true', when: { paths: ['nada/'] } };
+		conPasos({ ...comandos('z'), uno: fuera, dos: fuera, extra: fuera }, ['uno', ['z', 'dos']], { skippable: { qa: { whenStepsPass: ['extra'] } } });
+		git(repo, 'commit', '-q', '--allow-empty', '-m', 'Saltear qa: nada\n\nBy qa.\n\nSkipped-By: bdd-pipeline');
+		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ z\nGATE qa: OK\n' });
+		const omitidos = [...readFileSync(join(repo, 'tmp/progreso.log'), 'utf8').matchAll(/paso (\w+) omitido/g)].map((m) => m[1]);
+		expect(omitidos).toEqual(['extra', 'uno', 'dos']);
+	});
+
 	it.each([['falta'], [['falta']]])('a step that is not in gate.steps (%j) is an error that names it and its role', (entrada) => {
 		conPasos(comandos('a'), ['a', entrada]);
 		expect(correrGate()).toEqual({ codigo: 1, salida: 'bdd-pipeline: el rol qa usa el paso falta, que no está en gate.steps\n' });

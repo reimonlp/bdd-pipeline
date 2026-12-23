@@ -149,12 +149,15 @@ describe('mutate-vitest-worker: a run of a mutant', () => {
 		expect(llamadas()).toEqual([['invalidar', 'src/x.ts'], ['sin patron'], ['correr', TODOS]]);
 		expect(await correr({ archivo: 'src/y.ts', filtros: [], excluir: [], nombreTest: '' })).toEqual(PASO);
 		expect(llamadas()).toEqual([['invalidar', 'src/x.ts'], ['invalidar', 'src/y.ts'], ['sin patron'], ['correr', TODOS]]);
+		expect(await correr({ archivo: 'src/z.ts' })).toEqual(PASO);
+		expect(llamadas().slice(0, 2)).toEqual([['invalidar', 'src/y.ts'], ['invalidar', 'src/z.ts']]);
 	});
 
 	it.each([
 		['the filters it knows, in their order', { filtros: ['c.test.ts', 'a.test.ts'] }, [], ['c.test.ts', 'a.test.ts']],
 		['the ones it knows when it knows some', { filtros: ['b.test.ts', 'otro'] }, [], ['b.test.ts']],
 		['what Vitest finds with filters it does not know', { filtros: ['z'] }, [['glob', ['z']]], ['z.test.ts', 'a.test.ts']],
+		['what Vitest finds but the excluded', { filtros: ['z'], excluir: ['a.test.ts'] }, [['glob', ['z']]], ['z.test.ts']],
 		['all but the excluded', { excluir: ['a.test.ts', 'c.test.ts'] }, [], ['b.test.ts']],
 		['the filters but the excluded', { filtros: ['a.test.ts', 'b.test.ts'], excluir: ['a.test.ts'] }, [], ['b.test.ts']]
 	])('runs %s', async (_, opciones, antes, corridos) => {
@@ -218,5 +221,12 @@ describe('mutate-vitest-worker: a run of a mutant', () => {
 		expect(await correr()).toMatchObject({ ok: false, fallidoArchivo: 'a.test.ts' });
 		expect(await correr()).toEqual(PASO);
 		expect(await correr()).toEqual({ tipo: 'resultado', ok: false, fallidoArchivo: 'c.test.ts' });
+	});
+
+	it('nor the ones that did not load', async () => {
+		const sinCargar: Modulo = { id: 'a.test.ts', errores: ['no carga'] };
+		await iniciar({ corridas: [{ modulos: [sinCargar] }, { modulos: [sinCargar, { id: 'b.test.ts' }] }] });
+		expect(await correr()).toEqual({ tipo: 'resultado', ok: false, fallidoArchivo: 'a.test.ts' });
+		expect(await correr()).toEqual(PASO);
 	});
 });

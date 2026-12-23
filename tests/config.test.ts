@@ -173,6 +173,8 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		['hook.waitMinutes', 0.5],
 		['hook.gateMinutes', 1],
 		['gate.steps.build.reuse', true],
+		['gate.steps.build.reuse', null],
+		['gate.steps.build.reuse', 0],
 		['gate.steps', undefined]
 	])('accepts %s %j', (clave, valor) => {
 		expect(errorDe(con(clave, valor))).toBeUndefined();
@@ -194,6 +196,8 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		const config = configEjemplo({ gate: { steps: { a: { command: 'x' }, b: { command: 'x', reuse: false } } }, paths: { tmp: 'otra/carpeta' } });
 		const mensaje = (carpeta: string) => `bdd-pipeline: gate.steps.b.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${carpeta}/gate-pasos-<rol>.json`;
 		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBe(mensaje('otra/carpeta'));
+		config.paths.tmp = '';
+		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBe(mensaje(''));
 		delete config.paths.tmp;
 		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBe(mensaje('tmp'));
 	});

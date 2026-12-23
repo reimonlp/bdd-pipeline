@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from './apoyo.ts';
@@ -154,11 +154,36 @@ describe('abort: the whole output, and what it leaves', () => {
 	it('a base git does not know is an error on stderr, with what git said', () => {
 		const antes = commit('uno');
 		anotarBase(worktree, `${PAQUETE}\nno-existe\n`);
+		writeFileSync(join(worktree, 'sin-commit'), '');
 		const r = runAbort();
 		expect(r.codigo).toBe(0);
 		expect(r.stderr).toMatch(new RegExp(`^✗ Error al restaurar worktree en ${worktree}: .*no-existe`));
 		expect(r.stdout).toBe(informe('', 1).replace('\n\n✓', '\n✓'));
 		expect(cabeza()).toBe(antes);
+		// What was not committed goes away all the same.
+		expect(existsSync(join(worktree, 'sin-commit'))).toBe(false);
+	});
+
+	it('discards the folders without a commit too', () => {
+		mkdirSync(join(worktree, 'nueva/dentro'), { recursive: true });
+		writeFileSync(join(worktree, 'nueva/dentro/x'), '');
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(cabeza()), 0), stderr: '' });
+		expect(existsSync(join(worktree, 'nueva'))).toBe(false);
+	});
+
+	it.skipIf(process.getuid?.() === 0)('a file git cannot delete is an error on stderr, not a restored worktree', () => {
+		const cerrada = join(worktree, 'cerrada');
+		mkdirSync(cerrada);
+		writeFileSync(join(cerrada, 'x'), '');
+		chmodSync(cerrada, 0o555);
+		try {
+			const r = runAbort();
+			expect(r.codigo).toBe(0);
+			expect(r.stderr).toMatch(new RegExp(`^✗ Error al restaurar worktree en ${worktree}: [^]*cerrada/x`));
+			expect(r.stdout).toBe(informe('', 0).replace('\n\n✓', '\n✓'));
+		} finally {
+			chmodSync(cerrada, 0o755);
+		}
 	});
 
 	it('without the worktree cleans only the main checkout', () => {
@@ -186,11 +211,30 @@ describe('abort: the whole output, and what it leaves', () => {
 		for (const checkout of [principal, worktree]) expect(readdirSync(join(checkout, 'tmp')).sort()).toEqual([...DURADEROS, ...queda].sort());
 	});
 
-	it('removes the worktrees and the branches of the parallel roles, each where it is left', () => {
+	function conParalelos(...grupos: string[][]): void {
 		const ruta = join(principal, 'bdd-pipeline.config.json');
 		const config = JSON.parse(readFileSync(ruta, 'utf8')) as { roles: Record<string, unknown> };
-		config.roles.parallel = [['acceptance', 'ui'], ['cleaner', 'architect']];
+		config.roles.parallel = grupos;
 		escribirConfig(ruta, config);
+	}
+
+	it('without a base removes the parallel roles too, with the commits they did not merge', () => {
+		conParalelos(['acceptance', 'ui']);
+		git(worktree, 'branch', '-m', 'v2', 'otra');
+		const deRol = `${worktree}-acceptance`;
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-acceptance', deRol);
+		try {
+			git(deRol, 'commit', '-q', '--allow-empty', '-m', 'sin fusionar');
+			expect(runAbort()).toEqual({ codigo: 0, stdout: informe('! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.', 0), stderr: '' });
+			expect(existsSync(deRol)).toBe(false);
+			expect(git(worktree, 'branch', '--format=%(refname:short)')).toBe('otra');
+		} finally {
+			rmSync(deRol, { recursive: true, force: true });
+		}
+	});
+
+	it('removes the worktrees and the branches of the parallel roles, each where it is left', () => {
+		conParalelos(['acceptance', 'ui'], ['cleaner', 'architect']);
 		const base = cabeza();
 		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-acceptance', `${worktree}-acceptance`);
 		git(worktree, 'branch', 'wt/pipeline-ui');
