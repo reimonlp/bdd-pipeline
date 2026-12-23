@@ -10,7 +10,7 @@ Delivery: local commits, one per task; merge and push need the user's OK. Runner
 - [x] T2 S1 inline: split `doctor main`.
 - [x] T3 S1 inline: split `follow main`.
 - [x] T4 S1 inline: split `gate correrGate`.
-- [ ] T5 S1 independent verification (the gate's verdicts and its parallel steps: items 3 and 4).
+- [x] T5 S1 independent verification (the gate's verdicts and its parallel steps: items 3 and 4).
 
 ## Log
 - L1 (2026-12-23, user): «dale, seguí con correrGate, follow y doctor», after the report of `mutate-debt` named them as the most complex ones left.
@@ -19,3 +19,5 @@ Delivery: local commits, one per task; merge and push need the user's OK. Runner
   - gate 780 (`undefined` exits 0 as well), 828 and 937-938 (git asked to restore what did not change), 900 and 902 (a step that ends twice, or a signal to one that already ended).
 - L3 (2026-12-23): 880 (the signal reaches the whole group of a cancelled step) was a real gap; its test was added after the split and fails with that mutant.
 - L4 (2026-12-23): after the split: check 0, 1222 tests, 423 of acceptance; the three lines left `EXCEPCIONES`.
+- L5 (2026-12-23): T5, independent verifier: clean. Old against new on the gate (154 runs and 210 with random groups), follow (28 runs and 4,600 sequences on a virtual clock) and doctor (38 runs, and `--smoke`): equal but for the order of `pasos` when a group is cancelled, which also varies in the old code, and one case, corrected after it: with a `progreso.log` that cannot be written, a reused result was recorded as `fallo`.
+- L6 (2026-12-23): found, also in 31b06ce, not fixed: `follow --continuar` with a record of `{}` or `[]` ends with a `NaN` error.

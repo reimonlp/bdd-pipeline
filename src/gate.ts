@@ -786,13 +786,14 @@ function problemaPrevio(rol: string): string | undefined {
 }
 
 /**
- * The exit code already recorded for this fingerprint. The same commit fails the same way: the hook's gate right after
+ * The exit code already recorded for this fingerprint, which makes `ejecucion` a `reuso`. The same commit fails the same way: the hook's gate right after
  * the role's own one, or a role that stops again without a new commit, gets the failure back at once instead of running
  * the steps (mutate's survivors) again.
  */
-function resultadoAnotado(rol: string, actual: string): number | undefined {
+function resultadoAnotado(rol: string, ejecucion: EjecucionDeGate, actual: string): number | undefined {
 	const verde = verdeRuta(rol);
 	if (existsSync(verde) && readFileSync(verde, 'utf8').split('\n')[0] === actual) {
+		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya pasó en este commit, no se repite');
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
 		return 0;
@@ -800,6 +801,7 @@ function resultadoAnotado(rol: string, actual: string): number | undefined {
 	const rojo = rojoRuta(rol);
 	const falla = fallaDelCommit(rojo, actual);
 	if (falla === undefined) return undefined;
+	ejecucion.resultado = 'reuso';
 	anotar(rol, 'ya falló en este commit, no se repite');
 	pasoFallido = registroRojo(config.paths.tmp, rol)?.paso;
 	console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${falla}`);
@@ -1040,11 +1042,8 @@ async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<numb
 		return 1;
 	}
 	const actual = huella();
-	const anotado = resultadoAnotado(rol, actual);
-	if (anotado !== undefined) {
-		ejecucion.resultado = 'reuso';
-		return anotado;
-	}
+	const anotado = resultadoAnotado(rol, ejecucion, actual);
+	if (anotado !== undefined) return anotado;
 	const c: Corrida = { rol, ejecucion, huella: actual, limite: plazo() };
 	const codigo = await correrGrupos(c);
 	if (codigo === 0) anotarVerde(c);
