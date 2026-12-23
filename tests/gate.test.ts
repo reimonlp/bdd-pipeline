@@ -1489,8 +1489,11 @@ describe('gate: how each step ends', () => {
 		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ a\n✓ b\nGATE qa: OK\n' });
 		expect(progreso()).toBe('qa: gate: corriendo a\nqa: gate: corriendo b\nqa: gate: OK\n');
 
-		configurar({ a: { command: 'sleep 5' }, b: { command: 'echo salida; echo error >&2; exit 3' }, c: { command: 'sleep 5' } }, [['a', 'b', 'c']]);
+		// The shell of `c` waits for another process, which has to end with it.
+		configurar({ a: { command: 'sleep 9' }, b: { command: 'echo salida; echo error >&2; exit 3' }, c: { command: 'sleep 9; true' } }, [['a', 'b', 'c']]);
+		const inicio = Date.now();
 		expect(correrGate()).toEqual({ codigo: 1, salida: 'GATE qa: FALLA en b\nsalida\nerror\n\n' });
+		expect(Date.now() - inicio).toBeLessThan(8_000);
 		expect(registroRojo(join(repo, 'tmp'), 'qa')?.paso).toBe('b');
 	});
 
