@@ -21,6 +21,15 @@ export function borrarTemporales(): void {
 	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
 }
 
+export function vive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** The tareas-hogar example config with `cambios` applied on top (shallow per top-level section). */
 export function configEjemplo(cambios: Record<string, Record<string, unknown>> = {}): Record<string, Record<string, unknown>> {
 	const base = JSON.parse(readFileSync(EJEMPLO, 'utf8')) as Record<string, Record<string, unknown>>;

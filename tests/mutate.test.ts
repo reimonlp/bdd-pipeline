@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
 import { aplicarMutante, comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, limiteSegun, lineasSinCoberturaLcov, parsearDuracionMs, parsearOpcionesVitest, testsRelacionados } from '../src/mutate.ts';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, vive } from './apoyo.ts';
 
 let proyecto: string;
 
@@ -13,13 +13,31 @@ function runMutate(...args: string[]) {
 	return runMutateCon({}, ...args);
 }
 
-function runMutateCon(entorno: Record<string, string>, ...args: string[]) {
+function entornoDeMutate(entorno: Record<string, string> = {}): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env, ...entorno };
 	delete env.BDD_PIPELINE_CONFIG;
 	if (!('BDD_PIPELINE_DEADLINE' in entorno)) delete env.BDD_PIPELINE_DEADLINE;
-	const r = spawnSync(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, encoding: 'utf8', env });
+	return env;
+}
+
+function runMutateCon(entorno: Record<string, string>, ...args: string[]) {
+	const r = spawnSync(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, encoding: 'utf8', env: entornoDeMutate(entorno) });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
 }
+
+/** A run in the background, to send it a signal while it works. */
+function lanzarMutate(...args: string[]) {
+	const hijo = spawn(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, env: entornoDeMutate() });
+	const r = { codigo: null as number | null, stdout: '', stderr: '' };
+	hijo.stdout.on('data', (d) => (r.stdout += d));
+	hijo.stderr.on('data', (d) => (r.stderr += d));
+	onTestFinished(() => void hijo.kill('SIGKILL'));
+	return { hijo, fin: new Promise<typeof r>((resolver) => hijo.on('close', (codigo) => resolver({ ...r, codigo }))) };
+}
+
+const hastaQue = async (listo: () => boolean): Promise<void> => {
+	while (!listo()) await new Promise((resolver) => setTimeout(resolver, 20));
+};
 
 beforeEach(() => {
 	proyecto = directorioTemporal();
@@ -202,6 +220,144 @@ if (esMayor(10, 5) !== true) process.exit(1);
 		expect(r.stderr).toContain('bdd-pipeline mutate: interrumpido por SIGTERM; restauré src/math.js');
 		expect(readFileSync(codeFile, 'utf8')).toBe(originalCode);
 		expect(readFileSync(join(proyecto, 'corridas'), 'utf8')).toBe('x\n');
+	});
+
+	describe('a signal that reaches only mutate, as Ctrl+C does', () => {
+		const original = 'export function sumar(a, b) {\n\treturn a + b;\n}\n';
+		const pidDelTest = () => Number(readFileSync(join(proyecto, 'pid'), 'utf8'));
+		const empezo = () => existsSync(join(proyecto, 'pid')) && pidDelTest() > 0;
+
+		// A failure of these tests leaves nothing running.
+		afterEach(() => {
+			if (empezo() && vive(pidDelTest())) process.kill(pidDelTest(), 'SIGKILL');
+		});
+
+		/** The test hangs with a mutant (or always), and ends with an exit code when a signal stops it, as Vitest does. */
+		function proyectoColgado(cuando: string): void {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+			writeFileSync(join(proyecto, 'src/math.js'), original);
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`import { readFileSync, writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => process.exit(1));
+if (${cuando}) {
+	setTimeout(() => {}, 20_000);
+	writeFileSync('pid', String(process.pid));
+}
+`
+			);
+		}
+
+		it.each([
+			['SIGINT', 130],
+			['SIGTERM', 143],
+			['SIGHUP', 129]
+		] as const)('%s stops the test command, restores the file and counts no kill', async (senal, codigo) => {
+			proyectoColgado("readFileSync('src/math.js', 'utf8').includes('a - b')");
+			const { hijo, fin } = lanzarMutate('src/math.js', '--test-command', 'node test.js');
+			await hastaQue(empezo);
+			hijo.kill(senal);
+
+			const r = await fin;
+
+			expect(r.codigo).toBe(codigo);
+			expect(r.stderr).toBe(`bdd-pipeline mutate: interrumpido por ${senal}; restauré src/math.js\n`);
+			expect(r.stdout).not.toContain('Score de mutación');
+			expect(readFileSync(join(proyecto, 'src/math.js'), 'utf8')).toBe(original);
+			expect(vive(pidDelTest())).toBe(false);
+			expect(existsSync(join(proyecto, 'tmp/mutantes-muertos.json'))).toBe(false);
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+		});
+
+		it('before the first mutant it does not say that the suite fails', async () => {
+			proyectoColgado('true');
+			const { hijo, fin } = lanzarMutate('src/math.js', '--test-command', 'node test.js');
+			await hastaQue(empezo);
+			hijo.kill('SIGINT');
+
+			const r = await fin;
+
+			expect(r.codigo).toBe(130);
+			expect(r.stderr).toBe('bdd-pipeline mutate: interrumpido por SIGINT; restauré src/math.js\n');
+			expect(vive(pidDelTest())).toBe(false);
+		});
+
+		it('a test command that ignores the signal does not hold it', async () => {
+			proyectoColgado("readFileSync('src/math.js', 'utf8').includes('a - b')");
+			const test = readFileSync(join(proyecto, 'test.js'), 'utf8');
+			writeFileSync(join(proyecto, 'test.js'), test.replace('() => process.exit(1)', '() => {}'));
+			const { hijo, fin } = lanzarMutate('src/math.js', '--test-command', 'node test.js');
+			await hastaQue(empezo);
+			hijo.kill('SIGINT');
+
+			expect((await fin).codigo).toBe(130);
+			expect(vive(pidDelTest())).toBe(false);
+		});
+
+		it('what the test command started and ignores the signal ends too', async () => {
+			proyectoColgado("readFileSync('src/math.js', 'utf8').includes('a - b')");
+			const test = readFileSync(join(proyecto, 'test.js'), 'utf8');
+			// It shares no output with the test command, which ends right away and does not wait for it.
+			const terco = `trap '' TERM; echo $$ > pid; while :; do sleep 0.1; done`;
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`import { spawn } from 'node:child_process';\n${test.replace("writeFileSync('pid', String(process.pid));", () => `spawn('bash', ['-c', ${JSON.stringify(terco)}], { stdio: 'ignore' });`)}`
+			);
+			const { hijo, fin } = lanzarMutate('src/math.js', '--test-command', 'node test.js');
+			await hastaQue(empezo);
+			hijo.kill('SIGINT');
+
+			expect((await fin).codigo).toBe(130);
+			await hastaQue(() => !vive(pidDelTest()));
+		});
+
+		/** A test that loops forever on a mutant: its process answers nothing. */
+		function proyectoVitestColgado(): void {
+			mkdirSync(join(proyecto, 'tests'));
+			mkdirSync(join(proyecto, 'tmp'));
+			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+			writeFileSync(join(proyecto, 'src/math.js'), original);
+			writeFileSync(
+				join(proyecto, 'tests/math.test.js'),
+				`import { writeFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { sumar } from '../src/math.js';
+it('suma', () => {
+	if (sumar(2, 1) !== 3) {
+		writeFileSync('pid', String(process.pid));
+		while (true) {}
+	}
+});
+`
+			);
+		}
+
+		it.each([[[]], [['--skip-baseline']]])('--runner vitest: SIGINT stops its workers too (%s)', async (extra) => {
+			proyectoVitestColgado();
+			const { hijo, fin } = lanzarMutate('src/math.js', '--runner', 'vitest', ...extra, '--test-command', 'npx vitest run');
+			await hastaQue(empezo);
+			hijo.kill('SIGINT');
+
+			const r = await fin;
+
+			expect(r.codigo).toBe(130);
+			expect(r.stderr).toBe('bdd-pipeline mutate: interrumpido por SIGINT; restauré src/math.js\n');
+			expect(readFileSync(join(proyecto, 'src/math.js'), 'utf8')).toBe(original);
+			expect(existsSync(join(proyecto, 'tmp/mutantes-muertos.json'))).toBe(false);
+			await hastaQue(() => !vive(pidDelTest()));
+		});
+
+		it('--runner vitest: its workers end with mutate even when it dies of a SIGKILL', async () => {
+			proyectoVitestColgado();
+			const { hijo, fin } = lanzarMutate('src/math.js', '--runner', 'vitest', '--test-command', 'npx vitest run');
+			await hastaQue(empezo);
+			hijo.kill('SIGKILL');
+			await fin;
+
+			await hastaQue(() => !vive(pidDelTest()));
+		});
 	});
 
 	it('past BDD_PIPELINE_DEADLINE it runs no more mutants, restores the file and exits 124', () => {
@@ -1752,7 +1908,7 @@ it('suma', () => {
 				expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  0');
 				expect(r.codigo).toBe(0);
 				const pid = Number(readFileSync(join(proyecto, 'pid'), 'utf8'));
-				await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'));
+				await vi.waitFor(() => expect(vive(pid)).toBe(false));
 			});
 
 			it('the next run starts another one, and only then', () => {

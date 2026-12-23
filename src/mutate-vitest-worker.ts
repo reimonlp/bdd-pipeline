@@ -190,6 +190,9 @@ async function correr(id: number, archivoAbs: string, filtros?: string[], exclui
 	});
 }
 
+// `mutate` died without closing this worker (a SIGKILL): it ends with every process it started, also one that loops on a mutant.
+process.on('disconnect', () => process.kill(-process.pid, 'SIGKILL'));
+
 process.on('message', async (msg: MensajeAlWorker) => {
 	try {
 		if (msg.tipo === 'init') await iniciar(msg.opciones, msg.objetivos);

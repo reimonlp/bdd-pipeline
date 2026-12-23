@@ -15,8 +15,9 @@ import type { MensajeAlWorker, OpcionesVitestWorker, RespuestaDelWorker } from '
 
 const VITEST_WORKER = fileURLToPath(new URL('./mutate-vitest-worker.ts', import.meta.url));
 
-/** The signals of a killed process group: the run stops and restores the file instead of leaving a mutant in the source. */
+/** The signals that stop a run: it restores the file instead of leaving a mutant in the source. */
 const INTERRUPCIONES = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+type Interrupcion = (typeof INTERRUPCIONES)[number];
 
 export interface Mutante {
 	linea: number; // 1-based
@@ -649,7 +650,7 @@ function escribirAtomico(ruta: string, contenido: string): void {
 
 interface Corrida {
 	status: number | null;
-	senal?: (typeof INTERRUPCIONES)[number];
+	senal?: Interrupcion;
 	timeout?: boolean;
 	salida: string;
 	duracionMs: number;
@@ -662,12 +663,50 @@ const fallo = (c: Corrida): boolean => c.timeout === true || c.status !== 0;
 
 const ultimasLineas = (salida: string): string => salida.trimEnd().split('\n').slice(-20).join('\n');
 
+const SIN_CORRER: Corrida = { status: null, salida: '', duracionMs: 0 };
+
+/** The timer of a limit; without a limit there is none. */
+const alVencer = (limiteMs: number | undefined, hacer: () => void) => (limiteMs === undefined ? undefined : setTimeout(hacer, limiteMs));
+
 /** Kills a detached child with everything it started. */
-function matarGrupo(hijo: ChildProcess): void {
+function matarGrupo(hijo: ChildProcess, senal: NodeJS.Signals = 'SIGKILL'): void {
 	try {
-		if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
+		if (hijo.pid !== undefined) process.kill(-hijo.pid, senal);
 	} catch {
-		hijo.kill('SIGKILL');
+		hijo.kill(senal);
+	}
+}
+
+/**
+ * The runs in progress. Each child has a process group of its own, so that --timeout can kill it whole, and a signal to
+ * this process (Ctrl+C, a killed gate step) does not reach it: it is passed on here. From then on no run starts, and each
+ * one answers with the signal, whatever its command says: Vitest ends with an exit code, which would count as a kill.
+ */
+class EnCurso {
+	senal: Interrupcion | undefined;
+	private readonly hijos = new Set<ChildProcess>();
+
+	agregar(hijo: ChildProcess): void {
+		this.hijos.add(hijo);
+		hijo.once('close', () => this.hijos.delete(hijo));
+	}
+
+	/** What a run answers: once interrupted, the signal and not what the command said. */
+	respuesta(r: Corrida): Corrida {
+		return this.senal ? { ...r, senal: this.senal } : r;
+	}
+
+	interrumpir(senal: Interrupcion): void {
+		this.senal ??= senal;
+		for (const hijo of this.hijos) {
+			matarGrupo(hijo, 'SIGTERM');
+			// One that does not end on its own does not hold the run, and what it started does not outlive it.
+			const plazo = setTimeout(() => matarGrupo(hijo), 2_000);
+			hijo.once('close', () => {
+				clearTimeout(plazo);
+				matarGrupo(hijo);
+			});
+		}
 	}
 }
 
@@ -681,8 +720,10 @@ class ClienteVitestWorker {
 	private readonly dir: string;
 	private readonly opciones: OpcionesVitestWorker;
 	private readonly objetivos: string[];
+	private readonly enCurso: EnCurso;
 
-	constructor(dir: string, opciones: OpcionesVitestWorker, objetivos: string[]) {
+	constructor(enCurso: EnCurso, dir: string, opciones: OpcionesVitestWorker, objetivos: string[]) {
+		this.enCurso = enCurso;
 		this.dir = dir;
 		this.opciones = opciones;
 		this.objetivos = objetivos;
@@ -696,6 +737,7 @@ class ClienteVitestWorker {
 			detached: true
 		});
 		this.hijo = hijo;
+		this.enCurso.agregar(hijo);
 		let stderr = '';
 		hijo.stderr?.on('data', (d) => (stderr += d));
 		await new Promise<void>((resolver, rechazar) => {
@@ -724,29 +766,27 @@ class ClienteVitestWorker {
 	}
 
 	async correr(archivoAbs: string, filtros?: string[], excluir?: string[], limiteMs?: number, nombreTest?: string): Promise<Corrida> {
+		if (this.enCurso.senal) return this.enCurso.respuesta(SIN_CORRER);
 		await this.iniciar();
 		const hijo = this.hijo!;
 		const id = ++this.seq;
 		const inicio = Date.now();
 		return new Promise<Corrida>((resolver) => {
 			let expiro = false;
-			const limpiar = () => {
-				if (temporizador) clearTimeout(temporizador);
+			const terminar = (r: Corrida) => {
+				clearTimeout(temporizador);
 				hijo.off('message', alMensaje);
 				hijo.off('close', alCerrar);
+				resolver(this.enCurso.respuesta(r));
 			};
-			const temporizador =
-				limiteMs === undefined
-					? undefined
-					: setTimeout(() => {
-							expiro = true;
-							matarGrupo(hijo);
-							this.hijo = undefined;
-						}, limiteMs);
+			const temporizador = alVencer(limiteMs, () => {
+				expiro = true;
+				matarGrupo(hijo);
+				this.hijo = undefined;
+			});
 			const alMensaje = (msg: RespuestaDelWorker) => {
 				if (msg.tipo === 'resultado' && msg.id === id) {
-					limpiar();
-					resolver({
+					terminar({
 						status: msg.ok ? 0 : 1,
 						salida: '',
 						duracionMs: msg.duracionMs,
@@ -755,14 +795,12 @@ class ClienteVitestWorker {
 						vacio: msg.vacio
 					});
 				} else if (msg.tipo === 'error' && (msg.id === undefined || msg.id === id)) {
-					limpiar();
-					resolver({ status: 1, salida: msg.mensaje, duracionMs: Date.now() - inicio });
+					terminar({ status: 1, salida: msg.mensaje, duracionMs: Date.now() - inicio });
 				}
 			};
 			const alCerrar = (status: number | null, signal: NodeJS.Signals | null) => {
-				limpiar();
 				this.hijo = undefined;
-				resolver({
+				terminar({
 					status,
 					senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
 					timeout: expiro || undefined,
@@ -1083,6 +1121,7 @@ interface Medicion {
 	limite?: number;
 	limiteMutanteMs?: number;
 	entorno: NodeJS.ProcessEnv;
+	enCurso: EnCurso;
 	/**
 	 * What the runs that failed with a mutant do without it. A command built here can be wrong (an option it does not
 	 * know, a path it cut), and a test may not pass alone: such a run fails with every mutant, and kills none.
@@ -1194,6 +1233,7 @@ function prepararMedicion(args: string[]): Medicion {
 		limite: plazo(),
 		limiteMutanteMs: opciones.timeoutMs,
 		entorno: entornoDeLosTests(objetivos),
+		enCurso: new EnCurso(),
 		sinMutante: new Map(),
 		descartados: [],
 		clientes: []
@@ -1215,33 +1255,27 @@ function anunciar(m: Medicion): void {
 }
 
 function correrComando(m: Medicion, dir: string, cmd: string, limiteMs?: number): Promise<Corrida> {
+	if (m.enCurso.senal) return Promise.resolve(m.enCurso.respuesta(SIN_CORRER));
 	return new Promise<Corrida>((resolver) => {
 		const inicio = Date.now();
 		const [programa, argumentos] = comandoDirecto(cmd) ?? ['bash', ['-c', cmd]];
 		const hijo = spawn(programa, argumentos, { cwd: dir, detached: true, env: m.entorno });
+		m.enCurso.agregar(hijo);
 		let salida = '';
 		let expiro = false;
 		let resuelto = false;
 		hijo.stdout.on('data', (d) => (salida += d));
 		hijo.stderr.on('data', (d) => (salida += d));
-		const temporizador =
-			limiteMs === undefined
-				? undefined
-				: setTimeout(() => {
-						expiro = true;
-						matarGrupo(hijo);
-					}, limiteMs);
+		const temporizador = alVencer(limiteMs, () => {
+			expiro = true;
+			matarGrupo(hijo);
+		});
 		const terminar = (status: number | null, signal: NodeJS.Signals | null) => {
 			if (resuelto) return;
 			resuelto = true;
-			if (temporizador) clearTimeout(temporizador);
-			resolver({
-				status,
-				senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
-				timeout: expiro || undefined,
-				salida,
-				duracionMs: Date.now() - inicio
-			});
+			clearTimeout(temporizador);
+			const senal = expiro ? undefined : INTERRUPCIONES.find((s) => s === signal);
+			resolver(m.enCurso.respuesta({ status, senal, timeout: expiro || undefined, salida, duracionMs: Date.now() - inicio }));
 		};
 		hijo.on('error', (err) => {
 			salida += String(err);
@@ -1251,7 +1285,7 @@ function correrComando(m: Medicion, dir: string, cmd: string, limiteMs?: number)
 	});
 }
 
-const interrumpido = (senal: (typeof INTERRUPCIONES)[number], archivoRel: string): Corte => ({
+const interrumpido = (senal: Interrupcion, archivoRel: string): Corte => ({
 	codigo: 128 + constants.signals[senal],
 	motivo: `interrumpido por ${senal}`,
 	archivoRel
@@ -1305,7 +1339,7 @@ async function prepararVitest(m: Medicion): Promise<Lugar[]> {
 	const opciones: OpcionesVitestWorker = { ...parsearOpcionesVitest(m.testCommand), ...(workers > 1 ? { singleWorker: true } : {}) };
 	m.clientes = lugares.map((lugar, i) => {
 		// Only worker 0 walks Vitest's module graph for related specs; workers 1..N-1 skip that startup cost.
-		lugar.vitest = new ClienteVitestWorker(lugar.dir, opciones, i === 0 ? m.objetivos.map((o) => relative(m.cwd, o.rutaAbs)) : []);
+		lugar.vitest = new ClienteVitestWorker(m.enCurso, lugar.dir, opciones, i === 0 ? m.objetivos.map((o) => relative(m.cwd, o.rutaAbs)) : []);
 		return lugar.vitest;
 	});
 	const inicios = m.clientes.map((c) => c.iniciar());
@@ -1562,18 +1596,22 @@ async function cerrar(m: Medicion): Promise<void> {
 
 /** Runs every mutant and leaves the project as it was, whatever happens. */
 async function medir(m: Medicion): Promise<void> {
-	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
-	const ignorar = () => {};
-	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
+	// Without a handler Node dies on the signal before `finally` restores the file; with one, the run it cuts ends the loop.
+	const interrumpir = (senal: NodeJS.Signals) => m.enCurso.interrumpir(senal as Interrupcion);
+	for (const senal of INTERRUPCIONES) process.on(senal, interrumpir);
 	if (m.objetivos.length === 1) m.registro.anotar(m.objetivos[0]);
 	try {
 		const lugares = await prepararLugares(m);
 		await Promise.all(lugares.map((lugar) => trabajar(m, lugar)));
 		console.log('\n');
 		avisarDescartados(m);
+	} catch (error) {
+		// A worker of Vitest cut while it starts is an error; the signal explains it.
+		if (!m.enCurso.senal) throw error;
+		m.corte = interrumpido(m.enCurso.senal, m.objetivos[0].archivoRel);
 	} finally {
 		await cerrar(m);
-		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
+		for (const senal of INTERRUPCIONES) process.off(senal, interrumpir);
 	}
 	if (!m.corte) return;
 	const { codigo, motivo, archivoRel, salida } = m.corte;

@@ -61,8 +61,7 @@ const EXCEPCIONES: Record<string, number> = {
 	'eta corridas': 11,
 	'merge consolidarJsonObjeto': 11,
 	'merge consolidarMutantesMuertos': 11,
-	'mutate testsRelacionados': 11,
-	'mutate.ClienteVitestWorker correr': 11
+	'mutate testsRelacionados': 11
 };
 
 const { tools } = JSON.parse(readFileSync('bdd-pipeline.config.json', 'utf8')) as { tools: { crapper: string } };
