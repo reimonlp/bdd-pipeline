@@ -1579,3 +1579,120 @@ describe('the V8 compile cache of the CLI', () => {
 		expect(propia()).toBe(0);
 	});
 });
+
+describe('gate: the steps a perChangedFile or perPackageFeature definition becomes', () => {
+	const corridos = () => (existsSync(join(raiz, 'corridos')) ? readFileSync(join(raiz, 'corridos'), 'utf8').trim().split('\n') : []);
+	/** The gate of qa with only this step, which writes its files in `corridos`; `corridos` starts empty. */
+	function conPaso(paso: Record<string, unknown>): void {
+		const gate = configEjemplo().gate as { steps: Record<string, unknown>; roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps: { p: { name: 'p {{file}}', command: `echo {{file}} >> ${raiz}/corridos`, ...paso } }, roles: { ...gate.roles, qa: { steps: ['p'] } } } }));
+		rmSync(join(raiz, 'corridos'), { force: true });
+	}
+	const pendiente = (texto: string) => {
+		mkdirSync(join(repo, 'docs/pipeline'), { recursive: true });
+		writeFileSync(join(repo, 'docs/pipeline/pendientes.txt'), texto);
+	};
+	const VERDE = 'GATE qa: OK\n';
+
+	const ARCHIVOS = { kind: 'perChangedFile', match: '\\.(ts|feature)$' };
+	/** Every kind of file a step can choose from. */
+	function cambiarDeTodo(): void {
+		pendiente('# nada\nlogin\n');
+		for (const archivo of ['src/a.ts', 'src/a.test.ts', 'src/borrado.ts', 'docs/nota.md', 'features/lista.feature', 'features/login.feature', 'otra/login.feature']) commitDeQa(archivo);
+		rmSync(join(repo, 'src/borrado.ts'));
+		commitDeQa();
+	}
+
+	it.each([
+		['the changed files that match and still exist', {}, ['features/lista.feature', 'features/login.feature', 'otra/login.feature', 'src/a.test.ts', 'src/a.ts']],
+		['without the ones in exclude', { exclude: '\\.test\\.ts$' }, ['features/lista.feature', 'features/login.feature', 'otra/login.feature', 'src/a.ts']],
+		['without the pending features with skipPending', { skipPending: true }, ['features/lista.feature', 'otra/login.feature', 'src/a.test.ts', 'src/a.ts']]
+	])('runs on %s, one by one or in a batch', (_, opciones, archivos) => {
+		cambiarDeTodo();
+		conPaso({ ...ARCHIVOS, ...opciones });
+		expect(correrGate()).toEqual({ codigo: 0, salida: archivos.map((a) => `✓ p ${a}\n`).join('') + VERDE });
+		expect(corridos()).toEqual(archivos);
+
+		conPaso({ ...ARCHIVOS, ...opciones, batch: true });
+		commitDeQa();
+		expect(correrGate()).toEqual({ codigo: 0, salida: `✓ p ${archivos.join(' ')}\n${VERDE}` });
+		expect(corridos()).toEqual([archivos.join(' ')]);
+	});
+
+	it.each([[false], [true]])('has no step when no file matches (batch: %s)', (batch) => {
+		conPaso({ ...ARCHIVOS, batch });
+		expect(correrGate()).toEqual({ codigo: 0, salida: VERDE });
+		expect(existsSync(join(repo, 'tmp/gate-pasos-qa.json'))).toBe(false);
+	});
+
+	it('a batch names its files in {{files}} and {{file}} alike, and later says each file that already passed before the ones it runs', () => {
+		conPaso({ ...ARCHIVOS, batch: true, name: 'p {{files}} = {{file}}', command: `echo {{files}} = {{file}} >> ${raiz}/corridos` });
+		for (const archivo of ['src/a.ts', 'src/b.ts', 'src/c.ts']) commitDeQa(archivo);
+		expect(correrGate().salida).toBe(`✓ p src/a.ts src/b.ts src/c.ts = src/a.ts src/b.ts src/c.ts\n${VERDE}`);
+		commitDeQa('src/b.ts');
+		expect(correrGate().salida).toBe(`✓ p src/a.ts = src/a.ts (already passed with this file)\n✓ p src/c.ts = src/c.ts (already passed with this file)\n✓ p src/b.ts = src/b.ts\n${VERDE}`);
+		commitDeQa();
+		expect(correrGate().salida).toBe(`${['a', 'b', 'c'].map((n) => `✓ p src/${n}.ts = src/${n}.ts (already passed with this file)\n`).join('')}${VERDE}`);
+		expect(corridos()).toEqual(['src/a.ts src/b.ts src/c.ts = src/a.ts src/b.ts src/c.ts', 'src/b.ts = src/b.ts']);
+	});
+
+	it('a batch that fails, by its exit code or by its check, records no file as passed', () => {
+		commitDeQa('src/a.ts');
+		const comando = `echo {{files}} >> ${raiz}/corridos; cat ${raiz}/salida; test ! -e ${raiz}/falla`;
+		conPaso({ ...ARCHIVOS, batch: true, command: comando, check: 'nothingLeftToMutate' });
+		writeFileSync(join(raiz, 'salida'), 'total=3\n');
+		expect(correrGate()).toEqual({ codigo: 1, salida: expect.stringContaining('GATE qa: FALLA en p src/a.ts — quedaban 3 mutaciones sin registrar') });
+		writeFileSync(join(raiz, 'salida'), 'total=0\n');
+		writeFileSync(join(raiz, 'falla'), '');
+		commitDeQa();
+		expect(correrGate()).toEqual({ codigo: 1, salida: 'GATE qa: FALLA en p src/a.ts\ntotal=0\n\n' });
+		rmSync(join(raiz, 'falla'));
+		commitDeQa();
+		expect(correrGate()).toEqual({ codigo: 0, salida: `✓ p src/a.ts\n${VERDE}` });
+		expect(corridos()).toEqual(['src/a.ts', 'src/a.ts', 'src/a.ts']);
+	});
+
+	it('a batch runs a file again when its inputs or its command change', () => {
+		const paso = { ...ARCHIVOS, match: '^src/', batch: true, inputs: ['datos.txt'] };
+		conPaso(paso);
+		commitDeQa('src/a.ts');
+		expect(correrGate().codigo).toBe(0);
+		commitDeQa('otro.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts']);
+		commitDeQa('datos.txt');
+		expect(correrGate().codigo).toBe(0);
+		expect(corridos()).toEqual(['src/a.ts', 'src/a.ts']);
+		conPaso({ ...paso, command: `echo otra vez {{file}} >> ${raiz}/corridos` });
+		expect(correrGate().codigo).toBe(0);
+		expect(corridos()).toEqual(['otra vez src/a.ts']);
+	});
+
+	it('a batch that uses an empty test list is skipped, and its files count as not passed', () => {
+		conPaso({ ...ARCHIVOS, batch: true, command: `echo {{files}} {{packageTests}} >> ${raiz}/corridos` });
+		commitDeQa('src/a.ts');
+		expect(correrGate()).toEqual({ codigo: 0, salida: `- p src/a.ts: omitido, {{packageTests}} no tiene tests\n${VERDE}` });
+		commitDeQa();
+		expect(correrGate().salida).toContain('- p src/a.ts: omitido');
+		expect(corridos()).toEqual([]);
+	});
+
+	it('perPackageFeature runs on each feature the package lists, changed or not, and has no step without a package', () => {
+		conPaso({ kind: 'perPackageFeature' });
+		expect(correrGate()).toEqual({ codigo: 0, salida: VERDE });
+		mkdirSync(join(repo, 'docs'), { recursive: true });
+		writeFileSync(join(repo, 'docs/login.md'), '# login\n\n## Artefactos\n- Gherkin: `features/b.feature` (S1), `features/a.feature` (S2)\n\n## qa\n**Puede editar**: `cambio.txt`, `features/`\n');
+		commitDeQa('features/a.feature');
+		commitDeQa('features/b.feature');
+		commitDeQa();
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/login.md\n');
+		expect(correrGate()).toEqual({ codigo: 0, salida: `✓ p features/b.feature\n✓ p features/a.feature\n${VERDE}` });
+		expect(corridos()).toEqual(['features/b.feature', 'features/a.feature']);
+	});
+
+	it.each([[undefined], ['command']])('a step of kind %s runs its command once, under its name in gate.steps', (kind) => {
+		conPaso({ kind, name: undefined, command: `echo una >> ${raiz}/corridos` });
+		expect(correrGate()).toEqual({ codigo: 0, salida: `✓ p\n${VERDE}` });
+		expect(corridos()).toEqual(['una']);
+	});
+});

@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cargarConfig } from '../../src/config.ts';
 import { datosDeStatus, textoDeStatus, type DatosDeStatus } from '../../src/status.ts';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from '../apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
 
 let principal: string;
 let worktree: string;
@@ -274,5 +274,171 @@ describe('textoDeStatus: las secciones opcionales', () => {
 
 	it('con el paquete faltante solo dice eso', () => {
 		expect(textoDeStatus(datos({ paqueteFaltante: true }))).toBe("\n=== BDD Pipeline Status ===\nEl paquete actual 'docs/pipeline/paquetes/login.md' no existe en disco.\n");
+	});
+});
+
+describe('datosDeStatus: la ETA, con la hora fija', () => {
+	const MIN = 60_000;
+	const HORA = 60 * MIN;
+	const AHORA = new Date(2026, 0, 15, 12, 0).getTime();
+	const VIEJO = 'docs/pipeline/paquetes/vieja.md';
+	const ESPECIFICADO = '# login\n\n## Log\n- L1 pedido\n\n## Specs\n- **S1**: «regla»\n\n## Artefactos\n- `features/login.feature` (S1)\n';
+	const IMPLEMENTACION = ['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa'];
+
+	const parada = (rol: string, minutosAtras: number, cambios: Record<string, unknown> = {}, checkout = worktree) =>
+		writeFileSync(
+			join(checkout, 'tmp/tiempos.jsonl'),
+			`${JSON.stringify({ tipo: 'parada', rol, paquete: PAQUETE, agente: 'a', inicio: AHORA - (minutosAtras + 5) * MIN, fin: AHORA - minutosAtras * MIN, estado: 'DONE', minutos: 5, ...cambios })}\n`,
+			{ flag: 'a' }
+		);
+	/** Two runs of an earlier feature, so that the median and the p90 are told apart. */
+	const historial = (rol: string, uno: number, otro: number) => {
+		for (const [i, minutos] of [uno, otro].entries()) parada(rol, 0, { paquete: VIEJO, inicio: AHORA - (48 - i) * HORA - minutos * MIN, fin: AHORA - (48 - i) * HORA, minutos });
+	};
+	/** `rol` wrote a line of progress `minutosAtras` minutes ago. */
+	const avanzar = (rol: string, minutosAtras: number, checkout = worktree) => {
+		const ruta = join(checkout, 'tmp/progreso.log');
+		writeFileSync(ruta, `${new Date(AHORA - minutosAtras * MIN).toTimeString().slice(0, 5)} ${rol}: trabajando\n`, { flag: 'a' });
+		utimesSync(ruta, AHORA / 1000, AHORA / 1000);
+	};
+	/** The commits of `roles`, hours apart: they leave no samples. */
+	const terminados = (...roles: string[]) => {
+		for (const [i, rol] of roles.entries()) gitConFecha(worktree, (AHORA - (50 - 5 * i) * HORA) / 1000, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+	};
+	const paquete = (texto: string) => writeFileSync(join(principal, PAQUETE), texto);
+	const datos = () => datosDeStatus(cargarConfig(join(principal, 'bdd-pipeline.config.json')), principal);
+	/** The ETA of the roles that have one. */
+	const etas = () => {
+		const { especificacion, implementacion } = datos();
+		return Object.fromEntries([...especificacion, ...implementacion].flatMap(({ rol, eta }) => (eta === undefined ? [] : [[rol, eta]])));
+	};
+	const SIN = Object.fromEntries(IMPLEMENTACION.map((r) => [r, 'sin historial']));
+	const APROBACION = 'Esperas por vos (aparte de la ETA): la aprobación de la especificación antes de core (no se mide).';
+
+	beforeEach(() => {
+		vi.spyOn(Date, 'now').mockReturnValue(AHORA);
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		paquete(ESPECIFICADO);
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('sin historial lo dice en cada rol y en la cadena, y nombra la aprobación que falta', () => {
+		expect(etas()).toEqual(SIN);
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: sin historial para estimarla.', APROBACION]);
+	});
+
+	it('el estimado es la mediana, con el p90 aparte, y la cadena suma las medianas', () => {
+		for (const rol of IMPLEMENTACION) historial(rol, 10, 5);
+		expect(etas()).toEqual(Object.fromEntries(IMPLEMENTACION.map((r) => [r, 'unos 10 min (hasta 10)'])));
+		for (const n of [1, 2, 3]) parada('core', 0, { paquete: `otro-${n}`, inicio: AHORA - (30 - n) * HORA - 6 * MIN, fin: AHORA - (30 - n) * HORA });
+		expect(etas().core).toBe('unos 6 min (hasta 10)');
+		expect(datos().etaDeLaCadena[0]).toBe('ETA de la cadena: unos 66 min, cerca de las 13:06 (sin contar las esperas por vos).');
+	});
+
+	it('un rol hecho dice lo que tomó su última corrida de este paquete, con su estimado si lo tuvo', () => {
+		terminados('core', 'acceptance', 'ui', 'cleaner', 'architect');
+		parada('core', 90, { minutos: 40, estimado: 30 });
+		parada('core', 60, { minutos: 12.6, estimado: 10 });
+		parada('core', 50, { minutos: 99, paquete: VIEJO });
+		parada('acceptance', 40, { minutos: 7.4 });
+		parada('ui', 30, { minutos: null, estimado: 3 });
+		parada('cleaner', 20, { minutos: 3, estado: 'QUESTION' });
+		expect(etas()).toEqual({ core: 'tomó 13 min (estimado 10)', acceptance: 'tomó 7 min', hardener: 'sin historial', qa: 'sin historial' });
+	});
+
+	it('un rol pendiente que ya cerró una corrida de este paquete muestra su estimado, no lo que tomó', () => {
+		parada('core', 60, { minutos: 12 });
+		expect(etas().core).toBe('unos 5 min (hasta 5)');
+	});
+
+	it('el rol en curso dice lo que lleva y lo que le falta, y la cadena cuenta solo lo que le falta', () => {
+		terminados('core', 'acceptance', 'ui', 'cleaner', 'architect');
+		historial('hardener', 30, 20);
+		historial('qa', 8, 8);
+		avanzar('hardener', 10);
+		expect(etas()).toEqual({ hardener: 'lleva 10 min de trabajo: le faltan unos 20 min', qa: 'unos 8 min (hasta 8)' });
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: unos 28 min, cerca de las 12:28 (sin contar las esperas por vos).']);
+	});
+
+	it.each([
+		[1, 'lleva 1 min de trabajo: le faltan unos 29 min'],
+		[0, 'unos 30 min (hasta 30)']
+	])('el rol en curso que lleva %i min', (lleva, eta) => {
+		historial('core', 30, 20);
+		avanzar('core', lleva);
+		expect(etas().core).toBe(eta);
+	});
+
+	it('con el primer rol ya trabajando, o que ya paró una vez, no falta la aprobación', () => {
+		avanzar('core', 3);
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: sin historial para estimarla.']);
+		rmSync(join(worktree, 'tmp/progreso.log'));
+		parada('core', 10, { paquete: VIEJO });
+		expect(datos().etaDeLaCadena).toContain(APROBACION);
+		parada('core', 5);
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: al menos 5 min (sin contar las esperas por vos).']);
+	});
+
+	it('con el primer rol hecho no falta la aprobación, aunque nadie anotara su corrida', () => {
+		terminados('core');
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: sin historial para estimarla.']);
+	});
+
+	it.each([
+		['QUESTION', 'pregunta'],
+		['BLOCKED', 'bloqueo'],
+		['LIMITE', 'revisión tras el límite de bloqueos']
+	])('un rol parado en %s espera tu respuesta, y la espera va aparte', (estado, motivo) => {
+		parada('core', 20, { estado });
+		expect(etas().core).toBe(`esperando tu respuesta (${motivo}) desde las 11:40; lleva 5 min de trabajo`);
+		expect(datos().etaDeLaCadena[1]).toBe(`Esperas por vos (aparte de la ETA): core, ${motivo}, abierta desde las 11:40 (20 min).`);
+	});
+
+	it('un rol que retomó tras una pregunta suma sus dos tramos, y la espera queda cerrada', () => {
+		parada('core', 20, { estado: 'QUESTION' });
+		avanzar('core', 8);
+		expect(etas().core).toBe('lleva 13 min de trabajo');
+		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: sin historial para estimarla.', 'Esperas por vos (aparte de la ETA): core, pregunta, 12 min.']);
+	});
+
+	it('un rol de la especificación se sigue en el checkout principal, y la aprobación va tras las demás esperas', () => {
+		paquete('# login\n\n## Log\n- L1 pedido\n\n## Specs\n\n## Artefactos\n');
+		parada('analyst', 60, { minutos: 9, estimado: 4 }, principal);
+		parada('spec-writer', 20, { estado: 'QUESTION' }, principal);
+		avanzar('spec-writer', 1, worktree);
+		avanzar('spec-writer', 8, principal);
+		expect(etas()).toEqual({ analyst: 'tomó 9 min (estimado 4)', 'spec-writer': 'lleva 13 min de trabajo', 'gherkin-writer': 'sin historial', ...SIN });
+		expect(datos().etaDeLaCadena).toEqual([
+			'ETA de la cadena: sin historial para estimarla.',
+			'Esperas por vos (aparte de la ETA): spec-writer, pregunta, 12 min; la aprobación de la especificación antes de core (no se mide).'
+		]);
+	});
+
+	it('los roles de un grupo paralelo cuentan una sola vez, por el que más tarda, y se lee el registro de sus worktrees', () => {
+		const ruta = join(principal, 'bdd-pipeline.config.json');
+		const config = JSON.parse(readFileSync(ruta, 'utf8')) as { roles: Record<string, unknown> };
+		config.roles.parallel = [['acceptance', 'ui']];
+		escribirConfig(ruta, config);
+		const paralelo = `${worktree}-ui`;
+		mkdirSync(join(paralelo, 'tmp'), { recursive: true });
+		try {
+			terminados('core');
+			for (const rol of ['acceptance', 'cleaner', 'architect', 'hardener', 'qa']) historial(rol, 10, 10);
+			parada('ui', 0, { paquete: VIEJO, inicio: AHORA - 40 * HORA, fin: AHORA - 40 * HORA + 25 * MIN }, paralelo);
+			expect(etas().ui).toBe('unos 25 min (hasta 25)');
+			expect(datos().etaDeLaCadena[0]).toBe('ETA de la cadena: unos 65 min, cerca de las 13:05 (sin contar las esperas por vos).');
+		} finally {
+			rmSync(paralelo, { recursive: true, force: true });
+		}
+	});
+
+	it('con todos los roles hechos queda lo que tomó cada uno, sin la cadena', () => {
+		terminados(...IMPLEMENTACION);
+		parada('qa', 5, { minutos: 6 });
+		expect(etas()).toEqual({ qa: 'tomó 6 min' });
+		expect(datos().etaDeLaCadena).toEqual([]);
 	});
 });
