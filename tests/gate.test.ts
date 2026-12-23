@@ -1605,6 +1605,7 @@ describe('gate: the steps a perChangedFile or perPackageFeature definition becom
 
 	it.each([
 		['the changed files that match and still exist', {}, ['features/lista.feature', 'features/login.feature', 'otra/login.feature', 'src/a.test.ts', 'src/a.ts']],
+		['an empty exclude leaves nothing out', { exclude: '' }, ['features/lista.feature', 'features/login.feature', 'otra/login.feature', 'src/a.test.ts', 'src/a.ts']],
 		['without the ones in exclude', { exclude: '\\.test\\.ts$' }, ['features/lista.feature', 'features/login.feature', 'otra/login.feature', 'src/a.ts']],
 		['without the pending features with skipPending', { skipPending: true }, ['features/lista.feature', 'otra/login.feature', 'src/a.test.ts', 'src/a.ts']]
 	])('runs on %s, one by one or in a batch', (_, opciones, archivos) => {

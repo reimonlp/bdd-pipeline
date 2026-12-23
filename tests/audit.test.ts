@@ -234,6 +234,11 @@ ${['core', 'acceptance', 'ui'].map((r) => `## ${r}\n**Puede editar**:\n- \`src/$
 		expect(detalle(runAudit(`./${PAQUETE}`).stdout, 'C6')).toEqual(['[FAIL]', 'Sin gate verde en su último commit: hardener (en rojo, paso test:unit)']);
 	});
 
+	it('C7 says there is no commit of the hardener though another role is green', () => {
+		verde('core', commit('core'));
+		expect(detalle(runAudit().stdout, 'C7')).toEqual(['[OK]', 'Sin commit de hardener para verificar']);
+	});
+
 	it('claims no green gate for a package that is not the feature in the worktree, whatever stamps are left there', () => {
 		verde('hardener', commit('hardener'));
 		rmSync(join(worktree, 'tmp/paquete-actual'));
@@ -360,7 +365,8 @@ ${['core', 'acceptance', 'ui'].map((r) => `## ${r}\n**Puede editar**:\n- \`src/$
 		expect(activa(PAQUETE)).toBe(PAQUETE);
 		for (const [i, lugar] of lugares.entries()) {
 			expect(activa()).toBe(`docs/${i}.md`);
-			rmSync(join(lugar, 'tmp/paquete-actual'));
+			// An empty pointer names no package, the same as none.
+			writeFileSync(join(lugar, 'tmp/paquete-actual'), '\n');
 		}
 		expect(activa()).toBeUndefined();
 		writeFileSync(join(aparte, 'tmp/paquete-actual'), 'docs/propio.md\n');

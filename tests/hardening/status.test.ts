@@ -372,6 +372,20 @@ describe('datosDeStatus: la ETA, con la hora fija', () => {
 		expect(etas().core).toBe(eta);
 	});
 
+	it('el rol en curso que empezó hace menos de un minuto muestra su estimado', () => {
+		historial('core', 30, 20);
+		avanzar('core', 0);
+		vi.mocked(Date.now).mockReturnValue(AHORA + 30_000);
+		expect(etas().core).toBe('unos 30 min (hasta 30)');
+	});
+
+	it('de un rol que paró a preguntar cuentan los minutos de su última parada, y un estimado null no se nombra', () => {
+		terminados('core');
+		parada('core', 60, { estado: 'QUESTION', minutos: 2 });
+		parada('core', 30, { minutos: 21, estimado: null });
+		expect(etas().core).toBe('tomó 21 min');
+	});
+
 	it('con el primer rol ya trabajando, o que ya paró una vez, no falta la aprobación', () => {
 		avanzar('core', 3);
 		expect(datos().etaDeLaCadena).toEqual(['ETA de la cadena: sin historial para estimarla.']);
