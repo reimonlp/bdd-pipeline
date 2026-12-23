@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../src/follow.ts';
@@ -116,6 +116,14 @@ describe('follow: the periodic summary only says something new', () => {
 		expect(resumenes()[1]).toBe('qa: sin actividad desde hace 45 min (lleva 45 min, estimado 27)');
 	});
 
+	it('at the estimate, to the minute, it is not past it yet', () => {
+		main(['qa', '30']);
+		avanzar(30);
+		expect(resumenes()).toEqual([]);
+		avanzar(5);
+		expect(resumenes()).toHaveLength(1);
+	});
+
 	it('without an estimate there is no inactivity line', () => {
 		main(['qa']);
 		avanzar(60);
@@ -132,6 +140,88 @@ describe('follow: the periodic summary only says something new', () => {
 	});
 });
 
+describe('follow: what it reads', () => {
+	const conConfig = (cambios: Parameters<typeof configEjemplo>[0]) => {
+		process.env.BDD_PIPELINE_CONFIG = escribirConfig(join(home, 'config.json'), configEjemplo(cambios));
+	};
+	const carpetaDe = (nombre: string) => {
+		const carpeta = join(home, 'Work/tareas-hogar-worktrees', nombre, 'tmp');
+		mkdirSync(carpeta, { recursive: true });
+		return carpeta;
+	};
+
+	it('a role of a parallel group whose own worktree does not exist yet is followed in the shared one', () => {
+		conConfig({ roles: { ...configEjemplo().roles, parallel: [['core', 'acceptance']] } });
+		main(['acceptance']);
+		expect(existsSync(join(tmp, 'seguimiento-acceptance.json'))).toBe(true);
+	});
+
+	it('a role outside the parallel groups is followed in the shared one, whatever other folder has its name', () => {
+		const ajena = carpetaDe('pipeline-qa');
+		main(['qa']);
+		expect(existsSync(join(tmp, 'seguimiento-qa.json'))).toBe(true);
+		expect(existsSync(join(ajena, 'seguimiento-qa.json'))).toBe(false);
+	});
+
+	it('without --continuar it does not resume from the record of an earlier follow', () => {
+		escribirRegistro({ start: Date.now() - 50 * MINUTO_MS, lastUpdate: Date.now(), leido: 0 });
+		main(['qa', '27']);
+		escribir(join(tmp, 'u1.log'), 'x\n');
+		avanzar(5);
+		expect(avisos).toEqual([]);
+		expect(resumenes()).toEqual(['qa: lleva 5 min (estimado 27); última novedad hace 5 min']);
+	});
+
+	it('counts the tests again when the log changed only its size or only its time', () => {
+		conConfig({ follow: { suiteLogs: { qa: 'tmp/suite.log' } } });
+		const suite = join(tmp, 'suite.log');
+		main(['qa']);
+		const momento = Date.now() + MINUTO_MS;
+		const conMomento = (texto: string, ms: number) => {
+			writeFileSync(suite, texto);
+			utimesSync(suite, ms / 1000, ms / 1000);
+			avanzar(5);
+			return resumenes().at(-1)?.split('; ').at(-1);
+		};
+		expect(conMomento('✓✓\n', momento)).toBe('la suite lleva 2 tests pasados');
+		expect(conMomento('✓✓✓\n', momento)).toBe('la suite lleva 3 tests pasados');
+		expect(conMomento('✓xxxxxx\n', momento + MINUTO_MS)).toBe('la suite lleva 1 tests pasados');
+	});
+
+	it('a folder named like a log is no news, nor is a log older than the follow', () => {
+		hace(log, 120);
+		writeFileSync(join(tmp, 'viejo.log'), 'x\n');
+		hace(join(tmp, 'viejo.log'), 60);
+		mkdirSync(join(tmp, 'carpeta.log'));
+		escribirRegistro({ start: Date.now() - 10 * MINUTO_MS, lastUpdate: Date.now(), leido: 16 });
+		main(['qa', '--continuar']);
+		expect(resumenes()).toEqual(['qa: lleva 10 min; última novedad hace 120 min']);
+	});
+
+	it('does not remove the temporary of a live follower of another user', () => {
+		const ajeno = join(tmp, 'seguimiento-qa.json.1');
+		writeFileSync(ajeno, '{}');
+		main(['qa']);
+		expect(existsSync(ajeno)).toBe(true);
+	});
+
+	it.each([[[]], [['--continuar']]])('after the release line it prints nothing else, with %j', (opciones: string[]) => {
+		const salir = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		escribirRegistro({ start: Date.now(), lastUpdate: Date.now(), leido: 16 });
+		const liberado = '10:31 qa: hook SubagentStop: gate OK, permitiendo cierre del rol\n';
+		if (opciones.length > 0) appendFileSync(log, liberado);
+		main(['qa', '27', ...opciones]);
+		if (opciones.length === 0) appendFileSync(log, liberado);
+		avanzar(0.25);
+		appendFileSync(log, '10:32 qa: otra cosa\n');
+		avanzar(1);
+		expect(avisos).toEqual([liberado, '']);
+		expect(lineas).toEqual([]);
+		// It exits once its output is flushed.
+		expect(salir).not.toHaveBeenCalled();
+	});
+});
+
 describe('follow --continuar: the elapsed clock', () => {
 	const DOS_DIAS = 2 * 24 * 60;
 
@@ -142,6 +232,15 @@ describe('follow --continuar: the elapsed clock', () => {
 		main(['qa', '57', '--continuar']);
 		expect(avisos.join('')).toContain('10:30 qa: retomado');
 		expect(resumenes()).toEqual(['qa: lleva 0 min (estimado 57); última novedad hace 0 min']);
+	});
+
+	it.each([
+		[60 * MINUTO_MS, 180],
+		[60 * MINUTO_MS + 1, 0]
+	])('after %i ms without a follower the role has been running for %i min', (pausa, lleva) => {
+		escribirRegistro({ start: Date.now() - 180 * MINUTO_MS, lastUpdate: Date.now() - pausa, leido: 16 });
+		main(['qa', '--continuar']);
+		expect(resumenes()[0]).toMatch(new RegExp(`^qa: lleva ${lleva} min;`));
 	});
 
 	it('keeps the clock when it is resumed within the hour', () => {
@@ -218,5 +317,47 @@ describe('follow: the ETA of the role and of the chain, and the waits for the us
 		avanzar(5);
 		expect(resumenes()[1]).toBe(`qa: esperando tu respuesta (pregunta) desde las ${horaDe(pregunta)}, hace 18 min; no cuenta en la ETA`);
 		expect(resumenes().join('\n')).not.toContain('sin actividad');
+	});
+
+	describe('it does not wait for the user', () => {
+		const pregunta = (cambios: Record<string, unknown> = {}, momento = Date.now()) =>
+			anotar({ tipo: 'parada', rol: 'qa', paquete: PAQUETE, agente: 'a1', inicio: momento - MINUTO_MS, fin: momento, estado: 'QUESTION', ...cambios });
+		const quieto = ['qa: sin actividad desde hace 5 min (lleva 5 min, estimado 1)'];
+
+		beforeEach(() => hace(log, 0));
+
+		it.each([
+			['of another role', { rol: 'core' }],
+			['about another package', { paquete: 'docs/pipeline/paquetes/otra.md' }]
+		])('for a question %s', (_caso, cambios) => {
+			main(['qa', '1']);
+			pregunta(cambios);
+			avanzar(5);
+			expect(resumenes()).toEqual(quieto);
+		});
+
+		it('for a question from before the follow started, but it does for one asked at that very moment', () => {
+			const antes = Date.now() - 1;
+			main(['qa', '1']);
+			pregunta({}, antes);
+			avanzar(5);
+			expect(resumenes()).toEqual(quieto);
+			vi.clearAllTimers();
+			lineas = [];
+			main(['qa', '1']);
+			pregunta();
+			hace(log, 0);
+			avanzar(5);
+			expect(resumenes()[0]).toContain('qa: esperando tu respuesta (pregunta)');
+		});
+
+		it('when there was news more than a minute after the question', () => {
+			main(['qa', '1']);
+			pregunta();
+			avanzar(3);
+			hace(log, 0);
+			avanzar(2);
+			expect(resumenes()).toEqual(['qa: sin actividad desde hace 2 min (lleva 5 min, estimado 1)']);
+		});
 	});
 });
