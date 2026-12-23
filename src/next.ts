@@ -100,6 +100,7 @@ function firma(rol: string): string {
 
 /** A package section has its own content (not only the template text). */
 function llena(paquete: string, marcador: Marcador, marca: RegExp): boolean {
+	if (!existsSync(paquete)) throw new Error(`bdd-pipeline: el paquete ${paquete}, que nombra ${config.paths.tmp}/paquete-actual, no existe en disco`);
 	const secciones = new Map(
 		readFileSync(paquete, 'utf8')
 			.split(/^## /m)
@@ -437,7 +438,7 @@ function saltearSeguidos(marcha: Marcha, datos: DatosDeNext): void {
 
 /** The commit messages of the roles that hand theirs to `rol`. */
 function traspasoDe({ mensajes }: Cadena, rol: string): string[] {
-	return (config.roles.handoff[rol] ?? []).flatMap((r) => (mensajes.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
+	return (config.roles.handoff?.[rol] ?? []).flatMap((r) => (mensajes.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
 }
 
 /** The `SALTEAR:` line of a role whose rule lets it be skipped, unless `--auto-skip` just failed to. */

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { cargarConfig } from '../../src/config.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
 
 const INICIO = 1_700_000_000;
@@ -120,6 +121,39 @@ describe('next: las salidas sin rol y lo que anota', () => {
 		const salida = next();
 		expect(salida).toMatch(/^\(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al core\.\)\n\nESTIMADO: core /);
 		expect(salida).not.toContain('Anoté');
+	});
+});
+
+describe('next: el paquete anotado que no está en disco', () => {
+	it.each([[[]], [['--especificacion']]])('con %j lo dice con su ruta y sale con 1, sin anotar nada', (args) => {
+		mkdirSync(join(principal, 'tmp'), { recursive: true });
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		rmSync(join(principal, PAQUETE));
+		const r = spawnSync(process.execPath, [CLI, 'next', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		expect(r.stderr).toBe(`bdd-pipeline: el paquete ${join(principal, PAQUETE)}, que nombra tmp/paquete-actual, no existe en disco\n`);
+		expect(r.stdout).toBe('');
+		expect(r.status).toBe(1);
+		expect(existsSync(join(worktree, 'tmp/tiempos.jsonl'))).toBe(false);
+	});
+});
+
+describe('roles.handoff', () => {
+	const conHandoff = (handoff: unknown) => {
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as { roles: object };
+		escribirConfig(config, { ...actual, roles: { ...actual.roles, handoff } });
+	};
+
+	it('sin la clave, ningún rol recibe traspaso y next da el rol igual', () => {
+		commits(['core']);
+		conHandoff(undefined);
+		const salida = next();
+		expect(salida).toContain('SIGUIENTE: acceptance');
+		expect(salida).not.toContain('Traspaso de los roles anteriores');
+	});
+
+	it.each([[null], ['core'], [['core']], [{ qa: 'core' }], [{ qa: [1] }]])('%j se rechaza al cargar la config', (handoff) => {
+		conHandoff(handoff);
+		expect(() => cargarConfig(config)).toThrow('bdd-pipeline: roles.handoff tiene que dar, por rol, la lista de roles que le pasan su traspaso');
 	});
 });
 

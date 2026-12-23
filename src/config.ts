@@ -77,7 +77,8 @@ export interface Config {
 		withSurface: string[];
 		fixedSurfaces: Record<string, string[]>;
 		mergesIntegration: string;
-		handoff: Record<string, string[]>;
+		/** Optional. For each role, the roles whose commit messages go into its prompt; a role that is not here gets none. */
+		handoff?: Record<string, string[]>;
 		/** Roles `bdd-pipeline skip` may skip, each with its rule (see salto.ts). Without it, no role is skipped. */
 		skippable?: Record<string, ReglaDeSalto>;
 		/** Optional. Disjoint groups of consecutive implementation roles that can run in parallel worktrees and merge via `bdd-pipeline merge`. */
@@ -184,7 +185,17 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	validarGruposDePasos(datos.gate as Record<string, unknown>);
 	validarSkippable(datos.roles as Record<string, unknown>, datos.gate as Record<string, unknown>);
 	validarParalelos(datos.roles as Record<string, unknown>);
+	validarTraspaso(datos.roles as Record<string, unknown>);
 	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** Validates roles.handoff: for each role, a list of role names. */
+function validarTraspaso({ handoff }: Record<string, unknown>): void {
+	if (handoff === undefined) return;
+	const esLista = (valor: unknown) => Array.isArray(valor) && valor.every((rol) => typeof rol === 'string');
+	if (!esObjeto(handoff) || !Object.values(handoff).every(esLista)) {
+		throw new Error('bdd-pipeline: roles.handoff tiene que dar, por rol, la lista de roles que le pasan su traspaso: {"qa": ["core"]}');
+	}
 }
 
 /** Validates roles.parallel: groups of >=2 distinct, disjoint, consecutive implementation roles. */

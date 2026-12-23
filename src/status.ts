@@ -191,7 +191,7 @@ function avanceDeImplementacion(config: Config, worktree: string, commits: Map<s
 function traspasoDelSiguiente(config: Config, commits: Map<string, CommitDeRol>): DatosDeStatus['traspaso'] {
 	const rol = config.roles.implementation.find((r) => !commits.has(r));
 	if (!rol) return undefined;
-	const mensajes = (config.roles.handoff[rol] ?? []).flatMap((r) => {
+	const mensajes = (config.roles.handoff?.[rol] ?? []).flatMap((r) => {
 		const commit = commits.get(r);
 		return commit ? [`--- ${r} ---\n${commit.completo}`] : [];
 	});

@@ -111,6 +111,17 @@ describe('bdd-pipeline status: traspaso y errores', () => {
 		expect(datos.traspaso?.mensajes[0]).toBe(`--- core ---\nNúcleo\nDetalle.\n\nBy core.\n\n${FIRMA}`);
 	});
 
+	it('sin roles.handoff en la config, el rol siguiente no recibe mensajes', () => {
+		const config = join(principal, 'bdd-pipeline.config.json');
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as { roles: object };
+		escribirConfig(config, { ...actual, roles: { ...actual.roles, handoff: undefined } });
+		writeFileSync(join(principal, 'tmp/paquete-actual'), `${PAQUETE}\n`);
+		writeFileSync(join(principal, PAQUETE), '# login\n');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		git(worktree, 'commit', '-q', '--allow-empty', '-m', `Núcleo\n\nBy core.\n\n${FIRMA}`);
+		expect(datosDeStatus(cargarConfig(config), principal).traspaso).toEqual({ rol: 'acceptance', mensajes: [] });
+	});
+
 	it('sin config sale con 1 y lo dice', () => {
 		const sinConfig = directorioTemporal();
 		const env: NodeJS.ProcessEnv = { ...process.env };
