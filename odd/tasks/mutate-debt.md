@@ -20,7 +20,7 @@ The quotes are the plan and the debt list the user accepted (L1).
 - [x] T2 S1 inline: measure `src/mutate.ts` and cover the survivors (L8, L9).
 - [x] T3 S2 inline: split `main` (L12).
 - [x] T4 S3 inline: the complexity cap in this repo's gate (L6, L7). It fails for a new function of 11 and for a listed one that grows by one.
-- [ ] T5 S4 inline: the five minor points.
+- [x] T5 S4 inline: the five minor points: S4.1 and S4.2 470c878, S4.3 and S4.3b 9e02e73, S4.4 9395d80, S4.5 8d7ec3e, the quotes of L11 9b92f58. Each test was seen to fail without its fix. On 9b92f58: check 0, 1181 tests, 423 of acceptance, no new folder in /tmp, and the differential of L12 still equal in the 91 runs.
 - [ ] T6 independent verification before proposing the merge (S2 and S4 touch the verdicts and exit codes other projects use).
 
 ## Log
