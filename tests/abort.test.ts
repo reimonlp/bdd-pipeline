@@ -251,13 +251,14 @@ describe('abort: the whole output, and what it leaves', () => {
 		}
 	});
 
+	const USO = 'uso: bdd-pipeline abort [--hard]\n  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.\n  --hard  además borra paquete-actual: abandona la feature\n';
 	it.each([[['-h']], [['--help']], [['--hard', '--help']]])('%j shows the usage and touches nothing, also without a config', (args) => {
 		const antes = commit('uno');
 		writeFileSync(join(worktree, 'sin-commit'), '');
 		for (const nombre of ['paquete-actual', 'reabierto']) writeFileSync(join(principal, 'tmp', nombre), '');
 		const uso = {
 			codigo: 0,
-			stdout: 'uso: bdd-pipeline abort [--hard]\n  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.\n  --hard  además borra paquete-actual: abandona la feature\n',
+			stdout: USO,
 			stderr: ''
 		};
 		expect(runAbort(...args)).toEqual(uso);
@@ -266,6 +267,16 @@ describe('abort: the whole output, and what it leaves', () => {
 		expect(readdirSync(join(principal, 'tmp')).sort()).toEqual(['paquete-actual', 'reabierto']);
 		rmSync(join(principal, 'bdd-pipeline.config.json'));
 		expect(runAbort(...args)).toEqual(uso);
+	});
+
+	it.each([[['--hrad'], '--hrad'], [['--hard', 'login'], 'login'], [[''], '']])('%j is refused with the usage, and touches nothing', (args, cual) => {
+		const antes = commit('uno');
+		writeFileSync(join(worktree, 'sin-commit'), '');
+		for (const nombre of ['paquete-actual', 'reabierto']) writeFileSync(join(principal, 'tmp', nombre), '');
+		expect(runAbort(...args)).toEqual({ codigo: 1, stdout: '', stderr: `bdd-pipeline abort: opción desconocida ${cual}\n${USO}` });
+		expect(cabeza()).toBe(antes);
+		expect(existsSync(join(worktree, 'sin-commit'))).toBe(true);
+		expect(readdirSync(join(principal, 'tmp')).sort()).toEqual(['paquete-actual', 'reabierto']);
 	});
 
 	it('without a config says so, exits 1 and removes nothing', () => {

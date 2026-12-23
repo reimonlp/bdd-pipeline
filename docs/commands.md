@@ -95,7 +95,7 @@ The final sync of a feature (the mid-chain sync of a spec rework stays manual). 
 <details id="cmd-abort">
 <summary><code>abort [--hard] / reset</code></summary>
 
-Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). `-h` or `--help` shows the usage and changes nothing. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
+Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). `-h` or `--help` shows the usage and changes nothing. Any other argument is refused with exit 1 and changes nothing. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
 
 </details>
 
