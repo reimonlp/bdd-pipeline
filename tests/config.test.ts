@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig, encontrarConfig, expandir, rutaDeCheckout, rutaDelProyecto } from '../src/config.ts';
@@ -129,5 +129,98 @@ describe('templates', () => {
 
 	it('an unknown name is an error, not an empty string', () => {
 		expect(() => expandir('{{nada}}', {})).toThrow(/nada/);
+	});
+});
+
+describe('cargarConfig: what it accepts and the whole message of what it does not', () => {
+	/** The example config with one value changed: `clave` is a path, as acceptance.mutationRunner; undefined removes it. */
+	function con(clave: string, valor: unknown): string {
+		const config = configEjemplo() as Record<string, unknown>;
+		const partes = clave.split('.');
+		const ultima = partes.pop() as string;
+		const destino = partes.reduce<Record<string, unknown>>((d, parte) => (d[parte] ??= {}) as Record<string, unknown>, config);
+		if (valor === undefined) delete destino[ultima];
+		else destino[ultima] = valor;
+		return escribirConfig(join(raiz, 'c.json'), config);
+	}
+	const errorDe = (archivo: string) => {
+		try {
+			cargarConfig(archivo);
+			return undefined;
+		} catch (error) {
+			return (error as Error).message;
+		}
+	};
+	const SECCIONES = ['paths', 'branches', 'roles', 'tools', 'acceptance', 'gate', 'models', 'commands', 'prompts', 'follow', 'hook'];
+
+	it('gives the data of the file, where it is and its text', () => {
+		const archivo = con('acceptance.mutationWorkers', 2);
+		const texto = readFileSync(archivo, 'utf8');
+		expect(cargarConfig(archivo)).toEqual({ ...(JSON.parse(texto) as object), archivo, texto });
+	});
+
+	it('names every missing section, in order; one that is not an object is missing', () => {
+		const archivo = join(raiz, 'c.json');
+		writeFileSync(archivo, '{}');
+		expect(errorDe(archivo)).toBe(`bdd-pipeline: a ${archivo} le faltan las secciones: ${SECCIONES.join(', ')}`);
+		for (const valor of [undefined, null, 'x', 3]) for (const seccion of SECCIONES) expect(errorDe(con(seccion, valor))).toBe(`bdd-pipeline: a ${archivo} le faltan las secciones: ${seccion}`);
+	});
+
+	it.each([
+		['acceptance.mutationRunner', 'process'],
+		['acceptance.mutationRunner', 'in-process'],
+		['acceptance.mutationWorkers', 1],
+		['hook.waitMinutes', 0.5],
+		['hook.gateMinutes', 1],
+		['gate.steps.build.reuse', true],
+		['gate.steps', undefined]
+	])('accepts %s %j', (clave, valor) => {
+		expect(errorDe(con(clave, valor))).toBeUndefined();
+	});
+
+	const MINUTOS = 'no es un número de minutos mayor que 0';
+	it.each([
+		['acceptance.mutationRunner', null, 'bdd-pipeline: acceptance.mutationRunner null no es process ni in-process'],
+		['acceptance.mutationRunner', '', 'bdd-pipeline: acceptance.mutationRunner "" no es process ni in-process'],
+		['acceptance.mutationWorkers', -1, 'bdd-pipeline: acceptance.mutationWorkers -1 no es un entero mayor que 0'],
+		['acceptance.mutationWorkers', null, 'bdd-pipeline: acceptance.mutationWorkers null no es un entero mayor que 0'],
+		...['waitMinutes', 'gateMinutes'].flatMap((c) => [0, -3, '5', null].map((v) => [`hook.${c}`, v, `bdd-pipeline: hook.${c} ${JSON.stringify(v)} ${MINUTOS}`])),
+		['gate.steps.build.reuse', false, 'bdd-pipeline: gate.steps.build.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá tmp/gate-pasos-<rol>.json']
+	] as [string, unknown, string][])('refuses %s %j', (clave, valor, mensaje) => {
+		expect(errorDe(con(clave, valor))).toBe(mensaje);
+	});
+
+	it('the message of reuse false names the tmp folder of the config, or tmp without one', () => {
+		const config = configEjemplo({ gate: { steps: { a: { command: 'x' }, b: { command: 'x', reuse: false } } }, paths: { tmp: 'otra/carpeta' } });
+		const mensaje = (carpeta: string) => `bdd-pipeline: gate.steps.b.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${carpeta}/gate-pasos-<rol>.json`;
+		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBe(mensaje('otra/carpeta'));
+		delete config.paths.tmp;
+		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBe(mensaje('tmp'));
+	});
+
+	it('with several faults says the first: the runner, the workers, reuse, the minutes to wait, those of the gate, and then the steps and the roles', () => {
+		const config = configEjemplo({
+			acceptance: { mutationRunner: 'x', mutationWorkers: 0 },
+			hook: { waitMinutes: 0, gateMinutes: 0 },
+			gate: { steps: { a: { command: 'x', reuse: false, batch: 1 } }, roles: { qa: { steps: [[]] } } },
+			roles: { skippable: { qa: { maxChangedLines: -1 } }, parallel: 'x', handoff: 'x' }
+		}) as Record<string, Record<string, any>>;
+		const arreglos: [RegExp, () => unknown][] = [
+			[/mutationRunner/, () => delete config.acceptance.mutationRunner],
+			[/mutationWorkers/, () => delete config.acceptance.mutationWorkers],
+			[/reuse/, () => delete config.gate.steps.a.reuse],
+			[/waitMinutes/, () => delete config.hook.waitMinutes],
+			[/gateMinutes/, () => delete config.hook.gateMinutes],
+			[/batch/, () => delete config.gate.steps.a.batch],
+			[/grupo paralelo/, () => (config.gate.roles.qa.steps = [])],
+			[/maxChangedLines/, () => delete config.roles.skippable],
+			[/roles\.parallel/, () => delete config.roles.parallel],
+			[/roles\.handoff/, () => delete config.roles.handoff]
+		];
+		for (const [mensaje, arreglar] of arreglos) {
+			expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toMatch(mensaje);
+			arreglar();
+		}
+		expect(errorDe(escribirConfig(join(raiz, 'c.json'), config))).toBeUndefined();
 	});
 });

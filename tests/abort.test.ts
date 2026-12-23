@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, gitConFecha, repoNuevo } from './apoyo.ts';
+import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from './apoyo.ts';
 
 let principal: string;
 let worktree: string;
@@ -87,5 +87,131 @@ describe('bdd-pipeline abort / reset', () => {
 		expect(existsSync(join(principal, 'tmp/paquete-actual'))).toBe(false);
 		expect(existsSync(join(worktree, 'tmp/paquete-actual'))).toBe(false);
 		expect(r.stdout).toContain('paquete-actual eliminado');
+	});
+});
+
+describe('abort: the whole output, and what it leaves', () => {
+	const PRESERVADO = "✓ paquete-actual preservado. Podés relanzar la implementación desde core con 'bdd-pipeline next'.";
+	const informe = (primera: string, borrados: number, ultima = PRESERVADO) =>
+		`\n--- bdd-pipeline abort / reset ---\n${primera}\n✓ Sellos de gate y temporales eliminados (${borrados} archivo(s))\n${ultima}\n----------------------------------\n\n`;
+	const cabeza = () => git(worktree, 'rev-parse', 'HEAD');
+	/** A commit in the worktree with a file of its own: its id. */
+	function commit(nombre: string): string {
+		writeFileSync(join(worktree, nombre), nombre);
+		git(worktree, 'add', '-A');
+		git(worktree, 'commit', '-q', '-m', nombre);
+		return cabeza();
+	}
+	const anotarBase = (checkout: string, texto: string) => writeFileSync(join(checkout, 'tmp/base-de-feature'), texto);
+	const restaurado = (sha: string) => `✓ Worktree restaurado a base: ${git(worktree, 'log', '-1', '--oneline', sha)}`;
+
+	it('goes back to the base the worktree recorded, else to the one of the main checkout', () => {
+		const primera = commit('uno');
+		const segunda = commit('dos');
+		commit('tres');
+		anotarBase(worktree, `${PAQUETE}\n${segunda}\n`);
+		anotarBase(principal, `${PAQUETE}\n${primera}\n`);
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(segunda), 2), stderr: '' });
+		expect(cabeza()).toBe(segunda);
+		expect(existsSync(join(worktree, 'tres'))).toBe(false);
+
+		anotarBase(worktree, '\n');
+		anotarBase(principal, `${PAQUETE}\n  ${primera}  \n`);
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(primera), 2), stderr: '' });
+		expect(cabeza()).toBe(primera);
+	});
+
+	it.each([[undefined], [`${PAQUETE}\n`]])('without a recorded commit (%j) goes back to where the branch left the integration one', (base) => {
+		const inicio = cabeza();
+		git(worktree, 'checkout', '-q', '-b', 'wt');
+		commit('del-rol');
+		git(worktree, 'checkout', '-q', 'v2');
+		commit('de-v2');
+		git(worktree, 'checkout', '-q', 'wt');
+		if (base) anotarBase(worktree, base);
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(inicio), base ? 1 : 0), stderr: '' });
+		expect(cabeza()).toBe(inicio);
+	});
+
+	it('goes to the integration branch when they have no commit in common', () => {
+		const integracion = cabeza();
+		git(worktree, 'checkout', '-q', '--orphan', 'suelta');
+		commit('suelto');
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(integracion), 0), stderr: '' });
+		expect(cabeza()).toBe(integracion);
+	});
+
+	it('with no way to tell the base, says so, leaves the commits and the files, and still removes the stamps', () => {
+		git(worktree, 'branch', '-m', 'v2', 'wt');
+		const antes = commit('uno');
+		writeFileSync(join(worktree, 'sin-commit'), '');
+		writeFileSync(join(worktree, 'tmp/gate-verde-core'), '');
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe('! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.', 1), stderr: '' });
+		expect(cabeza()).toBe(antes);
+		expect(existsSync(join(worktree, 'sin-commit'))).toBe(true);
+	});
+
+	it('a base git does not know is an error on stderr, with what git said', () => {
+		const antes = commit('uno');
+		anotarBase(worktree, `${PAQUETE}\nno-existe\n`);
+		const r = runAbort();
+		expect(r.codigo).toBe(0);
+		expect(r.stderr).toMatch(new RegExp(`^✗ Error al restaurar worktree en ${worktree}: .*no-existe`));
+		expect(r.stdout).toBe(informe('', 1).replace('\n\n✓', '\n✓'));
+		expect(cabeza()).toBe(antes);
+	});
+
+	it('without the worktree cleans only the main checkout', () => {
+		rmSync(worktree, { recursive: true });
+		writeFileSync(join(principal, 'tmp/gate-verde-analyst'), '');
+		expect(runAbort()).toEqual({ codigo: 0, stdout: informe(`! El worktree en ${worktree} no existe.`, 1), stderr: '' });
+		expect(readdirSync(join(principal, 'tmp'))).toEqual([]);
+	});
+
+	const EFIMEROS = ['gate-verde-core', 'gate-bloqueos-a', 'bloqueos-a', 'seguimiento-core', 'base-de-feature', 'reabierto', 'ultimo-subagent-stop.json'];
+	const DURADEROS = ['gate-rojo-core', 'mi-gate-verde-core', 'paquete-anterior', 'progreso.log', 'reabierto.txt', 'tiempos.jsonl'];
+	it.each([
+		[[], ['paquete-actual'], 14, PRESERVADO],
+		[['--hard'], [], 16, '✓ paquete-actual eliminado (feature abortada por completo).'],
+		[['-h'], [], 16, '✓ paquete-actual eliminado (feature abortada por completo).']
+	])('%j: removes the temporary files of the feature from both checkouts, and no other', (args, queda, borrados, ultima) => {
+		const base = cabeza();
+		for (const checkout of [principal, worktree]) {
+			for (const nombre of [...EFIMEROS, ...DURADEROS, 'paquete-actual']) writeFileSync(join(checkout, 'tmp', nombre), '');
+			// One of them is a folder.
+			rmSync(join(checkout, 'tmp/bloqueos-a'));
+			mkdirSync(join(checkout, 'tmp/bloqueos-a/x'), { recursive: true });
+		}
+		expect(runAbort(...args)).toEqual({ codigo: 0, stdout: informe(restaurado(base), borrados, ultima), stderr: '' });
+		for (const checkout of [principal, worktree]) expect(readdirSync(join(checkout, 'tmp')).sort()).toEqual([...DURADEROS, ...queda].sort());
+	});
+
+	it('removes the worktrees and the branches of the parallel roles, each where it is left', () => {
+		const ruta = join(principal, 'bdd-pipeline.config.json');
+		const config = JSON.parse(readFileSync(ruta, 'utf8')) as { roles: Record<string, unknown> };
+		config.roles.parallel = [['acceptance', 'ui'], ['cleaner', 'architect']];
+		escribirConfig(ruta, config);
+		const base = cabeza();
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-acceptance', `${worktree}-acceptance`);
+		git(worktree, 'branch', 'wt/pipeline-ui');
+		git(worktree, 'worktree', 'add', '-q', '-b', 'otra', `${worktree}-cleaner`);
+		git(worktree, 'branch', 'wt/pipeline-qa');
+		writeFileSync(join(`${worktree}-acceptance`, 'sin-commit'), '');
+		// A folder that is not a worktree of git stays.
+		mkdirSync(`${worktree}-architect`);
+		try {
+			expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(base), 0), stderr: '' });
+			expect(['acceptance', 'ui', 'cleaner', 'architect'].map((r) => existsSync(`${worktree}-${r}`))).toEqual([false, false, false, true]);
+			expect(git(worktree, 'branch', '--format=%(refname:short)').split('\n')).toEqual(['otra', 'v2', 'wt/pipeline-qa']);
+		} finally {
+			for (const rol of ['acceptance', 'cleaner', 'architect']) rmSync(`${worktree}-${rol}`, { recursive: true, force: true });
+		}
+	});
+
+	it('without a config says so, exits 1 and removes nothing', () => {
+		rmSync(join(principal, 'bdd-pipeline.config.json'));
+		writeFileSync(join(principal, 'tmp/reabierto'), '');
+		expect(runAbort()).toEqual({ codigo: 1, stdout: '', stderr: expect.stringMatching(/^bdd-pipeline abort: .*bdd-pipeline\.config\.json/) });
+		expect(existsSync(join(principal, 'tmp/reabierto'))).toBe(true);
 	});
 });

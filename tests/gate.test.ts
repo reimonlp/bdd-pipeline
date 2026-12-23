@@ -1697,3 +1697,94 @@ describe('gate: the steps a perChangedFile or perPackageFeature definition becom
 		expect(corridos()).toEqual(['una']);
 	});
 });
+
+describe('gate: in what order the steps run, and which ones at the same time', () => {
+	/** A command that logs its start and its end, with time in between for the others of its group to start. */
+	const anotado = (nombre: string) => `echo "+${nombre}" >> ${raiz}/orden; sleep 0.3; echo "=${nombre}" >> ${raiz}/orden`;
+	/** What ran at the same time, in order: the names of each group. */
+	function grupos(): string[][] {
+		const abiertos = new Set<string>();
+		const todos: string[][] = [[]];
+		for (const linea of readFileSync(join(raiz, 'orden'), 'utf8').trim().split('\n')) {
+			const nombre = linea.slice(1);
+			if (linea.startsWith('+')) {
+				abiertos.add(nombre);
+				todos.at(-1)?.push(nombre);
+			} else {
+				abiertos.delete(nombre);
+				if (abiertos.size === 0) todos.push([]);
+			}
+		}
+		return todos.slice(0, -1).map((g) => g.sort());
+	}
+	function conPasos(steps: Record<string, unknown>, deQa: unknown[], roles: Record<string, unknown> = {}): void {
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps, roles: { ...gate.roles, qa: { steps: deQa } } }, roles }));
+	}
+	const comandos = (...nombres: string[]) => Object.fromEntries(nombres.map((n) => [n, { command: anotado(n) }]));
+	const porArchivo = { kind: 'perChangedFile', match: '^src/', name: 'f {{file}}', command: `f=$(basename {{file}} .ts); ` };
+	const deArchivos = (extra: Record<string, unknown> = {}) => ({ ...porArchivo, command: porArchivo.command + anotado('$f'), ...extra });
+	const cambiar = (...nombres: string[]) => {
+		for (const n of nombres) commitDeQa(`src/${n}.ts`);
+	};
+
+	it('a name runs alone and a list runs together, in the order of the config; `parallel` in a command step changes nothing', () => {
+		conPasos({ ...comandos('a', 'b', 'c', 'd'), a: { command: anotado('a'), parallel: true } }, ['a', ['c', 'b'], 'd', ['a']]);
+		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ a\n✓ c\n✓ b\n✓ d\n✓ a\nGATE qa: OK\n' });
+		expect(grupos()).toEqual([['a'], ['b', 'c'], ['d'], ['a']]);
+	});
+
+	it('the files of a parallel step run three at a time, and those of another one by one', () => {
+		cambiar('a', 'b', 'c', 'd', 'e', 'f', 'g');
+		conPasos({ p: deArchivos({ parallel: true }) }, ['p']);
+		expect(correrGate().codigo).toBe(0);
+		expect(grupos()).toEqual([['a', 'b', 'c'], ['d', 'e', 'f'], ['g']]);
+		rmSync(join(raiz, 'orden'));
+		conPasos({ p: deArchivos({ match: '^src/[ab]', parallel: false }) }, ['p']);
+		expect(correrGate().codigo).toBe(0);
+		expect(grupos()).toEqual([['a'], ['b']]);
+	});
+
+	it('the files of a step inside a list run together with the rest of it, however many', () => {
+		cambiar('a', 'b', 'c', 'd');
+		conPasos({ ...comandos('z'), p: deArchivos() }, [['p', 'z']]);
+		expect(correrGate().salida).toBe('✓ f src/a.ts\n✓ f src/b.ts\n✓ f src/c.ts\n✓ f src/d.ts\n✓ z\nGATE qa: OK\n');
+		expect(grupos()).toEqual([['a', 'b', 'c', 'd', 'z']]);
+	});
+
+	it('the features of the package run together with parallel', () => {
+		mkdirSync(join(repo, 'docs'), { recursive: true });
+		writeFileSync(join(repo, 'docs/una.md'), '# una\n\n## Artefactos\n- Gherkin: `features/a.feature` (S1), `features/b.feature` (S2)\n\n## qa\n**Puede editar**: `cambio.txt`\n');
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', 'paquete');
+		commitDeQa();
+		writeFileSync(join(repo, 'tmp/paquete-actual'), 'docs/una.md\n');
+		for (const parallel of [true, false]) {
+			rmSync(join(raiz, 'orden'), { force: true });
+			conPasos({ p: { kind: 'perPackageFeature', parallel, name: 'f {{file}}', command: `f=$(basename {{file}} .feature); ${anotado('$f')}` } }, ['p']);
+			expect(correrGate().codigo).toBe(0);
+			expect(grupos()).toEqual(parallel ? [['a', 'b']] : [['a'], ['b']]);
+		}
+	});
+
+	it('a list whose steps have nothing to run is no group', () => {
+		conPasos({ ...comandos('z'), p: deArchivos({ match: '^nada/' }) }, [['p', 'p'], 'z']);
+		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ z\nGATE qa: OK\n' });
+	});
+
+	it('a skipped role runs first its whenStepsPass, the ones its gate does not have, and only on the commit that skips it', () => {
+		const saltar = { skippable: { qa: { whenStepsPass: ['extra', 'suelto', 'junto', 'otro'] } } };
+		conPasos(comandos('extra', 'suelto', 'junto', 'otro', 'z'), ['suelto', ['z', 'junto']], saltar);
+		expect(correrGate().salida).toBe('✓ suelto\n✓ z\n✓ junto\nGATE qa: OK\n');
+		rmSync(join(raiz, 'orden'));
+		git(repo, 'commit', '-q', '--allow-empty', '-m', 'Saltear qa: nada que hacer\n\nBy qa.\n\nSkipped-By: bdd-pipeline');
+		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ extra\n✓ otro\n✓ suelto\n✓ z\n✓ junto\nGATE qa: OK\n' });
+		expect(grupos()).toEqual([['extra'], ['otro'], ['suelto'], ['junto', 'z']]);
+	});
+
+	it.each([['falta'], [['falta']]])('a step that is not in gate.steps (%j) is an error that names it and its role', (entrada) => {
+		conPasos(comandos('a'), ['a', entrada]);
+		expect(correrGate()).toEqual({ codigo: 1, salida: 'bdd-pipeline: el rol qa usa el paso falta, que no está en gate.steps\n' });
+		expect(existsSync(join(raiz, 'orden'))).toBe(false);
+	});
+});
