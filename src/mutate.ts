@@ -859,13 +859,15 @@ interface ObjetivoArchivo {
 	vivos: (Sitio & { sinCobertura?: boolean })[];
 }
 
-/** Splits a simple shell-free command into [bin, ...args], or returns undefined when shell syntax is present. */
+/**
+ * Splits a simple command into [bin, ...args], or returns undefined when only a shell reads it right: shell syntax, or a
+ * quote inside a word (`--grep='a b'`).
+ */
 function comandoDirecto(cmd: string): [string, string[]] | undefined {
 	if (/[&|;<>()$`\\*?\[\]{}~\n]/.test(cmd) || /^[A-Za-z_]\w*=/.test(cmd.trimStart())) return undefined;
-	const tokens = cmd.match(/'[^']*'|"[^"]*"|\S+/g);
-	if (!tokens || tokens.length === 0) return undefined;
-	const limpios = tokens.map((t) => ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"')) ? t.slice(1, -1) : t));
-	return [limpios[0], limpios.slice(1)];
+	if (!/^\s*(?:(?:'[^']*'|"[^"]*"|[^\s'"]+)(?:\s+|$))+$/.test(cmd)) return undefined;
+	const [programa, ...argumentos] = cmd.match(/'[^']*'|"[^"]*"|\S+/g)!.map((palabra) => palabra.replace(/^(['"])(.*)\1$/, '$2'));
+	return [programa, argumentos];
 }
 
 /** Auto-discovers a fresh `coverage/lcov.info` (mtime >= every target file's mtime) to skip 0-hit mutants instantly. */

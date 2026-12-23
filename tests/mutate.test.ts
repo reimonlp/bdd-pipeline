@@ -1407,6 +1407,20 @@ it('usa lo anterior', () => { expect(listo).toBe(true); expect(doble(2)).toBe(4)
 		});
 	});
 
+	it.each(["--grep='a b'", '--project="unit"', "'a b' c", "'a'b", `"it's"`, "''", 'a  b'])('the test command gets the arguments a shell would give it: %s', (argumentos) => {
+		writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+		writeFileSync(join(proyecto, 'test.js'), `require('node:fs').writeFileSync('argumentos', JSON.stringify(process.argv.slice(2)));\nif (require('./src/math.js').sumar(2, 1) !== 3) process.exit(1);\n`);
+		const comando = `node test.js ${argumentos}`;
+		const recibidos = () => readFileSync(join(proyecto, 'argumentos'), 'utf8');
+		spawnSync('bash', ['-c', comando], { cwd: proyecto });
+		const esperados = recibidos();
+		rmSync(join(proyecto, 'argumentos'));
+
+		expect(runMutate('src/math.js', '--test-command', comando).codigo).toBe(0);
+
+		expect(recibidos()).toBe(esperados);
+	});
+
 	describe('--skip-baseline', () => {
 		it('skips the baseline suite run on the original file', () => {
 			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
