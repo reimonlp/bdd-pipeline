@@ -94,14 +94,125 @@ function marcaDelGate(tmpDir: string, rol: string, commit: string): string {
 /** What `status` and the MCP reads say when there is no active feature. */
 export const sinFeatureActiva = (tmp: string) => `No hay feature activa en ${tmp}/paquete-actual.`;
 
+/** The text of `nombre` in the first of `directorios` where it is not empty. */
+function leerPrimero(nombre: string, ...directorios: string[]): string | undefined {
+	for (const directorio of directorios) {
+		const texto = leer(join(directorio, nombre));
+		if (texto) return texto;
+	}
+	return undefined;
+}
+
+/** What the package already has, as `status` judges it: the analyst's request, the rules and the Gherkin. */
+interface Especificado {
+	pedido: boolean;
+	specs: boolean;
+	gherkin: boolean;
+}
+
+function especificadoEn(config: Config, textoPaquete: string): Especificado {
+	const features = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return {
+		pedido: /- L1 /m.test(textoPaquete),
+		specs: /\*\*S\d+\*\*[^\u00ab]*\u00ab/.test(textoPaquete),
+		gherkin: new RegExp(`\`${features}\\/[^\`]+\\.feature\``).test(textoPaquete)
+	};
+}
+
+/** Whether a specification role is done; one that is not of the three known ones ends with the Gherkin. */
+function especifico(rol: string, { pedido, specs, gherkin }: Especificado): boolean {
+	const porRol: Record<string, boolean> = { analyst: pedido, 'spec-writer': specs, 'gherkin-writer': gherkin };
+	return porRol[rol] ?? gherkin;
+}
+
+interface CommitDeRol {
+	sha: string;
+	hash: string;
+	completo: string;
+}
+
+/** Each role's newest commit in the worktree since `desde`, from one git log call; none without the worktree. */
+function commitsDeRoles(worktree: string, desde: string): Map<string, CommitDeRol> {
+	const commits = new Map<string, CommitDeRol>();
+	if (!existsSync(worktree)) return commits;
+	const registro = git(worktree, 'log', '--reverse', '--format=%h %H%x09%s%n%b%x00', `${desde}..HEAD`);
+	for (const crudo of registro.split('\0')) {
+		const entrada = crudo.trim();
+		const tab = entrada.indexOf('\t');
+		if (tab < 0) continue;
+		const [sha, hash] = entrada.slice(0, tab).split(' ');
+		const mensaje = entrada.slice(tab + 1);
+		const rol = /^By ([\w-]+)\.$/m.exec(mensaje)?.[1];
+		if (rol) commits.set(rol, { sha, hash, completo: mensaje.trim() });
+	}
+	return commits;
+}
+
+type Avance = Pick<LineaDeRol, 'marca' | 'detalle'>;
+
+/** The mark of a specification role: done, next because the one before it is done, or waiting. */
+function marcaDe(hecho: boolean, anterior: boolean): LineaDeRol['marca'] {
+	if (hecho) return '[✓]';
+	return anterior ? '[→]' : '[ ]';
+}
+
+function avanceDeEspecificacion({ pedido, specs, gherkin }: Especificado): (Avance & { rol: string })[] {
+	return [
+		{ rol: 'analyst', marca: marcaDe(pedido, true), detalle: pedido ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial' },
+		{ rol: 'spec-writer', marca: marcaDe(specs, pedido), detalle: specs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación' },
+		{ rol: 'gherkin-writer', marca: marcaDe(gherkin, specs), detalle: gherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin' }
+	];
+}
+
+/** A role of a parallel group that has its own branch or worktree: its commit there, or that it is in progress; undefined for any other. */
+function avanceEnParalelo(config: Config, worktree: string, rol: string, desde: string): Avance | undefined {
+	if (!grupoParaleloDe(config, rol)) return undefined;
+	const propio = worktreeParalelo(worktree, rol);
+	if (!existsSync(propio) && !existeRamaParalela(worktree, config, rol)) return undefined;
+	const rama = ramaParalela(config, rol);
+	const commit = commitEnRamaParalela(worktree, config, rol, desde);
+	if (!commit) return { marca: '[→]', detalle: `en progreso en worktree paralelo (${rama})` };
+	return { marca: '[→]', detalle: `commit ${commit.sha} en paralelo (${rama}, ${marcaDelGate(join(propio, config.paths.tmp), rol, commit.completo)}, pendiente de merge)` };
+}
+
+/** Where each implementation role stands: the first one pending is in progress once the Gherkin is ready, unless a parallel one already is. */
+function avanceDeImplementacion(config: Config, worktree: string, commits: Map<string, CommitDeRol>, desde: string, conGherkin: boolean): (Avance & { rol: string })[] {
+	let sigue = conGherkin;
+	return config.roles.implementation.map((rol) => {
+		const commit = commits.get(rol);
+		if (commit) return { rol, marca: '[✓]', detalle: `commit ${commit.sha} (${marcaDelGate(join(worktree, config.paths.tmp), rol, commit.hash)})` };
+		const pendiente: Avance = sigue ? { marca: '[→]', detalle: 'en progreso / siguiente rol' } : { marca: '[ ]', detalle: 'pendiente' };
+		sigue = false;
+		return { rol, ...(avanceEnParalelo(config, worktree, rol, desde) ?? pendiente) };
+	});
+}
+
+/** The next implementation role and the commit messages that `next` hands to it; undefined when all have their commit. */
+function traspasoDelSiguiente(config: Config, commits: Map<string, CommitDeRol>): DatosDeStatus['traspaso'] {
+	const rol = config.roles.implementation.find((r) => !commits.has(r));
+	if (!rol) return undefined;
+	const mensajes = (config.roles.handoff[rol] ?? []).flatMap((r) => {
+		const commit = commits.get(r);
+		return commit ? [`--- ${r} ---\n${commit.completo}`] : [];
+	});
+	return { rol, mensajes };
+}
+
+/** The lines of the pending scenarios' file, without the empty ones and the comments. */
+function escenariosPendientes(ruta: string): string[] {
+	return (leer(ruta) ?? '')
+		.split('\n')
+		.map((l) => l.trim())
+		.filter((l) => l && !l.startsWith('#'));
+}
+
 /** `status`'s data for the project of `config`, seen from `cwd` (whose tmp pointer comes first). It writes nothing. */
 export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
+	const { tmp } = config.paths;
 	const principal = rutaDeCheckout(config, config.paths.mainCheckout);
 	const worktree = rutaDeCheckout(config, config.paths.worktree);
-	const tmpPrincipal = join(principal, config.paths.tmp);
-	const tmpWorktree = join(worktree, config.paths.tmp);
 	const datos: DatosDeStatus = {
-		tmp: config.paths.tmp,
+		tmp,
 		ramas: { integracion: config.branches.integration, worktree: config.branches.worktree },
 		especificacion: [],
 		implementacion: [],
@@ -111,93 +222,31 @@ export function datosDeStatus(config: Config, cwd: string): DatosDeStatus {
 		traspaso: undefined
 	};
 
-	// The current package: in the current directory, in the main checkout or in the worktree.
-	const paqueteRel = leer(join(cwd, config.paths.tmp, 'paquete-actual')) || leer(join(tmpPrincipal, 'paquete-actual')) || leer(join(tmpWorktree, 'paquete-actual'));
-	if (!paqueteRel) return { ...datos, mensaje: sinFeatureActiva(datos.tmp) };
-	datos.paquete = paqueteRel;
-	const rutaPaqueteAbs = existsSync(join(principal, paqueteRel)) ? join(principal, paqueteRel) : join(cwd, paqueteRel);
-	if (!existsSync(rutaPaqueteAbs)) return { ...datos, paqueteFaltante: true };
-	datos.feature = basename(paqueteRel, '.md');
+	const paquete = leerPrimero('paquete-actual', join(cwd, tmp), join(principal, tmp), join(worktree, tmp));
+	if (!paquete) return { ...datos, mensaje: sinFeatureActiva(tmp) };
+	const rutaPaquete = [principal, cwd].map((checkout) => join(checkout, paquete)).find((ruta) => existsSync(ruta));
+	if (!rutaPaquete) return { ...datos, paquete, paqueteFaltante: true };
 
-	const baseInfo = leer(join(tmpWorktree, 'base-de-feature')) || leer(join(tmpPrincipal, 'base-de-feature'));
-	const baseSha = baseInfo?.split('\n')[1];
-	if (baseSha) datos.base = git(worktree, 'log', '-1', '--oneline', baseSha) || baseSha;
-
-	const textoPaquete = readFileSync(rutaPaqueteAbs, 'utf8');
-	const tieneL1 = /- L1 /m.test(textoPaquete);
-	const tieneSpecs = /\*\*S\d+\*\*[^\u00ab]*\u00ab/.test(textoPaquete);
-	const featuresDirEscaped = config.acceptance.featuresDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const tieneGherkin = new RegExp(`\`${featuresDirEscaped}\\/[^\`]+\\.feature\``).test(textoPaquete);
-
-	// Implementation commits are needed for the ETA of the spec lines: gather them in one git log call.
-	const commitsPorRol = new Map<string, { sha: string; hash: string; completo: string }>();
-	const desde = baseSha?.trim() || config.branches.integration;
-	if (existsSync(worktree)) {
-		const registro = git(worktree, 'log', '--reverse', '--format=%h %H%x09%s%n%b%x00', `${desde}..HEAD`);
-		for (const crudo of registro.split('\0')) {
-			const entrada = crudo.trim();
-			if (!entrada) continue;
-			const tab = entrada.indexOf('\t');
-			if (tab < 0) continue;
-			const [sha, hash] = entrada.slice(0, tab).split(' ');
-			const msg = entrada.slice(tab + 1);
-			const matchRol = /^By ([\w-]+)\.$/m.exec(msg);
-			if (matchRol) commitsPorRol.set(matchRol[1], { sha, hash, completo: msg.trim() });
-		}
-	}
-	const especificado: Record<string, boolean> = { analyst: tieneL1, 'spec-writer': tieneSpecs, 'gherkin-writer': tieneGherkin };
-	const pendientes = [
-		...config.roles.specification.filter((r) => !(especificado[r] ?? tieneGherkin)),
-		...config.roles.implementation.filter((r) => !commitsPorRol.has(r))
-	];
-	const eta = etas(config, principal, worktree, paqueteRel, pendientes);
-	datos.etaDeLaCadena = eta.lineas;
-	const linea = (rol: string, marca: LineaDeRol['marca'], detalle: string): LineaDeRol => ({ rol, marca, detalle, ...(eta.porRol.has(rol) ? { eta: eta.porRol.get(rol) } : {}) });
-
-	datos.especificacion = [
-		linea('analyst', tieneL1 ? '[✓]' : '[→]', tieneL1 ? 'paquete inicializado con pedido L1' : 'pendiente de análisis inicial'),
-		linea('spec-writer', tieneSpecs ? '[✓]' : tieneL1 ? '[→]' : '[ ]', tieneSpecs ? 'reglas de dominio especificadas (S1..)' : 'esperando especificación'),
-		linea('gherkin-writer', tieneGherkin ? '[✓]' : tieneSpecs ? '[→]' : '[ ]', tieneGherkin ? 'escenarios Gherkin y procedimientos QA listos' : 'esperando Gherkin')
-	];
-
-	let primerPendiente = true;
-	for (const rol of config.roles.implementation) {
-		const commit = commitsPorRol.get(rol);
-		if (commit) {
-			datos.implementacion.push(linea(rol, '[✓]', `commit ${commit.sha} (${marcaDelGate(tmpWorktree, rol, commit.hash)})`));
-		} else if (grupoParaleloDe(config, rol) && (existsSync(worktreeParalelo(worktree, rol)) || existeRamaParalela(worktree, config, rol))) {
-			const wtRol = worktreeParalelo(worktree, rol);
-			const commitParalelo = commitEnRamaParalela(worktree, config, rol, desde);
-			const detalle = commitParalelo
-				? `commit ${commitParalelo.sha} en paralelo (${ramaParalela(config, rol)}, ${marcaDelGate(join(wtRol, config.paths.tmp), rol, commitParalelo.completo)}, pendiente de merge)`
-				: `en progreso en worktree paralelo (${ramaParalela(config, rol)})`;
-			primerPendiente = false;
-			datos.implementacion.push(linea(rol, '[→]', detalle));
-		} else if (tieneGherkin && primerPendiente) {
-			primerPendiente = false;
-			datos.implementacion.push(linea(rol, '[→]', 'en progreso / siguiente rol'));
-		} else {
-			datos.implementacion.push(linea(rol, '[ ]', 'pendiente'));
-		}
-	}
-	const siguiente = config.roles.implementation.find((r) => !commitsPorRol.has(r));
-	if (siguiente) {
-		const mensajes = (config.roles.handoff[siguiente] ?? []).flatMap((r) => {
-			const commit = commitsPorRol.get(r);
-			return commit ? [`--- ${r} ---\n${commit.completo}`] : [];
-		});
-		datos.traspaso = { rol: siguiente, mensajes };
-	}
-
-	const pendingRuta = join(principal, config.paths.pending);
-	if (existsSync(pendingRuta)) {
-		datos.pendientes = readFileSync(pendingRuta, 'utf8')
-			.split('\n')
-			.map((l) => l.trim())
-			.filter((l) => l && !l.startsWith('#'));
-	}
-	return datos;
+	const base = leerPrimero('base-de-feature', join(worktree, tmp), join(principal, tmp))?.split('\n')[1];
+	const desde = base?.trim() || config.branches.integration;
+	const especificado = especificadoEn(config, readFileSync(rutaPaquete, 'utf8'));
+	const commits = commitsDeRoles(worktree, desde);
+	const faltan = [...config.roles.specification.filter((r) => !especifico(r, especificado)), ...config.roles.implementation.filter((r) => !commits.has(r))];
+	const { porRol, lineas } = etas(config, principal, worktree, paquete, faltan);
+	const conEta = (avance: Avance & { rol: string }): LineaDeRol => ({ ...avance, ...(porRol.has(avance.rol) ? { eta: porRol.get(avance.rol) } : {}) });
+	return {
+		...datos,
+		especificacion: avanceDeEspecificacion(especificado).map(conEta),
+		implementacion: avanceDeImplementacion(config, worktree, commits, desde, especificado.gherkin).map(conEta),
+		etaDeLaCadena: lineas,
+		pendientes: escenariosPendientes(join(principal, config.paths.pending)),
+		traspaso: traspasoDelSiguiente(config, commits),
+		paquete,
+		feature: basename(paquete, '.md'),
+		...(base ? { base: git(worktree, 'log', '-1', '--oneline', base) || base } : {})
+	};
 }
+
 
 const textoDeLinea = (l: LineaDeRol) => `  ${l.marca} ${l.rol.padEnd(14)} - ${l.detalle}${l.eta === undefined ? '' : ` · ${l.eta}`}`;
 

@@ -15,7 +15,6 @@ const TOPE = 10;
  * less: the test does not ask for it, since failing for a lower complexity would count as a kill in `mutate`.
  */
 const EXCEPCIONES: Record<string, number> = {
-	'status datosDeStatus': 40,
 	'next calcularNext': 39,
 	'doctor-smoke correrHumo': 37,
 	'acceptance-mutate main': 33,
