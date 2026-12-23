@@ -15,10 +15,6 @@ const TOPE = 10;
  * less: the test does not ask for it, since failing for a lower complexity would count as a kill in `mutate`.
  */
 const EXCEPCIONES: Record<string, number> = {
-	'abort main': 21,
-	'config cargarConfig': 21,
-	'mutate-vitest-worker correr': 21,
-	'gate gruposDePasos': 20,
 	'mutate generarMutantes': 18,
 	'config validarWhen': 17,
 	'eta inicioDelTranscript': 17,

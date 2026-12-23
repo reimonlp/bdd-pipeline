@@ -153,9 +153,11 @@ export function encontrarConfig(desde: string = process.cwd(), preferida?: strin
 	throw new Error(`bdd-pipeline: no encontré ${NOMBRE} (BDD_PIPELINE_CONFIG, ${preferida ? `${preferida}, ` : ''}${resolve(desde)} y sus padres)`);
 }
 
-export function cargarConfig(archivo: string = encontrarConfig()): Config {
-	const texto = readFileSync(archivo, 'utf8');
-	let datos: Record<string, unknown>;
+type Seccion = Record<string, unknown>;
+
+/** The sections of the config file, every one of them there. */
+function leerSecciones(archivo: string, texto: string): Record<string, Seccion> {
+	let datos: Record<string, Seccion>;
 	try {
 		datos = JSON.parse(texto);
 	} catch (error) {
@@ -163,30 +165,48 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	}
 	const faltan = SECCIONES.filter((s) => typeof datos[s] !== 'object' || datos[s] === null);
 	if (faltan.length > 0) throw new Error(`bdd-pipeline: a ${archivo} le faltan las secciones: ${faltan.join(', ')}`);
-	const runner = (datos.acceptance as Record<string, unknown>).mutationRunner;
+	return datos;
+}
+
+export function cargarConfig(archivo: string = encontrarConfig()): Config {
+	const texto = readFileSync(archivo, 'utf8');
+	const datos = leerSecciones(archivo, texto);
+	validarMutacion(datos.acceptance);
+	validarReuso(datos.gate, datos.paths);
+	validarMinutos(datos.hook);
+	validarWhen(datos.gate);
+	validarGruposDePasos(datos.gate);
+	validarSkippable(datos.roles, datos.gate);
+	validarParalelos(datos.roles);
+	validarTraspaso(datos.roles);
+	return { ...(datos as unknown as Config), archivo, texto };
+}
+
+/** acceptance.mutationRunner is one of the two there are, and mutationWorkers a positive integer. */
+function validarMutacion({ mutationRunner: runner, mutationWorkers: workers }: Seccion): void {
 	if (runner !== undefined && runner !== 'process' && runner !== 'in-process') {
 		throw new Error(`bdd-pipeline: acceptance.mutationRunner ${JSON.stringify(runner)} no es process ni in-process`);
 	}
-	const workers = (datos.acceptance as Record<string, unknown>).mutationWorkers;
 	if (workers !== undefined && !(Number.isInteger(workers) && (workers as number) > 0)) {
 		throw new Error(`bdd-pipeline: acceptance.mutationWorkers ${JSON.stringify(workers)} no es un entero mayor que 0`);
 	}
-	// Per-file and per-feature steps always skip what already passed: `reuse: true` from older configs is accepted, `false` would only pretend.
-	for (const [nombre, paso] of Object.entries(((datos.gate as Record<string, unknown>)?.steps ?? {}) as Record<string, Record<string, unknown>>)) {
-		if (paso?.reuse === false) throw new Error(`bdd-pipeline: gate.steps.${nombre}.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${(datos.paths as Record<string, unknown> | undefined)?.tmp ?? 'tmp'}/gate-pasos-<rol>.json`);
+}
+
+/** Per-file and per-feature steps always skip what already passed: `reuse: true` from older configs is accepted, `false` would only pretend. */
+function validarReuso(gate: Seccion, paths: Seccion): void {
+	for (const [nombre, paso] of Object.entries((gate.steps ?? {}) as Record<string, Seccion | null>)) {
+		if (paso?.reuse === false) throw new Error(`bdd-pipeline: gate.steps.${nombre}.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${paths.tmp ?? 'tmp'}/gate-pasos-<rol>.json`);
 	}
+}
+
+/** hook.waitMinutes and hook.gateMinutes are numbers above 0. */
+function validarMinutos(hook: Seccion): void {
 	for (const clave of ['waitMinutes', 'gateMinutes']) {
-		const minutos = (datos.hook as Record<string, unknown>)[clave];
+		const minutos = hook[clave];
 		if (minutos !== undefined && (typeof minutos !== 'number' || !(minutos > 0))) {
 			throw new Error(`bdd-pipeline: hook.${clave} ${JSON.stringify(minutos)} no es un número de minutos mayor que 0`);
 		}
 	}
-	validarWhen(datos.gate as Record<string, unknown>);
-	validarGruposDePasos(datos.gate as Record<string, unknown>);
-	validarSkippable(datos.roles as Record<string, unknown>, datos.gate as Record<string, unknown>);
-	validarParalelos(datos.roles as Record<string, unknown>);
-	validarTraspaso(datos.roles as Record<string, unknown>);
-	return { ...(datos as unknown as Config), archivo, texto };
 }
 
 /** Validates roles.handoff: for each implementation role in it, a list of role names; other keys (a comment) are not read. */
