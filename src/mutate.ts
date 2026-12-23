@@ -46,7 +46,13 @@ const OP_REEMPLAZOS: [RegExp, string, string][] = [
 	[/\|\|/g, '&&', 'lógico']
 ];
 
-export type Lenguaje = 'js' | 'python';
+/** `otro` has JavaScript's operators and literals, but there a line that starts with `#` is a comment, as in a shell script. */
+export type Lenguaje = 'js' | 'python' | 'otro';
+
+function lenguajeDe(ruta: string): Lenguaje {
+	if (ruta.endsWith('.py')) return 'python';
+	return /\.[cm]?[jt]sx?$/.test(ruta) ? 'js' : 'otro';
+}
 
 /** Python's operators: its words for the logical ones, and no `->`, shifts, floor division or power. */
 const OP_REEMPLAZOS_PYTHON: typeof OP_REEMPLAZOS = [
@@ -347,15 +353,20 @@ function mutantesDeRetorno({ codigo, esCodigo, python }: Fuente, { texto, numero
 	return completo ? [{ linea: numero, col, original: texto.trim(), reemplazo: python ? 'return None' : 'return undefined;', etiqueta: 'retorno' }] : [];
 }
 
-export function generarMutantes(codigo: string, lenguaje: Lenguaje = 'js'): Mutante[] {
+/** A line that starts with `#`: in JavaScript it is a private member, except the one that says what runs a script. */
+const esComentarioConNumeral = (lenguaje: Lenguaje, { texto, numero }: Linea) =>
+	lenguaje === 'js' ? numero === 1 && texto.trim().startsWith('#!') : texto.trim().startsWith('#');
+
+export function generarMutantes(original: string, lenguaje: Lenguaje = 'js'): Mutante[] {
+	// A mutant says its line and column, which are the same without the \r of each line's end.
+	const codigo = original.replaceAll('\r\n', '\n');
 	const python = lenguaje === 'python';
 	const fuente: Fuente = { codigo, python, esCodigo: python ? mascaraDePython(codigo) : mascaraDeCodigo(codigo) };
 	let siguiente = 0;
 	return codigo.split('\n').flatMap((texto, i) => {
 		const linea: Linea = { texto, numero: i + 1, inicio: siguiente };
 		siguiente += texto.length + 1;
-		// Shell comments: the lexer reads JavaScript and Python only.
-		if (texto.trim().startsWith('#')) return [];
+		if (esComentarioConNumeral(lenguaje, linea)) return [];
 		return [...mutantesDeOperadores(fuente, linea), ...mutantesDeRetorno(fuente, linea)];
 	});
 }
@@ -1187,7 +1198,7 @@ type Seleccion = Pick<Medicion, 'opciones' | 'cwd' | 'testCommand' | 'muertos'> 
 
 function candidatosDe(s: Seleccion, archivoRel: string, rutaAbs: string, original: string): Mutante[] {
 	const { archivos, maxMutantes } = s.opciones;
-	let candidatos = generarMutantes(original, rutaAbs.endsWith('.py') ? 'python' : 'js');
+	let candidatos = generarMutantes(original, lenguajeDe(rutaAbs));
 	if (s.desde !== undefined) {
 		const cambios = lineasCambiadas(rutaAbs, s.desde, s.cwd);
 		if ('error' in cambios) throw new Fin(1, `bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${s.desde}: ${cambios.error}`);

@@ -189,8 +189,8 @@ describe('generarMutantes: what it says of each mutant', () => {
 		expect(generarMutantes('a && true || b === c', 'python').map((x) => x.original)).toEqual(['==']);
 	});
 
-	it('leaves out a line that starts with #, and counts it', () => {
-		for (const lenguaje of ['js', 'python'] as const) expect(generarMutantes('# a + b\n\t#a + b\na + b', lenguaje)).toEqual([m(3, 2, '+', '-', 'aritmética')]);
+	it('leaves out a line that starts with #, a comment in Python and in what is not JavaScript, and counts it', () => {
+		for (const lenguaje of ['python', 'otro'] as const) expect(generarMutantes('# a + b\n\t#a + b\na + b', lenguaje)).toEqual([m(3, 2, '+', '-', 'aritmética')]);
 	});
 
 	it('tells the code from the text and the comments on every line, not only on the first', () => {
@@ -207,8 +207,31 @@ describe('generarMutantes: what it says of each mutant', () => {
 		expect(generarMutantes('x = (a\n* b)', 'python')).toEqual([m(2, 0, '*', '/', 'aritmética')]);
 	});
 
-	it('places the mutants of a file with CRLF as those of any other', () => {
-		for (const lenguaje of ['js', 'python'] as const) expect(generarMutantes("a\r\nb\r\nc\r\n'+' + b\r\n", lenguaje)).toEqual([m(4, 4, '+', '-', 'aritmética')]);
+	it('in JavaScript a line that starts with # is a private member, except the first of a script', () => {
+		expect(generarMutantes('#!/usr/bin/env node --a - b\nclass A {\n\t#a = 1 + b;\n\t#b() { return this.#a < 2; }\n}')).toEqual([
+			m(3, 8, '+', '-', 'aritmética'),
+			m(4, 23, '<', '<=', 'comparación')
+		]);
+		expect(generarMutantes('#a + b')).toEqual([m(1, 3, '+', '-', 'aritmética')]);
+		expect(generarMutantes('a;\n#! + b')).toEqual([m(2, 3, '+', '-', 'aritmética')]);
+	});
+
+	it('leaves out the text and the types of a private member', () => {
+		expect(generarMutantes("class A {\n\t#a = 'b - c'; // d - e\n\t#f: Map<string, Set<number>> = new Map<string, Set<number>>();\n\t#g = `\n# a - b ${c - d}`;\n}")).toEqual([
+			m(5, 12, '-', '+', 'aritmética')
+		]);
+	});
+
+	it.each([
+		["a\nb\nc\n'+' + b\n", 'js'],
+		["a\nb\nc\n'+' + b\n", 'python'],
+		['\treturn a;\n\treturn b\n\treturn null;\n\treturn undefined\n\treturn a; b\n', 'js'],
+		['  return a\n  return None\n  return a + \\\n    b\n  return a  # b\n', 'python'],
+		["x = 'a \\\nb - c';\ny = d - e;\n", 'js']
+	] as const)('gives for %j with CRLF the same as without it, in %s', (codigo, lenguaje) => {
+		const esperados = generarMutantes(codigo, lenguaje);
+		expect(esperados).not.toEqual([]);
+		expect(generarMutantes(codigo.replaceAll('\n', '\r\n'), lenguaje)).toEqual(esperados);
 	});
 
 	it('names the return without the spaces around it', () => {
@@ -264,6 +287,23 @@ describe('bdd-pipeline mutate', () => {
 		const r = runMutate('src/inexistente.ts');
 		expect(r.codigo).toBe(1);
 		expect(r.stderr).toContain('no existe');
+	});
+
+	it.each(['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx'])('in a .%s file a line that starts with # is code', (extension) => {
+		const ruta = `src/privado.${extension}`;
+		writeFileSync(join(proyecto, ruta), 'class A {\n\t#a = 1 + b;\n}\n');
+		const r = runMutate(ruta, '--test-command', 'true');
+		expect(r.stdout).toContain('Total mutantes:    1\n');
+		expect(r.stdout).toContain(`✗ ${ruta}:2  aritmética ('+' -> '-')`);
+		expect(r.codigo).toBe(1);
+	});
+
+	it.each(['sh', 'rb', 'py', 'vue', 'tsx.sh', 'xts'])('in a .%s file a line that starts with # is a comment', (extension) => {
+		const ruta = `src/otro.${extension}`;
+		writeFileSync(join(proyecto, ruta), '# a + b\n\t#a - b\n');
+		const r = runMutate(ruta, '--test-command', 'true');
+		expect(r.stdout).toContain(`no se encontraron sitios de mutación en ${ruta}`);
+		expect(r.codigo).toBe(0);
 	});
 
 	it('detects killed and surviving mutants and always restores original file', () => {
