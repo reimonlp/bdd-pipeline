@@ -1,5 +1,7 @@
-// Setup file of the unit project: the temporary directories of each test file go away when the file ends.
-import { resolve } from 'node:path';
+// Setup file of the unit and smoke projects: each test file has a temporary directory of its own, gone when the file ends.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll } from 'vitest';
 import { borrarTemporales } from './apoyo.ts';
 
@@ -9,4 +11,15 @@ delete process.env.BDD_PIPELINE_DEADLINE;
 // Every CLI the tests spawn starts with the V8 compile cache, as the launcher gives it (about half the start-up).
 process.env.NODE_COMPILE_CACHE ??= resolve('node_modules/.cache/bdd-pipeline-compile');
 
-afterAll(borrarTemporales);
+// A test that lists the temporary directory sees only what its own file left there, not another run's folders (`mutate
+// --workers` runs the suite several times at once), and what a killed CLI leaves goes away with the rest.
+const compartido = process.env.TMPDIR;
+const propio = mkdtempSync(join(tmpdir(), 'bdd-pipeline-tests-'));
+process.env.TMPDIR = propio;
+
+afterAll(() => {
+	borrarTemporales();
+	if (compartido === undefined) delete process.env.TMPDIR;
+	else process.env.TMPDIR = compartido;
+	rmSync(propio, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
