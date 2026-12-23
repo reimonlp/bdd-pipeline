@@ -243,7 +243,13 @@ function validarParalelos(roles: Record<string, unknown>): void {
 	}
 }
 
-/** Validates maxChangedLines and whenStepsPass on roles.skippable entries. */
+function validarUntouched(rol: string, rutas: unknown): void {
+	if (rutas !== undefined && (!Array.isArray(rutas) || rutas.some((r) => typeof r !== 'string'))) {
+		throw new Error(`bdd-pipeline: roles.skippable.${rol}.untouched tiene que ser una lista de rutas`);
+	}
+}
+
+/** Validates untouched, maxChangedLines and whenStepsPass on roles.skippable entries. */
 function validarSkippable(roles: Record<string, unknown>, gate: Record<string, unknown>): void {
 	const skippable = roles.skippable as Record<string, Record<string, unknown>> | undefined;
 	if (!skippable) return;
@@ -259,6 +265,7 @@ function validarSkippable(roles: Record<string, unknown>, gate: Record<string, u
 				throw new Error(`bdd-pipeline: roles.skippable.${rol}.whenStepsPass debe listar pasos definidos en gate.steps`);
 			}
 		}
+		validarUntouched(rol, regla.untouched);
 	}
 }
 
@@ -284,9 +291,9 @@ function validarRutas(paso: string, clave: string, rutas: unknown): void {
 
 /** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` and `parallel` are booleans. */
 function validarWhen(gate: Record<string, unknown>): void {
-	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown }; inputs?: unknown; batch?: unknown; parallel?: unknown }>;
+	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown } | null; inputs?: unknown; batch?: unknown; parallel?: unknown }>;
 	for (const [nombre, paso] of Object.entries(pasos)) {
-		if (paso.when !== undefined) validarRutas(nombre, 'when.paths', paso.when.paths);
+		if (paso.when !== undefined) validarRutas(nombre, 'when.paths', paso.when?.paths);
 		if (paso.inputs !== undefined) validarRutas(nombre, 'inputs', paso.inputs);
 		for (const clave of ['batch', 'parallel'] as const) {
 			if (paso[clave] !== undefined && typeof paso[clave] !== 'boolean') throw new Error(`bdd-pipeline: el paso ${nombre}: ${clave} tiene que ser booleano`);

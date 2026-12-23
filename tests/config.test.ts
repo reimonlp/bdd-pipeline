@@ -213,8 +213,15 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 	});
 
 	it('a `when` without paths is refused, also one that is not an object', () => {
-		for (const when of [{}, false, 0, '']) expect(errorDe(con('gate.steps.build.when', when))).toBe(`bdd-pipeline: el paso build: when.paths ${LISTA}`);
-		expect(errorDe(con('gate.steps.build.when', null))).toBeDefined();
+		for (const when of [{}, false, 0, '', null]) expect(errorDe(con('gate.steps.build.when', when))).toBe(`bdd-pipeline: el paso build: when.paths ${LISTA}`);
+	});
+
+	it.each([['src/'], [{}], [3], [true], [false], [null], [['src/', 3]], [[null]]] as [unknown][])('refuses the untouched %j of a role, and names both', (valor) => {
+		expect(errorDe(con('roles.skippable', { qa: { untouched: valor } }))).toBe('bdd-pipeline: roles.skippable.qa.untouched tiene que ser una lista de rutas');
+	});
+
+	it.each([[['src/']], [['src/', 'package.json']], [[]], [undefined]])('accepts the untouched %j of a role', (valor) => {
+		expect(errorDe(con('roles.skippable', { qa: { untouched: valor } }))).toBeUndefined();
 	});
 
 	it('of several faults in the steps says the first of the first step: when.paths, inputs, batch and parallel', () => {
