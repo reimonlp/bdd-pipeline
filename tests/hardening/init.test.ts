@@ -184,8 +184,8 @@ describe('hardening: init scaffolding', () => {
 		expect(existsSync(join(dir, 'features/.gitkeep'))).toBe(false);
 	});
 
-	it('without a .gitignore it does not write one, and an argument that is not an option is ignored', () => {
-		expect(init('algo', '-x').codigo).toBe(0);
+	it('without a .gitignore it does not write one', () => {
+		expect(init().codigo).toBe(0);
 		expect(existsSync(join(dir, '.gitignore'))).toBe(false);
 	});
 

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { quejaDe } from './argumentos.ts';
 import { TRAILER_INICIAL } from './config.ts';
 import { main as installMain, PLANTILLAS } from './install.ts';
 
@@ -348,7 +349,7 @@ function leerOpciones(args: string[]): OpcionesDeInit {
 		if (tomar && i + 1 < args.length) tomar(opciones, args[++i]);
 		else if (arg === '--force' || arg === '-f') opciones.force = true;
 		else if (arg === '--install') opciones.install = true;
-		else if (arg.startsWith('--')) throw new Error(`bdd-pipeline init: opción desconocida ${arg}`);
+		else throw new Error(`bdd-pipeline init: ${quejaDe(arg)}`);
 	}
 	return opciones;
 }

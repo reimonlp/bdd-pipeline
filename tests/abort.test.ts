@@ -269,11 +269,11 @@ describe('abort: the whole output, and what it leaves', () => {
 		expect(runAbort(...args)).toEqual(uso);
 	});
 
-	it.each([[['--hrad'], '--hrad'], [['--hard', 'login'], 'login'], [[''], '']])('%j is refused with the usage, and touches nothing', (args, cual) => {
+	it.each([[['--hrad'], 'opción desconocida --hrad'], [['--hard', 'login'], 'argumento de más login']])('%j is refused with the usage, and touches nothing', (args, queja) => {
 		const antes = commit('uno');
 		writeFileSync(join(worktree, 'sin-commit'), '');
 		for (const nombre of ['paquete-actual', 'reabierto']) writeFileSync(join(principal, 'tmp', nombre), '');
-		expect(runAbort(...args)).toEqual({ codigo: 1, stdout: '', stderr: `bdd-pipeline abort: opción desconocida ${cual}\n${USO}` });
+		expect(runAbort(...args)).toEqual({ codigo: 1, stdout: '', stderr: `bdd-pipeline abort: ${queja}\n${USO}` });
 		expect(cabeza()).toBe(antes);
 		expect(existsSync(join(worktree, 'sin-commit'))).toBe(true);
 		expect(readdirSync(join(principal, 'tmp')).sort()).toEqual(['paquete-actual', 'reabierto']);

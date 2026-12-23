@@ -2,7 +2,7 @@
 
 The full behavior of each `bdd-pipeline` command. The [README](../README.md#commands) has the one-line summary of each.
 
-`next`, `merge`, `sync`, `abort`, `status` and `generate` take no arguments but the options listed here. `-h` or `--help` shows their usage and runs nothing; anything else exits 1 with `bdd-pipeline <command>: opción desconocida <argument>` and the usage, before the command reads the config or changes a file.
+`init`, `next`, `skip`, `merge`, `reopen`, `sync`, `abort`, `follow`, `status`, `gate`, `audit` and `generate` take only the arguments listed here. `-h` or `--help` shows their usage and runs nothing. Anything else exits 1 before the command reads the config or changes a file, with `bdd-pipeline <command>: opción desconocida <option>`, or `argumento de más <argument>` for one that is not an option.
 
 
 ## Set up a project

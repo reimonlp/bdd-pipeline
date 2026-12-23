@@ -601,6 +601,12 @@ describe('reopen: rework after a later role', () => {
 		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
 	});
 
+	it.each([['--help', 0], ['qa', 1]])('with %s after the role it reopens nothing', (arg, codigo) => {
+		cadenaTerminada();
+		expect(reabrir('acceptance', arg).codigo).toBe(codigo);
+		expect(correrPipeline(ESPECIFICADO)).toContain('SIGUIENTE: sync');
+	});
+
 	it('reopen <rol> makes next launch that role and then the ones after it, keeping the earlier handoff', () => {
 		cadenaTerminada();
 		const r = reabrir('acceptance');

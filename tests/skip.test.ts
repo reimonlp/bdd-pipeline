@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { comandoDeSalto } from '../src/salto.ts';
@@ -26,12 +26,12 @@ function configurar(skippable: unknown = SALTEABLES): void {
 	);
 }
 
-function correr(comando: string, rol: string) {
-	const r = spawnSync(process.execPath, [CLI, comando, rol], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config } });
+function correr(comando: string, ...args: string[]) {
+	const r = spawnSync(process.execPath, [CLI, comando, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config } });
 	return { codigo: r.status, salida: `${r.stdout}${r.stderr}` };
 }
 
-const saltear = (rol: string) => correr('skip', rol);
+const saltear = (...args: string[]) => correr('skip', ...args);
 const mensaje = () => git(repo, 'log', '-1', '--format=%B');
 const cabeza = () => git(repo, 'rev-parse', 'HEAD');
 
@@ -61,6 +61,14 @@ beforeEach(() => {
 });
 
 describe('skip: a role whose watched paths the feature did not touch', () => {
+	it.each([['--help', 0], ['--dry-run', 1], ['qa', 1]])('with %s after the role it leaves no commit and runs no gate', (arg, codigo) => {
+		commit('src/lib/ui/Fila.svelte', 'x');
+		const antes = cabeza();
+		for (const comando of ['skip', 'gate']) expect(correr(comando, 'cleaner', arg).codigo).toBe(codigo);
+		expect(cabeza()).toBe(antes);
+		expect(existsSync(join(raiz, 'llamadas'))).toBe(false);
+	});
+
 	it('leaves an empty commit signed by the role, with the reason, and its gate passes on it', () => {
 		commit('src/lib/ui/Fila.svelte', 'x');
 		const antes = cabeza();
