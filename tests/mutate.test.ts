@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
-import { comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, parsearOpcionesVitest } from '../src/mutate.ts';
+import { aplicarMutante, comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, lineasSinCoberturaLcov, parsearDuracionMs, parsearOpcionesVitest, testsRelacionados } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -36,6 +36,106 @@ beforeEach(() => {
 			}
 		})
 	);
+});
+
+describe('what it mutates in JavaScript and TypeScript', () => {
+	const mutar = (codigo: string) => generarMutantes(codigo).map((m) => aplicarMutante(codigo, m));
+
+	it.each([
+		['a <= b', ['a < b']],
+		['a >= b', ['a > b']],
+		['a < b', ['a <= b']],
+		['a > b', ['a >= b']],
+		['a === b', ['a !== b']],
+		['a !== b', ['a === b']],
+		['a == b', ['a != b']],
+		['a != b', ['a == b']],
+		['a + b', ['a - b']],
+		['a - b', ['a + b']],
+		['a * b', ['a / b']],
+		['a / b', ['a * b']],
+		['x = true', ['x = false']],
+		['x = false', ['x = true']],
+		['a && b', ['a || b']],
+		['a || b', ['a && b']],
+		['\treturn a;', ['\treturn undefined;']],
+		['\treturn a', ['\treturn undefined;']]
+	])('%s', (codigo, esperados) => {
+		expect(mutar(codigo)).toEqual(esperados);
+	});
+
+	it.each([
+		['a return without a value', 'return;'],
+		['a return of nothing', '\treturn undefined;\n\treturn null;'],
+		['a return that is not the whole line', 'if (a) return b;'],
+		['a return inside a template', 'x = `\nreturn a;\n`'],
+		['the first line of a script', '#!/usr/bin/env node --a - b'],
+		['a line comment', 'x = 1 // a - b'],
+		['a line comment that ends in an operator', 'x = 1 // a -'],
+		['a line comment where a regex could start', 'x =\n// a - b\n1'],
+		['a string after a line comment', "// a\nx = 'b - c'"],
+		['a block comment', 'x = 1 /* a - b */'],
+		['a block comment that starts like it ends', '/*/ a - b */'],
+		['a block comment without an end', '/* a - b'],
+		['a double quoted string', 'x = "a - b"'],
+		['a string after an escaped quote', "x = 'it\\'s a - b'"],
+		['a template', 'x = `a - b`'],
+		['a template that ends in an operator', 'x = `a -`'],
+		['an operator right before a hole', 'x = `a -${b}`'],
+		['the text after a hole', 'x = `${a} - b`'],
+		['the text after a hole with a template', 'x = `${`a`} - b`'],
+		['a template after an escaped quote', 'x = `a \\` - b`'],
+		['a template with a loose dollar', 'x = `$a - b`'],
+		['a regex at the start', '/a-b/.test(c)'],
+		['a regex after a parenthesis', 'f(/a-b/)'],
+		['a regex after a word', 'typeof /a-b/'],
+		['a regex after an escaped slash', 'f(/\\/-a/)'],
+		['a regex after a slash in a class', 'f(/[a/]-b/)'],
+		['an import', "import * as fs from 'node:fs';"],
+		['a type', 'type A = true;'],
+		['an exported type', 'export type A = true;'],
+		['a type in several lines', 'type A =\n\t| true\n\t| false;'],
+		['a type some lines below', 'a;\nb;\nc;\nd;\ntype A = true;'],
+		['an interface', 'interface A { b: true }'],
+		['type arguments', 'f<A>(b)'],
+		['type arguments before a space', 'f<A> (b)'],
+		['type arguments before a tab', 'f<A>\t(b)'],
+		['type arguments at the end of a line', 'new Set<A>'],
+		['type arguments inside others', 'f<A<B>>(c)'],
+		['a function as type argument', 'f<(a) => b>(c)'],
+		['an object as type argument', 'f<{ a: b }>(c)'],
+		['a tuple as type argument', 'f<[a, b]>(c)'],
+		['an intersection as type argument', 'f<A & B>(c)'],
+		['a union as type argument', 'f<A | B>(c)'],
+		['a default type', 'class A<B = C> {}']
+	])('leaves %s alone', (_caso, codigo) => {
+		expect(mutar(codigo)).toEqual([]);
+	});
+
+	it.each([
+		['after a string', "'a - b' + c", ["'a - b' - c"]],
+		['after a line comment', '// a - b\nc + d', ['// a - b\nc - d']],
+		['after a block comment', 'a /* b - c */ + d', ['a /* b - c */ - d']],
+		['after a template', '`a - b` + c', ['`a - b` - c']],
+		['in the hole of a template', 'x = `a - ${b * c} - d`', ['x = `a - ${b / c} - d`']],
+		['in a hole after its own braces', 'x = `${{ a: 1 }.a + b} - c`', ['x = `${{ a: 1 }.a - b} - c`']],
+		['after a regex', 'f(/a/) + b', ['f(/a/) - b']],
+		['after a regex with a class', 'f(/[a]/) + b', ['f(/[a]/) - b']],
+		['between two divisions', 'a / b - c / d', ['a / b + c / d', 'a * b - c / d', 'a / b - c * d']],
+		['in a division by a parenthesis', 'a/(b - c)/d', ['a/(b + c)/d', 'a*(b - c)/d', 'a/(b - c)*d']],
+		['in a comparison without spaces', 'a<bc', ['a<=bc']],
+		['in comparisons with a space before', 'a <b>(c)', ['a <=b>(c)', 'a <b>=(c)']],
+		['in two comparisons', 'a<b> c', ['a<=b> c', 'a<b>= c']],
+		['in a comparison with a parenthesis', 'a<(b>(c))', ['a<=(b>(c))', 'a<(b>=(c))']],
+		['in a comparison before a semicolon', 'a<b; c>(d)', ['a<=b; c>(d)', 'a<b; c>=(d)']],
+		['in comparisons joined by &&', 'a<b && c>(d)', ['a<=b && c>(d)', 'a<b && c>=(d)', 'a<b || c>(d)']],
+		['in comparisons joined by ||', 'a<b || c>(d)', ['a<=b || c>(d)', 'a<b || c>=(d)', 'a<b && c>(d)']],
+		['in comparisons joined by ==', 'a<b == c>(d)', ['a<=b == c>(d)', 'a<b == c>=(d)', 'a<b != c>(d)']],
+		['in comparisons joined by !=', 'a<b != c>(d)', ['a<=b != c>(d)', 'a<b != c>=(d)', 'a<b == c>(d)']],
+		['in a <= that looks like a type argument', 'a<=b>(c)', ['a<b>(c)', 'a<=b>=(c)']]
+	])('mutates the code %s', (_caso, codigo, esperados) => {
+		expect(mutar(codigo)).toEqual(esperados);
+	});
 });
 
 describe('bdd-pipeline mutate', () => {
@@ -171,6 +271,18 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(readFileSync(archivo(), 'utf8')).toBe(cambiado);
 		});
 
+		it('leaves alone the line next to a changed one', () => {
+			repoConCambio();
+			writeFileSync(archivo(), 'const a = 1 + 2;\nconst b = 3 + 4;\n');
+			git(proyecto, 'add', '.');
+			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'dos');
+			writeFileSync(archivo(), 'const a = 1 + 9;\nconst b = 3 + 4;\n');
+
+			const r = runMutate('src/calc.js', '--since', 'HEAD', '--test-command', 'true');
+
+			expect(r.stdout.split('\n').filter((l) => l.includes('✗'))).toEqual(["  ✗ src/calc.js:1  aritmética ('+' -> '-')"]);
+		});
+
 		it('a file without changes since the ref has nothing to mutate', () => {
 			repoConCambio();
 			writeFileSync(archivo(), original);
@@ -187,7 +299,7 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			const r = runMutate('src/calc.js', '--since', 'no-existe', '--test-command', 'true');
 
 			expect(r.codigo).toBe(1);
-			expect(r.stderr).toMatch(/^bdd-pipeline mutate: no pude leer los cambios de src\/calc\.js desde no-existe: /m);
+			expect(r.stderr).toMatch(/^bdd-pipeline mutate: no pude leer los cambios de src\/calc\.js desde no-existe: .*no-existe/m);
 			expect(r.stdout).not.toContain('Sitios identificados');
 		});
 	});
@@ -282,6 +394,18 @@ if (esMayor(10, 5) !== true) process.exit(1);
 			expect(n).toBe(5);
 			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 2 (no se repiten)');
 			expect(r.stdout).toContain('Muertos (killed):  4');
+		});
+
+		it.each([
+			// The mutated line of `a` is the same, in the same place: only the text of the function says that it changed.
+			['inside the first function', ['function a(x) {', '	const y = Number(x);', '	return y + 1;', '}', ...muertas.slice(3), ...vivas], 2],
+			['inside the last function', ['function a(x) {', '	const y = x;', '	return y + 1;', '}', ...muertas.slice(3), 'function c(x) {', '	return x > 0;', '}'], 4]
+		])('a change %s runs again the mutants of that function alone', (_, despues, reusados) => {
+			proyectoConTmp(['function a(x) {', '	const y = x;', '	return y + 1;', '}', ...muertas.slice(3), ...vivas]);
+			runMutate('src/calc.js', '--test-command', COMANDO);
+			proyectoConTmp(despues);
+
+			expect(runMutate('src/calc.js', '--test-command', COMANDO).stdout).toContain(`Ya muertos en una corrida anterior: ${reusados} (no se repiten)`);
 		});
 
 		it('another test command measures from scratch', () => {
@@ -1149,6 +1273,28 @@ else { const { sumar } = require('./src/math.js'); if (sumar(2, 2) !== 4) proces
 			expect(elapsed).toBeLessThan(5000);
 		});
 
+		it('takes --workers 1 outside a repo, where there is nothing to copy', () => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'const x = 1 + 2;\n');
+
+			expect(runMutate('src/math.js', '--workers', '1', '--test-command', 'true').stdout).toContain('Vivos (survived):  1');
+		});
+
+		it.each(['node test.js', 'node test.js; exit $?'])('kills what the test command started too: %s', (comando) => {
+			writeFileSync(join(proyecto, 'src/math.js'), 'const x = 1 + 2;\n');
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`const { spawnSync } = require('node:child_process');
+if (require('node:fs').readFileSync('src/math.js', 'utf8').includes('1 - 2')) spawnSync('sleep', ['20'], { stdio: 'inherit' });
+`
+			);
+
+			const inicio = Date.now();
+			const r = runMutate('src/math.js', '--timeout', '1s', '--test-command', comando);
+
+			expect(r.stdout).toContain('\nT\n');
+			expect(Date.now() - inicio).toBeLessThan(15_000);
+		});
+
 		it('refuses an invalid --timeout value', () => {
 			writeFileSync(join(proyecto, 'src/math.js'), 'const x = 1 + 2;\n');
 
@@ -1180,6 +1326,109 @@ else { const { sumar } = require('./src/math.js'); if (sumar(2, 2) !== 4) proces
 			expect(r.stdout).toContain('Vivos (survived):  2');
 			expect(r.stdout).toContain('sin cobertura');
 		});
+	});
+
+	it('reads from an LCOV report only the lines of its file', () => {
+		const lcov = ['DA:1,0', 'SF:src/otro.js', 'DA:2,0', 'end_of_record', 'SF:src/calc.js', 'DA:3,0', 'DA:4,2', 'end_of_record', 'DA:5,0', ''].join('\n');
+
+		expect(lineasSinCoberturaLcov(lcov, '/p/src/calc.js', '/p')).toEqual(new Set([3]));
+		expect(lineasSinCoberturaLcov(lcov, '/p/src/no-esta.js', '/p')).toBeUndefined();
+	});
+
+	it.each([
+		['200ms', 200],
+		['1.5s', 1500],
+		['30', 30_000],
+		['2m', 120_000],
+		['0s', undefined],
+		['-1s', undefined],
+		['5h', undefined]
+	])('reads the duration %s as %s ms', (texto, ms) => {
+		expect(parsearDuracionMs(texto)).toBe(ms);
+	});
+
+	it('looks for the tests of a file four folders deep at most', () => {
+		for (const carpeta of ['tests/1/2/3/4', 'tests/1/2/3/4/5']) {
+			mkdirSync(join(proyecto, carpeta), { recursive: true });
+			writeFileSync(join(proyecto, carpeta, 'calc.test.js'), '');
+		}
+
+		expect(testsRelacionados(proyecto, 'src/calc.js')).toEqual(['tests/1/2/3/4/calc.test.js']);
+	});
+
+	it('without a file it shows how to use it', () => {
+		const r = runMutate('--fresh');
+
+		expect(r.codigo).toBe(1);
+		expect(r.stderr).toMatch(/^uso: bdd-pipeline mutate <archivo\.\.\.> /);
+	});
+
+	it('fails when the --lcov report does not exist', () => {
+		writeFileSync(join(proyecto, 'src/calc.js'), 'const x = 1 + 2;\n');
+
+		expect(runMutate('src/calc.js', '--lcov', 'no-esta.info', '--test-command', 'true')).toEqual({
+			codigo: 1,
+			stdout: '',
+			stderr: 'bdd-pipeline mutate: el archivo lcov no-esta.info no existe\n'
+		});
+	});
+
+	it.each([
+		['2', 2],
+		['0', 3]
+	])('--max %s measures %i of 3 mutants', (max, total) => {
+		writeFileSync(join(proyecto, 'src/calc.js'), 'const x = 1 + 2 * 3 - 4;\n');
+
+		const r = runMutate('src/calc.js', '--max', max, '--test-command', 'true');
+
+		expect(r.stdout).toContain(`\n--- Mutación Nativa bdd-pipeline (src/calc.js) ---\nSitios identificados: ${total}\n`);
+		expect(r.stdout).toContain(`Vivos (survived):  ${total}\n`);
+	});
+
+	it('a file without mutation sites is said by name when it is the only one, and left out of several', () => {
+		writeFileSync(join(proyecto, 'src/nada.js'), 'const x = 1;\n');
+		writeFileSync(join(proyecto, 'src/calc.js'), 'const x = 1 + 2;\n');
+
+		const solo = runMutate('src/nada.js', '--test-command', 'true');
+		const varios = runMutate('src/nada.js', 'src/calc.js', '--test-command', 'true');
+		const ninguno = runMutate('src/nada.js', 'src/nada.js', '--test-command', 'true');
+
+		expect([solo.codigo, varios.codigo, ninguno.codigo]).toEqual([0, 1, 0]);
+		expect(solo.stdout).toContain('no se encontraron sitios de mutación en src/nada.js.');
+		expect(varios.stdout).toContain('--- Mutación Nativa bdd-pipeline (1 archivos (src/calc.js)) ---');
+		expect(ninguno.stdout).toContain('no se encontraron sitios de mutación.');
+	});
+
+	it('lists the survivors by file and line, whatever order they were found in', () => {
+		const lcov: string[] = [];
+		for (const nombre of ['a', 'b']) {
+			writeFileSync(join(proyecto, `src/${nombre}.js`), 'const x = 1 + 2;\nconst y = 3 * 4;\nconst z = 5 - 6;\n');
+			lcov.push(`SF:src/${nombre}.js`, 'DA:1,1', 'DA:2,0', 'DA:3,1', 'end_of_record');
+		}
+		writeFileSync(join(proyecto, 'lcov.info'), lcov.join('\n'));
+
+		const r = runMutate('src/a.js', 'src/b.js', '--lcov', 'lcov.info', '--test-command', 'true');
+
+		expect(r.stdout.split('\n').flatMap((l) => /✗ (\S+)/.exec(l)?.[1] ?? [])).toEqual(['a:1', 'a:2', 'a:3', 'b:1', 'b:2', 'b:3'].map((l) => `src/${l.replace(':', '.js:')}`));
+	});
+
+	it('records the only file before the baseline, so that no other run starts meanwhile', () => {
+		mkdirSync(join(proyecto, 'tmp'));
+		writeFileSync(join(proyecto, 'src/calc.js'), 'const x = 1 + 2;\n');
+
+		expect(runMutate('src/calc.js', '--test-command', 'test -f tmp/mutando.json').stdout).toContain('Vivos (survived):  1');
+	});
+
+	it('from a folder of the repo, each worker copies the whole repo', () => {
+		git(proyecto, 'init', '-q');
+		mkdirSync(join(proyecto, 'paquete'));
+		writeFileSync(join(proyecto, 'comun.js'), 'module.exports = 3;\n');
+		writeFileSync(join(proyecto, 'paquete/calc.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
+		writeFileSync(join(proyecto, 'paquete/test.js'), `if (require('./calc.js').sumar(2, 1) !== require('../comun.js')) process.exit(1);\n`);
+		const r = spawnSync(process.execPath, [CLI, 'mutate', 'calc.js', '--workers', '2', '--test-command', 'node test.js'], { cwd: join(proyecto, 'paquete'), encoding: 'utf8' });
+
+		expect(r.stderr).toBe('');
+		expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  0');
 	});
 
 	describe('multiple files in one invocation', () => {
@@ -1248,6 +1497,10 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 				project: ['unit'],
 				config: 'vitest.custom.ts'
 			});
+		});
+
+		it.each(['npx vitest run', 'npx vitest run --project', 'npx vitest run --config', 'npx vitest run -c'])('takes no option from %s', (comando) => {
+			expect(parsearOpcionesVitest(comando)).toEqual({});
 		});
 
 		it.each([
@@ -1370,6 +1623,134 @@ it('mayor', () => expect(mayor(5, 2)).toBe(true));
 			expect(readFileSync(join(proyecto, 'src/calc.ts'), 'utf8')).toBe(original);
 		});
 
+		describe('its workers and its records', () => {
+			/** No test is related to src/calc.js by name: `indirecto` imports it and `otro` does not. Each run logs its test and folder. */
+			function proyectoVitest(): void {
+				git(proyecto, 'init', '-q');
+				symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+				writeFileSync(join(proyecto, '.gitignore'), 'node_modules\ntmp/\ncorridas\n');
+				writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+				mkdirSync(join(proyecto, 'tmp'));
+				mkdirSync(join(proyecto, 'tests'));
+				writeFileSync(join(proyecto, 'src/calc.js'), 'export function sumar(a, b) {\n\treturn a + b;\n}\nexport function doble(a) {\n\treturn a * 2;\n}\n');
+				const anotar = (nombre: string) => `appendFileSync(${JSON.stringify(join(proyecto, 'corridas'))}, '${nombre} ' + process.cwd() + '\\n');`;
+				writeFileSync(
+					join(proyecto, 'tests/indirecto.test.js'),
+					`import { appendFileSync } from 'node:fs';\nimport { expect, it } from 'vitest';\nimport { doble, sumar } from '../src/calc.js';\nit('calcula', () => {\n\t${anotar('indirecto')}\n\texpect([sumar(2, 1), doble(3)]).toEqual([3, 6]);\n});\n`
+				);
+				writeFileSync(join(proyecto, 'tests/otro.test.js'), `import { appendFileSync } from 'node:fs';\nimport { it } from 'vitest';\nit('otro', () => ${anotar('otro').slice(0, -1)});\n`);
+			}
+			const corridas = () => readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n').map((l) => l.split(' '));
+			const conVitest = (...extra: string[]) => runMutate('src/calc.js', '--runner', 'vitest', ...extra, '--test-command', 'npx vitest run');
+
+			it('runs first the tests that import the file, and remembers the one that kills', () => {
+				proyectoVitest();
+
+				expect(conVitest('--skip-baseline').stdout).toContain('Muertos (killed):  4\nVivos (survived):  0');
+
+				expect(new Set(corridas().map(([test]) => test))).toEqual(new Set(['indirecto']));
+				const asesinos = Object.values(JSON.parse(readFileSync(join(proyecto, 'tmp/mutantes-asesinos.json'), 'utf8')) as object);
+				expect(asesinos).toEqual([
+					{ archivo: 'tests/indirecto.test.js', test: 'calcula' },
+					{ archivo: 'tests/indirecto.test.js', test: 'calcula' }
+				]);
+			});
+
+			it('when every mutant died before, it does not run the suite at all', () => {
+				proyectoVitest();
+				conVitest();
+				rmSync(join(proyecto, 'corridas'));
+
+				const r = conVitest();
+
+				expect(r.stdout).toContain('Ya muertos en una corrida anterior: 4 (no se repiten)');
+				expect(r.codigo).toBe(0);
+				expect(existsSync(join(proyecto, 'corridas'))).toBe(false);
+			});
+
+			it('starts a worker for every two mutants at most', () => {
+				proyectoVitest();
+
+				expect(conVitest('--skip-baseline', '--workers', '4').stdout).toContain('Muertos (killed):  4\nVivos (survived):  0');
+
+				expect(new Set(corridas().map(([, carpeta]) => carpeta)).size).toBe(2);
+			});
+
+			it('a suite that already fails has nothing to measure', () => {
+				proyectoVitest();
+				writeFileSync(join(proyecto, 'tests/otro.test.js'), `import { it } from 'vitest';\nit('otro', () => { throw new Error('roto'); });\n`);
+
+				const r = conVitest();
+
+				expect(r.codigo).toBe(1);
+				expect(r.stderr).toBe('bdd-pipeline mutate: la suite falla sin mutantes (exit 1): no hay nada que medir\n');
+				expect(r.stdout).not.toContain('Score de mutación');
+			});
+		});
+
+		describe('when the worker is lost', () => {
+			/** Its only test does `conMutante` when the code under test is not the original; `runs` has the worker of each run. */
+			function proyectoVitest(conMutante: string): void {
+				symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+				writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+				mkdirSync(join(proyecto, 'tests'), { recursive: true });
+				writeFileSync(join(proyecto, 'src/math.js'), 'export function sumar(a, b) {\n\treturn a + b;\n}\n');
+				writeFileSync(
+					join(proyecto, 'tests/math.test.js'),
+					`import { appendFileSync, writeFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { sumar } from '../src/math.js';
+it('suma', () => {
+	const suma = sumar(2, 1);
+	appendFileSync('corridas', suma + ' ' + process.ppid + '\\n');
+	${conMutante}
+	expect(suma).toBe(3);
+});
+`
+				);
+			}
+			const corridas = () => readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n').map((l) => l.split(' '));
+
+			it('one that hangs past --timeout is killed whole, and counts as a kill', async () => {
+				proyectoVitest("if (suma === undefined) { writeFileSync('pid', String(process.pid)); while (true) {} }");
+
+				const r = runMutate('src/math.js', '--runner', 'vitest', '--timeout', '5s', '--test-command', 'npx vitest run');
+
+				expect(r.stderr).toBe('');
+				expect(r.stdout).toContain('\n.T\n');
+				expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  0');
+				expect(r.codigo).toBe(0);
+				const pid = Number(readFileSync(join(proyecto, 'pid'), 'utf8'));
+				await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'));
+			});
+
+			it('the next run starts another one, and only then', () => {
+				proyectoVitest("if (suma === 1) for (const pid of [process.ppid, process.pid]) process.kill(pid, 'SIGKILL');");
+
+				const r = runMutate('src/math.js', '--runner', 'vitest', '--test-command', 'npx vitest run');
+
+				expect(r.stdout).toContain('\n..\n');
+				expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  0');
+				const [base, primero, ...resto] = corridas();
+				expect(primero).toEqual(['1', base[1]]);
+				expect(resto.length).toBeGreaterThan(0);
+				expect(new Set(resto.map(([, worker]) => worker)).size).toBe(1);
+				expect(resto[0][1]).not.toBe(base[1]);
+			});
+
+			it('one that cannot start says why and leaves the file as it was', () => {
+				proyectoVitest('');
+				writeFileSync(join(proyecto, 'vitest.config.js'), "throw new Error('config rota');\n");
+
+				const r = runMutate('src/math.js', '--runner', 'vitest', '--test-command', 'npx vitest run');
+
+				expect(r.codigo).toBe(1);
+				expect(r.stderr).toContain('config rota');
+				expect(r.stdout).not.toContain('Score de mutación');
+				expect(readFileSync(join(proyecto, 'src/math.js'), 'utf8')).toContain('return a + b;');
+			});
+		});
+
 		it.each([[[]], [['--skip-baseline']]])('a test file that failed with one mutant kills no other one when it does not run (%s)', (extra) => {
 			symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
 			writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -1441,8 +1822,10 @@ describe('suite', () => {
 			expect(rFresh.stdout).toContain('Sin cobertura (lcov): 2');
 			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(2);
 
-			// --no-lcov disables auto-discovery even when fresh.
+			// --no-lcov disables auto-discovery even when fresh: the run above wrote the source again.
 			rmSync(join(proyecto, 'corridas'));
+			utimesSync(src, ahora, ahora);
+			expect(descubrirLcovFresco(proyecto, proyecto, [src])).toBe(lcov);
 			const rDisabled = runMutate('src/calc.js', '--no-lcov', '--skip-baseline', '--test-command', 'node test.js');
 			expect(rDisabled.stdout).not.toContain('Sin cobertura (lcov)');
 			expect(readFileSync(join(proyecto, 'corridas'), 'utf8').trimEnd().split('\n')).toHaveLength(4);
@@ -1515,6 +1898,50 @@ node -e "const { calc } = require('./src/calc.js'); if (calc(2, 3) !== 5) { cons
 			const corridas = readFileSync(join(proyecto, 'corridas.log'), 'utf8').trimEnd().split('\n');
 			expect(corridas.length).toBeGreaterThan(0);
 			expect(corridas.every((l) => l.includes('tests/real.test.js'))).toBe(true);
+		});
+
+		/** Two functions, each killed by its own test file; no test is related to the source by name. */
+		function dosFunciones(): Record<string, string> {
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+			mkdirSync(join(proyecto, 'tests'), { recursive: true });
+			writeFileSync(join(proyecto, 'src/calc.js'), 'function a(x) {\n\treturn x + 1;\n}\nfunction b(x) {\n\treturn x * 2;\n}\nmodule.exports = { a, b };\n');
+			writeFileSync(join(proyecto, 'tests/uno.test.js'), `const { a } = require('../src/calc.js');\nif (a(1) !== 2) { console.log('FAIL tests/uno.test.js'); process.exit(1); }\n`);
+			writeFileSync(join(proyecto, 'tests/dos.test.js'), `const { b } = require('../src/calc.js');\nif (b(3) !== 6) { console.log('FAIL tests/dos.test.js'); process.exit(1); }\n`);
+			writeFileSync(
+				join(proyecto, 'bin/vitest'),
+				'#!/bin/bash\necho "$*" >> corridas.log\narchivos=$(grep -o "tests/[a-z]*.test.js" <<< "$*")\nfor t in ${archivos:-tests/uno.test.js tests/dos.test.js}; do node "$t" || exit 1; done\n'
+			);
+			chmodSync(join(proyecto, 'bin/vitest'), 0o755);
+			return { PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` };
+		}
+		const llamadas = () => readFileSync(join(proyecto, 'corridas.log'), 'utf8').trimEnd().split('\n');
+
+		it('an edit in a function keeps the killer of the others', () => {
+			const env = dosFunciones();
+			expect(runMutateCon(env, 'src/calc.js', '--test-command', 'vitest run').codigo).toBe(0);
+			writeFileSync(join(proyecto, 'src/calc.js'), readFileSync(join(proyecto, 'src/calc.js'), 'utf8').replace('return x * 2;', 'return 2 * x;'));
+			rmSync(join(proyecto, 'corridas.log'));
+
+			expect(runMutateCon(env, 'src/calc.js', '--fresh', '--test-command', 'vitest run').codigo).toBe(0);
+
+			// The baseline, and then the killer of `a` right away, once more without the mutant.
+			expect(llamadas().slice(0, 3)).toEqual(['run --bail 1', 'run --bail 1 tests/uno.test.js', 'run --bail 1 tests/uno.test.js']);
+		});
+
+		it.each(['{}', 'null', '{"archivo": 3}'])('a recorded killer that names no file (%s) is not used', (valor) => {
+			const env = dosFunciones();
+			runMutateCon(env, 'src/calc.js', '--test-command', 'vitest run');
+			const ruta = join(proyecto, 'tmp/mutantes-asesinos.json');
+			const claves = Object.keys(JSON.parse(readFileSync(ruta, 'utf8')) as object);
+			expect(claves).toHaveLength(2);
+			writeFileSync(ruta, JSON.stringify(Object.fromEntries(claves.map((clave) => [clave, JSON.parse(valor)]))));
+			rmSync(join(proyecto, 'corridas.log'));
+
+			const r = runMutateCon(env, 'src/calc.js', '--fresh', '--test-command', 'vitest run');
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).not.toContain('descarté');
+			expect(llamadas().slice(0, 2)).toEqual(['run --bail 1', 'run --bail 1']);
 		});
 
 		it('probes remaining related test files in Phase 1.5 before falling back to the full suite', () => {

@@ -218,6 +218,7 @@ describe('mutate on Python', () => {
 
 	it.each([
 		['a comment', 'x = 1  # a + b and c'],
+		['a comment on a line of its own', 'x = 1\n# a + b'],
 		['a string', `x = "a + b and 'c' == d"`],
 		['a docstring', '"""\na + b\nTrue and not c\n"""'],
 		['a string after an escaped quote', "x = 'it\\'s a + b'"],
@@ -230,6 +231,8 @@ describe('mutate on Python', () => {
 		['floor division and power', 'a // b ** c'],
 		['names that contain operators', 'android = notable.order'],
 		['a return that goes on in the next line', 'return f(\n    a,\n)'],
+		['a return of a string in several lines', 'return """a\nb"""'],
+		['a return cut by a backslash', 'return a \\\n    if b else c'],
 		['a return of None', 'return None']
 	])('leaves %s alone', (_caso, codigo) => {
 		expect(mutar(codigo)).toEqual([]);
@@ -261,6 +264,16 @@ describe('mutate on Python', () => {
 		// No mutant stays compiled behind the restored file.
 		expect(readdirSync(join(proyecto, '__pycache__')).filter((f) => f.startsWith('suma.'))).toEqual([]);
 		utimesSync(join(proyecto, 'suma.py'), new Date(), new Date());
+	});
+
+	it('deletes the compiled copies of the mutated file and no other', () => {
+		escribir('suma.py', 'def suma(a, b):\n    return a + b\n');
+		mkdirSync(join(proyecto, '__pycache__'));
+		for (const compilado of ['suma.cpython-314.pyc', 'suma_doble.cpython-314.pyc', 'otro.cpython-314.pyc']) escribir(join('__pycache__', compilado), '');
+
+		cli(['mutate', 'suma.py', '--test-command', 'true']);
+
+		expect(readdirSync(join(proyecto, '__pycache__')).sort()).toEqual(['otro.cpython-314.pyc', 'suma_doble.cpython-314.pyc']);
 	});
 
 	it.skipIf(!hayPytest)('measures and restores the file even when its compiled copy cannot be deleted', () => {
