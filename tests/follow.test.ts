@@ -128,7 +128,8 @@ describe('un seguimiento nuevo', () => {
 		const vivo = join(tmp, `seguimiento-qa.json.${process.pid}`);
 		const deOtroRol = join(tmp, `seguimiento-hardener.json.${spawnSync('true').pid}`);
 		for (const temporal of [muerto, vivo, deOtroRol]) writeFileSync(temporal, '{}');
-		await arrancar();
+		// The follower writes its state before it cleans, and with --continuar it speaks after both.
+		expect(await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'))).toContain('qa: lleva 0 min');
 		expect(existsSync(muerto)).toBe(false);
 		expect(existsSync(vivo)).toBe(true);
 		expect(existsSync(deOtroRol)).toBe(true);
