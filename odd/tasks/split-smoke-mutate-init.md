@@ -7,7 +7,7 @@ Delivery: local commits, one per task; merge and push need the user's OK. Runner
 
 ## Tasks
 - [x] T1 S1 inline: measure the mutants of the three functions and cover the survivors.
-- [ ] T2 S1 inline: split `init main`.
+- [x] T2 S1 inline: split `init main`.
 - [ ] T3 S1 inline: split `acceptance-mutate main`.
 - [ ] T4 S1 inline: split `doctor-smoke correrHumo`.
 - [ ] T5 S1 independent verification (what `acceptance-mutate` verifies and passes on, the files `init` writes: item 3).

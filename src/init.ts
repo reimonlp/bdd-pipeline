@@ -2,7 +2,7 @@
 // pipeline package templates, pending lists, and specs. Run it from the project root.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRAILER_INICIAL } from './config.ts';
 import { main as installMain, PLANTILLAS } from './install.ts';
@@ -38,6 +38,35 @@ const SPEC_INICIAL = `# Project Specification
 ## Summary
 
 ## Domain Rules
+`;
+
+const CHECKPOINTS = `# BDD Audit Checkpoints (Quality Matrix)
+
+## C1 — Harness and Environment
+- [ ] bdd-pipeline.config.json present and valid.
+- [ ] docs/spec.md and docs/pipeline/pendientes.txt present.
+- [ ] bdd-pipeline doctor exits 0.
+
+## C2 — State Coherence
+- [ ] A single active feature in tmp/paquete-actual.
+- [ ] The package exists and holds no leftovers from earlier sessions.
+
+## C3 — Specification and Gherkin Contract
+- [ ] The user's original request verbatim in ## Log (L1).
+- [ ] Domain rules quoted verbatim in ## Specs (S1..Sn).
+- [ ] Gherkin scenarios (.feature) listed in ## Artifacts.
+
+## C4 — Scenario Traceability (@s ↔ test)
+- [ ] Each S# / @s# scenario mapped to its test file/function in ### Traceability.
+
+## C5 — Surface Discipline (Allowed edits)
+- [ ] Each implementation role stays within the limits of its Allowed edits section.
+
+## C6 — Deterministic Verification
+- [ ] Green gates verified by bdd-pipeline gate <role>.
+
+## C7 — Mutation Testing
+- [ ] Mutants measured and killed; the tests really bite.
 `;
 
 function detectarRamaIntegracion(cwd: string): string {
@@ -289,117 +318,87 @@ function escribirOverlays(cwd: string, config: ReturnType<typeof configInicial>)
 	}
 }
 
-export function main(args: string[]): number {
-	const cwd = process.cwd();
-	let force = false;
-	let install = false;
-	let integration: string | undefined;
-	let worktree: string | undefined;
-	let preset: Preset | undefined;
+interface OpcionesDeInit {
+	force: boolean;
+	install: boolean;
+	integration?: string;
+	worktree?: string;
+	preset?: Preset;
+}
 
+function presetPedido(valor: string): Preset {
+	if (valor !== 'ts' && valor !== 'flutter' && valor !== 'python') {
+		throw new Error(`bdd-pipeline init: preset desconocido '${valor}'. Opciones válidas: ts, flutter, python`);
+	}
+	return valor;
+}
+
+/** The options followed by a value; given last, without it, they are unknown. */
+const CON_VALOR = new Map<string, (opciones: OpcionesDeInit, valor: string) => void>([
+	['--integration', (opciones, valor) => void (opciones.integration = valor)],
+	['--worktree', (opciones, valor) => void (opciones.worktree = valor)],
+	['--preset', (opciones, valor) => void (opciones.preset = presetPedido(valor))]
+]);
+
+function leerOpciones(args: string[]): OpcionesDeInit {
+	const opciones: OpcionesDeInit = { force: false, install: false };
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg === '--force' || arg === '-f') force = true;
-		else if (arg === '--install') install = true;
-		else if (arg === '--integration' && i + 1 < args.length) integration = args[++i];
-		else if (arg === '--worktree' && i + 1 < args.length) worktree = args[++i];
-		else if (arg === '--preset' && i + 1 < args.length) {
-			const valor = args[++i];
-			if (valor !== 'ts' && valor !== 'flutter' && valor !== 'python') {
-				throw new Error(`bdd-pipeline init: preset desconocido '${valor}'. Opciones válidas: ts, flutter, python`);
-			}
-			preset = valor as Preset;
-		} else if (arg.startsWith('--')) throw new Error(`bdd-pipeline init: opción desconocida ${arg}`);
+		const tomar = CON_VALOR.get(arg);
+		if (tomar && i + 1 < args.length) tomar(opciones, args[++i]);
+		else if (arg === '--force' || arg === '-f') opciones.force = true;
+		else if (arg === '--install') opciones.install = true;
+		else if (arg.startsWith('--')) throw new Error(`bdd-pipeline init: opción desconocida ${arg}`);
 	}
+	return opciones;
+}
 
+/** Writes a file of the scaffold and says so; one that is already there stays, unless `force`. */
+function escribirInicial(cwd: string, ruta: string, texto: string, force: boolean): void {
+	const destino = join(cwd, ruta);
+	if (existsSync(destino) && !force) return;
+	mkdirSync(dirname(destino), { recursive: true });
+	writeFileSync(destino, texto);
+	console.log(`escrito ${ruta}`);
+}
+
+/** A directory git keeps although it is empty. */
+function crearDirectorio(ruta: string): void {
+	if (existsSync(ruta)) return;
+	mkdirSync(ruta, { recursive: true });
+	writeFileSync(join(ruta, '.gitkeep'), '');
+}
+
+/** Adds tmp/ to the project's .gitignore, when it has one that does not ignore it yet. */
+function ignorarTmp(cwd: string): void {
+	const ruta = join(cwd, '.gitignore');
+	if (!existsSync(ruta)) return;
+	const contenido = readFileSync(ruta, 'utf8');
+	if (/(^|\n)tmp\/?(\n|$)/.test(contenido)) return;
+	writeFileSync(ruta, `${contenido.endsWith('\n') ? contenido : `${contenido}\n`}tmp/\n`);
+	console.log('actualizado .gitignore (agregado tmp/)');
+}
+
+export function main(args: string[]): number {
+	const cwd = process.cwd();
+	const { force, install, ...elegidas } = leerOpciones(args);
 	const configPath = join(cwd, 'bdd-pipeline.config.json');
 	if (existsSync(configPath) && !force) {
 		throw new Error(`bdd-pipeline init: ${configPath} ya existe. Usá --force para sobreescribirlo.`);
 	}
 
-	const config = configInicial(cwd, { integration, worktree, preset });
+	const config = configInicial(cwd, elegidas);
 	writeFileSync(configPath, `${JSON.stringify(config, null, '\t')}\n`);
-	console.log(`escrito bdd-pipeline.config.json (preset: ${preset || detectarPreset(cwd)})`);
+	console.log(`escrito bdd-pipeline.config.json (preset: ${elegidas.preset || detectarPreset(cwd)})`);
 
-	// Scaffolding de estructura de directorios y archivos de pipeline
-	const directorios = ['docs/pipeline/paquetes', 'features'];
-	for (const dir of directorios) {
-		const ruta = join(cwd, dir);
-		if (!existsSync(ruta)) {
-			mkdirSync(ruta, { recursive: true });
-			writeFileSync(join(ruta, '.gitkeep'), '');
-		}
-	}
-
-	const plantillaPath = join(cwd, 'docs/pipeline/paquete.plantilla.md');
-	if (!existsSync(plantillaPath) || force) {
-		mkdirSync(join(cwd, 'docs/pipeline'), { recursive: true });
-		writeFileSync(plantillaPath, PLANTILLA_PAQUETE);
-		console.log('escrito docs/pipeline/paquete.plantilla.md');
-	}
-
-	const pendientesPath = join(cwd, 'docs/pipeline/pendientes.txt');
-	if (!existsSync(pendientesPath) || force) {
-		mkdirSync(join(cwd, 'docs/pipeline'), { recursive: true });
-		writeFileSync(pendientesPath, '');
-		console.log('escrito docs/pipeline/pendientes.txt');
-	}
-
-	const specPath = join(cwd, 'docs/spec.md');
-	if (!existsSync(specPath)) {
-		mkdirSync(join(cwd, 'docs'), { recursive: true });
-		writeFileSync(specPath, SPEC_INICIAL);
-		console.log('escrito docs/spec.md');
-	}
-
-	const checkpointsPath = join(cwd, 'docs/pipeline/CHECKPOINTS.md');
-	if (!existsSync(checkpointsPath) || force) {
-		mkdirSync(join(cwd, 'docs/pipeline'), { recursive: true });
-		writeFileSync(
-			checkpointsPath,
-			`# BDD Audit Checkpoints (Quality Matrix)
-
-## C1 — Harness and Environment
-- [ ] bdd-pipeline.config.json present and valid.
-- [ ] docs/spec.md and docs/pipeline/pendientes.txt present.
-- [ ] bdd-pipeline doctor exits 0.
-
-## C2 — State Coherence
-- [ ] A single active feature in tmp/paquete-actual.
-- [ ] The package exists and holds no leftovers from earlier sessions.
-
-## C3 — Specification and Gherkin Contract
-- [ ] The user's original request verbatim in ## Log (L1).
-- [ ] Domain rules quoted verbatim in ## Specs (S1..Sn).
-- [ ] Gherkin scenarios (.feature) listed in ## Artifacts.
-
-## C4 — Scenario Traceability (@s ↔ test)
-- [ ] Each S# / @s# scenario mapped to its test file/function in ### Traceability.
-
-## C5 — Surface Discipline (Allowed edits)
-- [ ] Each implementation role stays within the limits of its Allowed edits section.
-
-## C6 — Deterministic Verification
-- [ ] Green gates verified by bdd-pipeline gate <role>.
-
-## C7 — Mutation Testing
-- [ ] Mutants measured and killed; the tests really bite.
-`
-		);
-		console.log('escrito docs/pipeline/CHECKPOINTS.md');
-	}
-
+	for (const dir of ['docs/pipeline/paquetes', 'features']) crearDirectorio(join(cwd, dir));
+	escribirInicial(cwd, 'docs/pipeline/paquete.plantilla.md', PLANTILLA_PAQUETE, force);
+	escribirInicial(cwd, 'docs/pipeline/pendientes.txt', '', force);
+	// The project's own spec is never overwritten.
+	escribirInicial(cwd, 'docs/spec.md', SPEC_INICIAL, false);
+	escribirInicial(cwd, 'docs/pipeline/CHECKPOINTS.md', CHECKPOINTS, force);
 	escribirOverlays(cwd, config);
-
-	// Manejo de .gitignore
-	const gitignorePath = join(cwd, '.gitignore');
-	if (existsSync(gitignorePath)) {
-		const contenido = readFileSync(gitignorePath, 'utf8');
-		if (!/(^|\n)tmp\/?(\n|$)/.test(contenido)) {
-			writeFileSync(gitignorePath, `${contenido.endsWith('\n') ? contenido : `${contenido}\n`}tmp/\n`);
-			console.log('actualizado .gitignore (agregado tmp/)');
-		}
-	}
+	ignorarTmp(cwd);
 
 	if (install) {
 		console.log('\ninstalando agentes y configurando hook...');

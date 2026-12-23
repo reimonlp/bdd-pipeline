@@ -17,7 +17,6 @@ const TOPE = 10;
 const EXCEPCIONES: Record<string, number> = {
 	'doctor-smoke correrHumo': 37,
 	'acceptance-mutate main': 33,
-	'init main': 31,
 	'audit main': 27,
 	'status etas': 26,
 	'gate pasosDe': 23,
