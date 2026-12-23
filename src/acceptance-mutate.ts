@@ -211,10 +211,11 @@ interface Pedido {
 	soloSobrevivientes: boolean;
 	/** The arguments that go to the mutator as they came. */
 	resto: string[];
-	workDir: string;
-	/** Where a complete pass leaves its survivors. */
-	lista: string;
 }
+
+const workDirDe = ({ acceptance }: Config, { stem }: Pedido): string => join(acceptance.mutationWorkDir, stem);
+/** Where a complete pass leaves its survivors. */
+const listaDe = (config: Config, pedido: Pedido): string => join(workDirDe(config, pedido), 'sobrevivientes.json');
 
 /** The first argument that is neither an option nor the value of one. */
 function featureDe(args: string[]): string | undefined {
@@ -230,19 +231,20 @@ function leerPedido(args: string[], { acceptance, commands }: Config): Pedido | 
 	}
 	const featurePath = featureArg.includes('/') ? featureArg : join(acceptance.featuresDir, featureArg);
 	const stem = basename(featurePath).replace(/\.feature$/, '');
-	const workDir = join(acceptance.mutationWorkDir, stem);
-	return { featurePath, stem, soloSobrevivientes, resto: args.filter((arg) => arg !== featureArg && arg !== '--survivors'), workDir, lista: join(workDir, 'sobrevivientes.json') };
+	return { featurePath, stem, soloSobrevivientes, resto: args.filter((arg) => arg !== featureArg && arg !== '--survivors') };
 }
 
 /** Why there is nothing to mutate in what was asked; undefined when there is. */
-function nadaQueMutar({ featurePath, soloSobrevivientes, lista }: Pedido, comando: string): Corte | undefined {
+function nadaQueMutar(config: Config, pedido: Pedido): Corte | undefined {
+	const { featurePath, soloSobrevivientes } = pedido;
 	if (existsSync(featurePath) && !tieneValoresQueMutar(readFileSync(featurePath, 'utf8'))) {
 		return {
 			codigo: 1,
 			mensaje: `bdd-pipeline: ${featurePath} no tiene valores que mutar: la mutación del Gherkin solo cambia las celdas de las tablas Examples. Escribí los valores de sus escenarios en un Scenario Outline con Examples.`
 		};
 	}
-	return soloSobrevivientes ? sinSobrevivientesQueCorrer(lista, featurePath, comando) : undefined;
+	const lista = listaDe(config, pedido);
+	return soloSobrevivientes ? sinSobrevivientesQueCorrer(lista, featurePath, config.commands.acceptanceMutate) : undefined;
 }
 
 /** Runs the project's generate command, without starting a process when it is bdd-pipeline's own; its exit code. */
@@ -277,7 +279,10 @@ function empaquetar({ equivalenceModule, stepsModule, mutationRunner }: Config['
 }
 
 /** The environment of the mutator, which its runner workers inherit; undefined when `--survivors` finds the unmutated suite red. */
-function entornoDelMutador({ archivo, acceptance }: Config, { featurePath, stem, soloSobrevivientes, resto, workDir, lista }: Pedido): NodeJS.ProcessEnv | undefined {
+function entornoDelMutador(config: Config, pedido: Pedido): NodeJS.ProcessEnv | undefined {
+	const { archivo, acceptance } = config;
+	const { featurePath, stem, soloSobrevivientes, resto } = pedido;
+	const lista = listaDe(config, pedido);
 	// The worker reads the same config.
 	const comun: NodeJS.ProcessEnv = { ...process.env, ACCEPTANCE_FEATURE: stem, BDD_PIPELINE_CONFIG: archivo };
 	const env: NodeJS.ProcessEnv = { ...comun, BDD_PIPELINE_SURVIVORS: lista };
@@ -286,7 +291,7 @@ function entornoDelMutador({ archivo, acceptance }: Config, { featurePath, stem,
 	if (workers > 1) env.BDD_PIPELINE_AISLAR = '1';
 	if (soloSobrevivientes) {
 		// The last pass left the unmutated IR of this same feature in its work-dir.
-		if (!suiteEnVerde(featurePath, join(workDir, 'base', 'feature.json'), acceptance.generatedDir, comun)) return undefined;
+		if (!suiteEnVerde(featurePath, join(workDirDe(config, pedido), 'base', 'feature.json'), acceptance.generatedDir, comun)) return undefined;
 		return { ...env, BDD_PIPELINE_ONLY_SURVIVORS: '1' };
 	}
 	// A pass that does not finish leaves no list, instead of an older one.
@@ -296,13 +301,15 @@ function entornoDelMutador({ archivo, acceptance }: Config, { featurePath, stem,
 
 const workersPorDefecto = (acceptance: Config['acceptance']): number => acceptance.mutationWorkers ?? 4;
 
-function argumentosDelMutador({ tools, acceptance }: Config, { featurePath, soloSobrevivientes, resto, workDir }: Pedido): string[] {
+function argumentosDelMutador(config: Config, pedido: Pedido): string[] {
+	const { tools, acceptance } = config;
+	const { featurePath, soloSobrevivientes, resto } = pedido;
 	const porDefecto = (opcion: string, valor: string) => (resto.includes(opcion) ? [] : [opcion, valor]);
 	return [
 		'--config', sinTilde(tools.apsBbEdn),
 		'-f', FILTRO,
 		'--feature', featurePath,
-		'--work-dir', workDir,
+		'--work-dir', workDirDe(config, pedido),
 		'--generated-dir', acceptance.generatedDir,
 		'--runner-worker', `node ${WORKER}`,
 		...porDefecto('--workers', String(workersPorDefecto(acceptance))),
@@ -324,7 +331,7 @@ export function main(args: string[]): number {
 	const { acceptance, commands } = config;
 	const pedido = leerPedido(args, config);
 	if ('codigo' in pedido) return cortar(pedido);
-	const corte = nadaQueMutar(pedido, commands.acceptanceMutate);
+	const corte = nadaQueMutar(config, pedido);
 	if (corte) return cortar(corte);
 
 	const codigo = generarTests(acceptance.generateCommand) || empaquetar(acceptance);

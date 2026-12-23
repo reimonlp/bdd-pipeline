@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -230,6 +231,26 @@ describe('acceptance-mutate', () => {
 		mkdirSync(join(proyecto, 'features'));
 		writeFileSync(join(proyecto, 'features/una.feature'), 'Feature: una\n\n  Scenario Outline: uno\n    Given a "<x>"\n\n    Examples:\n      | x |\n      | 1 |\n');
 		expect(variables('--workers', '2').at(-1)).toMatch(/^BDD_PIPELINE_FEATURE_HASH=[0-9a-f]{64}$/);
+	});
+
+	it('--survivors prueba antes la suite sin mutar, sin lo que es solo del mutador, y lo corre a nivel full con la config del proyecto', () => {
+		const texto = 'Feature: una\n\n  Scenario Outline: uno\n    Given a "<x>"\n\n    Examples:\n      | x |\n      | 1 |\n';
+		const trabajo = join(proyecto, 'tmp/acceptance-mutation/una');
+		mkdirSync(join(proyecto, 'features'));
+		mkdirSync(join(trabajo, 'base'), { recursive: true });
+		writeFileSync(join(proyecto, 'features/una.feature'), texto);
+		writeFileSync(join(trabajo, 'base/feature.json'), '{}');
+		writeFileSync(join(trabajo, 'sobrevivientes.json'), JSON.stringify({ feature_hash: createHash('sha256').update(texto.trim()).digest('hex'), survivors: [1] }));
+		const variables = ['BDD_PIPELINE_CONFIG', 'ACCEPTANCE_FEATURE', 'BDD_PIPELINE_SURVIVORS', 'BDD_PIPELINE_ONLY_SURVIVORS', 'BDD_PIPELINE_AISLAR', 'BDD_PIPELINE_FEATURE_HASH'];
+		falso('corredor', 0, variables);
+		falso('bb', 0, variables);
+		const propia = escribirConfig(join(proyecto, 'bdd-pipeline.config.json'), configEjemplo({ acceptance: { ...(configEjemplo().acceptance as object), runCommand: ['corredor'] } }));
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: raiz, PATH: `${join(raiz, 'bin')}:${process.env.PATH}` };
+		delete env.BDD_PIPELINE_CONFIG;
+		expect(spawnSync(process.execPath, [CLI, 'acceptance-mutate', 'una.feature', '--survivors'], { cwd: proyecto, encoding: 'utf8', env }).status).toBe(0);
+		const deTodos = [`BDD_PIPELINE_CONFIG=${propia}`, 'ACCEPTANCE_FEATURE=una'];
+		expect(registro('corredor').slice(-6)).toEqual([...deTodos, 'BDD_PIPELINE_SURVIVORS=', 'BDD_PIPELINE_ONLY_SURVIVORS=', 'BDD_PIPELINE_AISLAR=', 'BDD_PIPELINE_FEATURE_HASH=']);
+		expect(registro('bb').slice(-8)).toEqual(['--level', 'full', ...deTodos, 'BDD_PIPELINE_SURVIVORS=tmp/acceptance-mutation/una/sobrevivientes.json', 'BDD_PIPELINE_ONLY_SURVIVORS=1', 'BDD_PIPELINE_AISLAR=1', 'BDD_PIPELINE_FEATURE_HASH=']);
 	});
 
 	it('un módulo de equivalencias en Python no se empaqueta: el filtro es un puente que lo llama', () => {

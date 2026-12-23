@@ -26,7 +26,7 @@ function editar(cambio: (config: Datos) => void): void {
 
 const humo = (salida: string) => salida.split('\n').filter((l) => l.includes('Humo:'));
 /** A step that leaves a copy of the worktree, as the gate of the hardener sees it, and what git says of it. */
-const guardar = () => ({ command: `cp -r . ${copia} && git log --format='%an <%ae> %cn <%ce>%n%B' > ${copia}/registro && git branch --show-current > ${copia}/rama` });
+const guardar = () => ({ command: `cp -r . ${copia} && git log --format='%an <%ae> %cn <%ce>%n%B' > ${copia}/registro && git branch --show-current > ${copia}/rama && git ls-files > ${copia}/rastreados` });
 const deLaCopia = (ruta: string) => readFileSync(join(copia, ruta), 'utf8');
 
 describe('doctor --smoke: lo que dice', () => {
@@ -63,6 +63,21 @@ describe('doctor --smoke: lo que dice', () => {
 			'✗ Humo: falla la mutación del Gherkin',
 			'! Humo: no probé el gate de hardener, que levanta un servidor (servidor)',
 			'! Humo: pasos que la feature de prueba no ejercita: unit, condicional'
+		]);
+	});
+
+	it('un gate con servidor no cuenta como verde: no lo rompe después; y un paso de Playwright es de los que no ejercita', () => {
+		p.configurar({ ...NADA, servidor: { command: 'true', startsServer: true }, e2e: { kind: 'playwright', match: '^nada$', projects: ['x'] } }, { generateCommand: ['false'] });
+		editar((c) => {
+			(c.gate.roles as Datos).acceptance.steps = ['servidor'];
+			(c.gate.roles as Datos).hardener.steps = ['unit', 'e2e'];
+		});
+		expect(humo(p.doctor('--smoke').salida)).toEqual([
+			'✓ Humo: el gate de core pasa con la feature de prueba',
+			'! Humo: no probé el gate de acceptance, que levanta un servidor (servidor)',
+			'✗ Humo: falla la mutación del Gherkin',
+			'✓ Humo: el gate de hardener pasa con la feature de prueba',
+			'! Humo: pasos que la feature de prueba no ejercita: e2e'
 		]);
 	});
 
@@ -141,6 +156,33 @@ describe('doctor --smoke: lo que pone en la copia', () => {
 		p.doctor('--smoke');
 		expect(existsSync(join(copia, 'src/humo.test.ts'))).toBe(true);
 		expect(existsSync(join(copia, 'tests/humo.test.ts'))).toBe(false);
+	});
+
+	it('sin los tests generados del proyecto ni sus hooks, con las herramientas en su ruta y sin versionar node_modules ni tmp', () => {
+		const hooks = join(p.proyecto, '../hooks');
+		const indice = join(p.proyecto, '../indice');
+		mkdirSync(hooks);
+		writeFileSync(join(hooks, 'pre-commit'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+		mkdirSync(join(p.proyecto, 'acceptance/generated'), { recursive: true });
+		writeFileSync(join(p.proyecto, 'acceptance/generated/viejo.acceptance.test.ts'), '');
+		p.configurar({ ...NADA, mutate: guardar() }, { generateCommand: ['false'] });
+		// The project ignores nothing: what is left out of the commits is the smoke's doing.
+		git(p.proyecto, 'rm', '-q', '.gitignore');
+		git(p.proyecto, 'commit', '-q', '-m', 'sin ignorar');
+		editar((c) => void (c.tools.propia = 'herramientas/x'));
+		const entorno = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks, GIT_INDEX_FILE: indice };
+		Object.assign(process.env, entorno);
+		try {
+			expect(humo(p.doctor('--smoke').salida)).toContain('✓ Humo: el gate de hardener pasa con la feature de prueba');
+		} finally {
+			for (const clave of Object.keys(entorno)) delete process.env[clave];
+		}
+		expect(existsSync(indice)).toBe(false);
+		const rastreados = deLaCopia('rastreados').split('\n');
+		expect(rastreados).toContain('src/humo.ts');
+		expect(rastreados).not.toContain('acceptance/generated/viejo.acceptance.test.ts');
+		expect(rastreados.filter((f) => /^(node_modules|tmp)(\/|$)/.test(f))).toEqual([]);
+		expect((JSON.parse(deLaCopia('bdd-pipeline.config.json')) as Datos).tools.propia).toBe(join(p.proyecto, 'herramientas/x'));
 	});
 
 	it('lo que se rompe se deshace antes de lo siguiente, y las variables que apuntan al proyecto no llegan', () => {
