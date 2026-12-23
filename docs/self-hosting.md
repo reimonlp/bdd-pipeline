@@ -22,6 +22,13 @@ when the commits touch `doctor --smoke` or its tests (`test:smoke`). `mutate`
 measures with `unit` alone, except `src/doctor-smoke.ts`, which only the smoke
 tests cover (`mutate:smoke`).
 
+No function of `src/` may pass a cyclomatic complexity of 10. The functions that
+were above it when the cap was set are listed in `tests/complejidad.test.ts`,
+each with its own cap: the number it had. The cleaner's gate runs that test as a
+step (`complejidad`), and the push runs it with the unit tests. It needs
+[crapper](https://github.com/unclebob/crapper) at `tools.crapper`; where that is
+missing, as in CI, the test is skipped.
+
 Set up once:
 
 ```sh

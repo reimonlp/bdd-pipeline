@@ -51,7 +51,8 @@
 			"cleaner": {
 				"maxChangedLines": 30,
 				"whenStepsPass": [
-					"dryer"
+					"dryer",
+					"complejidad"
 				]
 			},
 			"architect": {
@@ -182,6 +183,13 @@
 					"src"
 				]
 			},
+			"complejidad": {
+				"command": "./node_modules/.bin/vitest run --project unit tests/complejidad.test.ts",
+				"inputs": [
+					"src",
+					"tests/complejidad.test.ts"
+				]
+			},
 			"mutate": {
 				"kind": "perChangedFile",
 				"batch": true,
@@ -263,6 +271,7 @@
 					[
 						"check",
 						"dryer",
+						"complejidad",
 						"test:clj",
 						"test:unit:related"
 					],

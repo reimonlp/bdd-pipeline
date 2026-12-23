@@ -19,7 +19,7 @@ The quotes are the plan and the debt list the user accepted (L1).
 - [x] T1 S1 inline: the tests that fail when another run works at the same time (they kill mutants that are alive). 7aef60e; with noise in /tmp the old code failed 3 of 3 runs, the new one none; 1035 tests passed.
 - [x] T2 S1 inline: measure `src/mutate.ts` and cover the survivors (L8, L9).
 - [x] T3 S2 inline: split `main` (L12).
-- [ ] T4 S3 inline: the complexity cap in this repo's gate.
+- [x] T4 S3 inline: the complexity cap in this repo's gate (L6, L7). It fails for a new function of 11 and for a listed one that grows by one.
 - [ ] T5 S4 inline: the five minor points.
 - [ ] T6 independent verification before proposing the merge (S2 and S4 touch the verdicts and exit codes other projects use).
 
