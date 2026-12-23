@@ -23,7 +23,7 @@ export interface ModuloDeEquivalencia {
 	esEquivalente?: EsEquivalente;
 }
 
-export function resolverEquivalencia(modulo: EsEquivalente | ModuloDeEquivalencia): EsEquivalente {
+function resolverEquivalencia(modulo: EsEquivalente | ModuloDeEquivalencia): EsEquivalente {
 	if (typeof modulo === 'function') return modulo;
 	const criterio = modulo.isEquivalent ?? modulo.esEquivalente;
 	if (!criterio) throw new Error('bdd-pipeline: the equivalence module exports neither isEquivalent nor esEquivalente');

@@ -153,7 +153,7 @@ function empaquetarSiCambio(
 }
 
 /** The mutator only changes Examples cells: true when some Examples table has a row under its header. */
-export function tieneValoresQueMutar(feature: string): boolean {
+function tieneValoresQueMutar(feature: string): boolean {
 	let filas = -1;
 	for (const linea of feature.split('\n').map((l) => l.trim())) {
 		if (/^(Examples|Scenarios):/.test(linea)) filas = 0;

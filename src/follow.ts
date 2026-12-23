@@ -43,7 +43,7 @@ interface Seguimiento {
 }
 
 /** Reads a tracking record, accepting the legacy Spanish keys `inicio` and `ultimaNovedad`. */
-export function normalizarSeguimiento(crudo: Record<string, unknown>): Seguimiento {
+function normalizarSeguimiento(crudo: Record<string, unknown>): Seguimiento {
 	const { inicio, ultimaNovedad, ...resto } = crudo;
 	return { ...resto, start: crudo.start ?? inicio, lastUpdate: crudo.lastUpdate ?? ultimaNovedad } as Seguimiento;
 }

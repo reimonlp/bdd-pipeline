@@ -35,7 +35,7 @@ const MARCA = /^<!-- slot: ([\w-]+) -->$/;
  * An overlay is a list of slots: a line `<!-- slot: name -->`, then its value up
  * to the next slot line or the end of the file, without its last newline.
  */
-export function leerOverlay(texto: string, archivo: string): Record<string, string> {
+function leerOverlay(texto: string, archivo: string): Record<string, string> {
 	const slots: Record<string, string> = {};
 	let actual: string | undefined;
 	let lineas: string[] = [];
@@ -57,7 +57,7 @@ export function leerOverlay(texto: string, archivo: string): Record<string, stri
 }
 
 /** One role's agent: its template with the config, `agents.vars` and the role's overlay slots. */
-export function renderizarAgente(config: Config, rol: string, plantilla: string, slots: Record<string, string>): string {
+function renderizarAgente(config: Config, rol: string, plantilla: string, slots: Record<string, string>): string {
 	const agents = agentsDe(config);
 	const agente = agents.roles[rol];
 	if (!agente) throw new Error(`bdd-pipeline: agents.roles no tiene ${rol} (model y effort)`);

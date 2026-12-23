@@ -26,7 +26,7 @@ const SIN_MEMORIA = 'ERR_WORKER_OUT_OF_MEMORY';
 
 type Job = { id: string; feature_json: string; generated_dir: string; timeout?: string };
 
-export function parseTimeoutMs(timeout: string | undefined): number {
+function parseTimeoutMs(timeout: string | undefined): number {
 	const match = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(timeout ?? '');
 	if (!match) return 60_000;
 	const factor = { ms: 1, s: 1000, m: 60_000 }[match[2] ?? 's']!;

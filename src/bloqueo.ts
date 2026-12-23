@@ -37,7 +37,7 @@ export function estaVivo(pid: number): boolean {
 	}
 }
 
-export function leerBloqueo(ruta: string): Bloqueo | undefined {
+function leerBloqueo(ruta: string): Bloqueo | undefined {
 	try {
 		const datos = JSON.parse(readFileSync(ruta, 'utf8')) as Partial<Bloqueo>;
 		return typeof datos.pid === 'number' ? (datos as Bloqueo) : undefined;

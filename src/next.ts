@@ -529,7 +529,7 @@ function deImplementacion(marcha: Marcha, datos: DatosDeNext): DatosDeNext {
 }
 
 /** `next`'s decision for the project of `c` (spec «next»): what it would print, as data. It writes what `next` writes (the estimate, the feature base, the worktree's pointer) and, with `autoSkip`, runs `skip`. */
-export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeNext {
+function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeNext {
 	iniciar(c);
 	escalado = opciones.opus === true;
 	const anotado = join(config.paths.tmp, 'paquete-actual');

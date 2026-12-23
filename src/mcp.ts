@@ -27,13 +27,13 @@ const VERSION = (JSON.parse(readFileSync(fileURLToPath(new URL('../package.json'
 export const VERSIONES = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
 /** How long a tool that runs a gate waits for it (spec «mcp: action tools», «Waiting for a gate»). */
-export const ESPERA_DEL_GATE_MS = 2 * 60_000;
+const ESPERA_DEL_GATE_MS = 2 * 60_000;
 
 const ERROR_DE_JSON = -32700;
 const METODO_DESCONOCIDO = -32601;
 const PARAMETROS_INVALIDOS = -32602;
 
-export const INSTRUCCIONES = [
+const INSTRUCCIONES = [
 	'Servidor del pipeline BDD multi-rol (bdd-pipeline). Ciclo de una feature, como en docs/orchestration.md:',
 	'1. start (feature, pedido) arranca la especificación de una feature nueva.',
 	'2. next da el rol siguiente y su prompt: el orquestador lanza ese rol con ese prompt, y vuelve a pedir next cuando el rol termina. next no avanza mientras el commit del rol anterior no tenga gate verde: lo vuelve a dar.',
@@ -46,7 +46,7 @@ export const INSTRUCCIONES = [
 ].join('\n');
 
 /** A JSON-RPC error answered to the request (an invalid call, a missing config). */
-export class ErrorDeProtocolo extends Error {
+class ErrorDeProtocolo extends Error {
 	codigo: number;
 	constructor(codigo: number, mensaje: string) {
 		super(mensaje);
@@ -93,7 +93,7 @@ function requerido(args: Argumentos, nombre: string, uso: string): string {
 }
 
 /** The checkout where a role works, as `follow` finds it: the main checkout for a specification role, `<worktree>-<rol>` for a role of a parallel group whose worktree exists, else the shared worktree. */
-export function dondeTrabaja(config: Config, rol: string): string {
+function dondeTrabaja(config: Config, rol: string): string {
 	if (config.roles.specification.includes(rol)) return rutaDeCheckout(config, config.paths.mainCheckout);
 	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const paralelo = grupoParaleloDe(config, rol) ? worktreeParalelo(worktree, rol) : undefined;

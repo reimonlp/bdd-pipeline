@@ -4,7 +4,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copiasDelProyecto } from './copias.ts';
@@ -263,7 +263,7 @@ class LectorDeCodigo {
  * Which characters of the source are code: string, template and regex literals, comments and TypeScript type-only
  * constructs are not, so their contents are never mutated. The `${…}` holes of a template are code again.
  */
-export function mascaraDeCodigo(codigo: string): boolean[] {
+function mascaraDeCodigo(codigo: string): boolean[] {
 	const esCodigo = new LectorDeCodigo(codigo).leer();
 	enmascararTiposTs(codigo, esCodigo);
 	return esCodigo;
@@ -530,7 +530,7 @@ export function testsRelacionados(cwd: string, archivoRel: string): string[] {
 }
 
 /** Extracts the first failing test file path reported by Vitest, Jest, Mocha, Pytest or Flutter/Dart, if it exists in `cwd`. */
-export function extraerTestFallido(salida: string, cwd: string): string | undefined {
+function extraerTestFallido(salida: string, cwd: string): string | undefined {
 	const limpio = salida.replace(/\x1b\[[0-9;]*m/g, '');
 	const patrones = [
 		/^\s*(?:FAIL|❯)\s+(?:\|[^|]+\|\s+)?([^\s:]+\.(?:[cm]?[jt]sx?))/m,

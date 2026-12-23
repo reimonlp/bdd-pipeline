@@ -12,7 +12,7 @@ import { esPython, renderEntrypointPython } from './python.ts';
 
 const RUNTIME = fileURLToPath(new URL('./runtime.ts', import.meta.url));
 
-export function stemOf(irPath: string): string {
+function stemOf(irPath: string): string {
 	return basename(irPath).replace(/\.json$/, '');
 }
 
@@ -24,7 +24,7 @@ export function metadataNameOf(featurePath: string): string {
 	return `${slug}.json`;
 }
 
-export function renderEntrypoint(feature: Feature, irPathFromTest: string): string {
+function renderEntrypoint(feature: Feature, irPathFromTest: string): string {
 	const scenarios = feature.scenarios
 		.map((scenario, index) => `\tscenario(feature, ${index}, ${JSON.stringify(scenario.name)});`)
 		.join('\n');

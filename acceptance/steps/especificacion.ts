@@ -55,7 +55,7 @@ function conLaParte(texto: string, feature: string, parte: Parte): string {
 const reglaDe = (feature: string) => `La feature ${feature} hace lo pedido.`;
 
 /** A package whose three specification parts are done. */
-function paqueteEspecificado(world: World, feature: string, pedido: string): string {
+function paqueteEspecificado(feature: string, pedido: string): string {
 	const nuevo = plantillaQueEscribeInit().replace('# <feature>', `# ${feature}`).replace(/- L1 \(<date>\): .*/, `- L1 (${hoy()}): ${pedido}`);
 	return (['analyst', 'spec-writer', 'gherkin-writer'] as const).reduce((texto, parte) => conLaParte(texto, feature, parte), nuevo);
 }
@@ -114,7 +114,7 @@ function commitDeImplementacion(world: World, rol: string): void {
 function sembrarWorktree(world: World, feature: string): void {
 	prepararCadena(world);
 	const ruta = rutaDelPaquete(feature);
-	escribir(join(world.dir, ruta), paqueteEspecificado(world, feature, `pedido de ${feature}`));
+	escribir(join(world.dir, ruta), paqueteEspecificado(feature, `pedido de ${feature}`));
 	commitearTodo(world, `Paquete de ${feature}`);
 	escribir(join(world.dir, 'tmp', 'paquete-actual'), `${ruta}\n`);
 	const worktree = compartido(world);
@@ -125,7 +125,7 @@ function sembrarWorktree(world: World, feature: string): void {
 function sembrarPrincipal(world: World, feature: string, especificada: boolean): void {
 	prepararCadena(world);
 	const ruta = rutaDelPaquete(feature);
-	const texto = especificada ? paqueteEspecificado(world, feature, `pedido de ${feature}`) : `# ${feature}\n\n## Log\n\n- L1 (${hoy()}): pedido de ${feature}\n`;
+	const texto = especificada ? paqueteEspecificado(feature, `pedido de ${feature}`) : `# ${feature}\n\n## Log\n\n- L1 (${hoy()}): pedido de ${feature}\n`;
 	escribir(join(world.dir, ruta), texto);
 	commitearTodo(world, `Paquete de ${feature}`);
 	escribir(join(world.dir, 'tmp', 'paquete-actual'), `${ruta}\n`);

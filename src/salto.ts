@@ -3,7 +3,7 @@
 // the package and at the files the feature changed. `bdd-pipeline next` uses it
 // to propose the skip, `bdd-pipeline skip` to do it and the gate to check it.
 import type { Config } from './config.ts';
-import { empiezaConTitulo, lineaDeSuperficie, MARCADORES } from './marcadores.ts';
+import { lineaDeSuperficie, MARCADORES } from './marcadores.ts';
 
 /**
  * `emptySurface`: the role's package section lists no files.

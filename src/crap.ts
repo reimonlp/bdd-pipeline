@@ -22,7 +22,7 @@ export function guardarSnapshot(): () => void {
 }
 
 /** The same crapper command, reading the coverage already on disk instead of regenerating it. */
-export function comandoSobreCoberturaExistente(comando: string): string {
+function comandoSobreCoberturaExistente(comando: string): string {
 	const sin = comando.replace(/\s--coverage-command\s+('[^']*'|"[^"]*"|\S+)/, ' --use-existing-coverage');
 	return sin.includes('--use-existing-coverage') ? sin : `${comando} --use-existing-coverage`;
 }
