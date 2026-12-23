@@ -258,7 +258,7 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 
 **Set it when:** the project tests with Vitest.
 
-**How:** add `--runner vitest` to the `mutate` step; the test command still gives the filters (`--project`, a config file).
+**How:** add `--runner vitest` to the `mutate` step; the test command still gives the filters (`--project`, a config file), but not the test files named in it: a mutant that no quick run kills goes through every test of those projects.
 
 **Check:** time one `mutate --fresh` with and without it; the surviving mutants must be the same.
 
