@@ -85,21 +85,7 @@ function abortar(config: Config, hard: boolean): number {
 	return codigo;
 }
 
-const USO = `uso: bdd-pipeline abort [--hard]
-  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.
-  --hard  además borra paquete-actual: abandona la feature`;
-
 export function main(args: string[]): number {
-	if (args.includes('-h') || args.includes('--help')) {
-		console.log(USO);
-		return 0;
-	}
-	// It deletes work: a mistyped option must not run the plain reset.
-	const desconocida = args.find((arg) => arg !== '--hard');
-	if (desconocida !== undefined) {
-		console.error(`bdd-pipeline abort: opción desconocida ${desconocida}\n${USO}`);
-		return 1;
-	}
 	let config: Config;
 	try {
 		config = cargarConfig(encontrarConfig(process.cwd()));

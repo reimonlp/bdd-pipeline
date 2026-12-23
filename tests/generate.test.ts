@@ -12,8 +12,8 @@ const RUNTIME = resolve('src/acceptance/runtime.ts');
 let proyecto: string;
 let config: string;
 
-function generar() {
-	const r = spawnSync(process.execPath, [CLI, 'generate'], { cwd: proyecto, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config } });
+function generar(...args: string[]) {
+	const r = spawnSync(process.execPath, [CLI, 'generate', ...args], { cwd: proyecto, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config } });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -96,6 +96,11 @@ describe.skipIf(!existsSync(APS))('generate', () => {
 		const r = vitest({ ACCEPTANCE_IR: mutado });
 		expect(r.salida).toContain('saludo Chau Luis, esperaba Hola Luis');
 		expect(r.codigo).toBe(1);
+	});
+
+	it('--silent, que pasan las configs de otros proyectos, genera lo mismo y dice lo mismo', () => {
+		expect(generar('--silent')).toEqual({ codigo: 0, stdout: 'acceptance: 1 features generados en acceptance/generated\n', stderr: '' });
+		expect(readdirSync(join(proyecto, 'acceptance/generated')).sort()).toEqual(['ir', 'metadata', 'runtime.ts', 'saludo.acceptance.test.ts']);
 	});
 
 	it('borra lo generado antes y vuelve a generar', () => {

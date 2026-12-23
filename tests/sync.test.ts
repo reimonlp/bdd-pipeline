@@ -8,10 +8,10 @@ const PAQUETE = 'docs/pipeline/paquetes/mi-feature.md';
 let principal: string;
 let worktree: string;
 
-function sync() {
+function sync(...args: string[]) {
 	const env: NodeJS.ProcessEnv = { ...process.env };
 	delete env.BDD_PIPELINE_CONFIG;
-	const r = spawnSync(process.execPath, [CLI, 'sync'], { cwd: principal, encoding: 'utf8', env });
+	const r = spawnSync(process.execPath, [CLI, 'sync', ...args], { cwd: principal, encoding: 'utf8', env });
 	return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -47,6 +47,16 @@ beforeEach(() => {
 });
 
 describe('sync: the final sync', () => {
+	it.each([['--help', 0], ['--dry-run', 1]])('%s on a feature that is ready integrates nothing and does not close it', (arg, codigo) => {
+		commitDe('core', 'core.txt');
+		commitDe('qa', 'qa.txt');
+		const antes = ramas();
+		expect(sync(arg).codigo).toBe(codigo);
+		expect(ramas()).toEqual(antes);
+		for (const checkout of [principal, worktree]) expect(existsSync(join(checkout, 'tmp/paquete-actual'))).toBe(true);
+		expect(existsSync(join(worktree, 'tmp/base-de-feature'))).toBe(true);
+	});
+
 	it('fast-forwards both branches, closes the feature in both checkouts and lists the integrated commits', () => {
 		const core = commitDe('core', 'core.txt');
 		const qa = commitDe('qa', 'qa.txt');

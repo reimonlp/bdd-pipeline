@@ -178,6 +178,19 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		expect(despues.salida).toContain('SIGUIENTE: cleaner');
 	});
 
+	it.each([['--help', 0], ['--dry-run', 1]])('merge %s with the branches ready integrates nothing and leaves their worktrees', (arg, codigo) => {
+		const roles = ['acceptance', 'ui'].map((rol) => {
+			const wtRol = crearParalelo(rol);
+			commitEn(wtRol, `src/${rol}.ts`, 'export const x = 1;\n', rol);
+			sello(wtRol, rol);
+			return wtRol;
+		});
+		const antes = git(worktree, 'rev-parse', 'HEAD');
+		expect(correr(['merge', arg]).codigo).toBe(codigo);
+		expect(git(worktree, 'rev-parse', 'HEAD')).toBe(antes);
+		expect(roles.map((dir) => existsSync(dir))).toEqual([true, true]);
+	});
+
 	it('merge aborts cleanly on conflict and preserves parallel worktrees', () => {
 		const wtAcc = crearParalelo('acceptance');
 		const wtUi = crearParalelo('ui');

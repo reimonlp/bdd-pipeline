@@ -2,6 +2,8 @@
 
 The full behavior of each `bdd-pipeline` command. The [README](../README.md#commands) has the one-line summary of each.
 
+`next`, `merge`, `sync`, `abort`, `status` and `generate` take no arguments but the options listed here. `-h` or `--help` shows their usage and runs nothing; anything else exits 1 with `bdd-pipeline <command>: opción desconocida <argument>` and the usage, before the command reads the config or changes a file.
+
 
 ## Set up a project
 
@@ -95,7 +97,7 @@ The final sync of a feature (the mid-chain sync of a spec rework stays manual). 
 <details id="cmd-abort">
 <summary><code>abort [--hard] / reset</code></summary>
 
-Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). `-h` or `--help` shows the usage and changes nothing. Any other argument is refused with exit 1 and changes nothing. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
+Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
 
 </details>
 
@@ -170,9 +172,9 @@ Action tools, with the CLI's names and arguments: `next` (`opus`, `especificacio
 ## Acceptance (APS)
 
 <details id="cmd-generate">
-<summary><code>generate</code></summary>
+<summary><code>generate [--silent]</code></summary>
 
-Parses each feature to IR with the APS `gherkin-parser` and writes its entrypoint: Vitest, or pytest when `acceptance.generatedSuffix` ends in `.py` (see [Acceptance](acceptance.md)). Incremental: caches each feature's content hash in `<tmp>/generate-cache.json` with the hash of its generated files and skips parsing features where both are unchanged, removes stale generated files, and batches multiple changed features into a single Babashka process.
+Parses each feature to IR with the APS `gherkin-parser` and writes its entrypoint: Vitest, or pytest when `acceptance.generatedSuffix` ends in `.py` (see [Acceptance](acceptance.md)). Incremental: caches each feature's content hash in `<tmp>/generate-cache.json` with the hash of its generated files and skips parsing features where both are unchanged, removes stale generated files, and batches multiple changed features into a single Babashka process. `--silent` is accepted and changes nothing: configs that used to call it through `npm run … --silent` pass it.
 
 </details>
 

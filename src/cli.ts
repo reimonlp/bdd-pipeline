@@ -1,6 +1,7 @@
 // bdd-pipeline <command> [args...] — the single entry point (see docs/commands.md).
 import { enableCompileCache } from 'node:module';
 import { join } from 'node:path';
+import { atenderArgumentos } from './argumentos.ts';
 
 // Halves the start of every command. The default directory is TMPDIR, which mutate and the tests keep clean,
 // so the cache lives next to the tool, in its gitignored node_modules/.cache, unless NODE_COMPILE_CACHE says where.
@@ -44,6 +45,8 @@ if (!cargar) {
 	console.error(`uso: bdd-pipeline <${Object.keys(COMANDOS).join('|')}> [args...]`);
 	process.exit(1);
 }
+const atendido = atenderArgumentos(comando, args);
+if (atendido !== undefined) process.exit(atendido);
 try {
 	const codigo = await (await cargar()).main(args);
 	if (typeof codigo === 'number') process.exit(codigo);
