@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { type AddressInfo, createServer } from 'node:net';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { commitDelSelloVerde, registroRojo } from '../src/gate.ts';
@@ -1416,6 +1417,124 @@ describe('gate: warns of a step that took more than twice its usual time', () =>
 	it('also warns of a step of a parallel group', () => {
 		historia('e2e', Array(5).fill(5 * MINUTO));
 		expect(correrConReloj(15 * MINUTO, { e2e: { command: `${saltar()}; sleep 0.2` }, types: { command: 'true' } }, [['e2e', 'types']]).salida).toContain('⚠ e2e tardó 15 min');
+	});
+});
+
+describe('gate: how each step ends', () => {
+	const progreso = () => readFileSync(join(repo, 'tmp/progreso.log'), 'utf8').replace(/^\d\d:\d\d /gm, '');
+	const rojo = () => join(repo, 'tmp/gate-rojo-qa');
+	const verde = () => join(repo, 'tmp/gate-verde-qa');
+
+	/** qa's gate is only these steps. */
+	function configurar(steps: Record<string, unknown>, orden: unknown[] = Object.keys(steps), extra: Record<string, unknown> = {}): void {
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, manifests: [], steps, roles: { ...gate.roles, qa: { steps: orden } }, ...extra } }));
+	}
+
+	function conPlazo(ms: number) {
+		const r = spawnSync(process.execPath, [CLI, 'gate', 'qa'], { cwd: repo, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config, BDD_PIPELINE_DEADLINE: String(Date.now() + ms) } });
+		return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+	}
+
+	const SIETE = 'printf "1\\n2\\n3\\n4\\n5\\n6\\n7\\n"';
+
+	it.each([
+		['alone', ['corta']],
+		['in a parallel group', [['corta', 'otro']]]
+	])('a step that stops on the deadline, %s, is out of time: it is no failure to remember', (_caso, orden) => {
+		configurar({ corta: { command: `${SIETE}; sleep 3; exit 124` }, otro: { command: 'true' } }, orden);
+		expect(conPlazo(2_500)).toEqual({ codigo: 124, stdout: '', stderr: 'GATE qa: sin tiempo (BDD_PIPELINE_DEADLINE) en corta\n4\n5\n6\n7\n\n' });
+		expect([existsSync(rojo()), existsSync(verde())]).toEqual([false, false]);
+		expect(progreso()).toContain('qa: gate: sin tiempo en corta\n');
+	});
+
+	it.each([
+		['124 before the deadline', 'exit 124', 60_000, 'GATE qa: FALLA en paso\n'],
+		['another code past the deadline', 'sleep 3; exit 2', 2_500, 'GATE qa: FALLA en paso\n']
+	])('a step that exits with %s failed', (_caso, command, ms, falla) => {
+		configurar({ paso: { command } });
+		const r = conPlazo(ms);
+		expect([r.codigo, r.stderr]).toEqual([1, `${falla}\n`]);
+		expect(JSON.parse(readFileSync(rojo(), 'utf8'))).toEqual({ huella: expect.stringMatching(/^[0-9a-f]{64}$/), falla, commit: git(repo, 'rev-parse', 'HEAD'), paso: 'paso' });
+	});
+
+	it('a failure shows only the last lines of the output, as many as failureLines', () => {
+		configurar({ paso: { command: `${SIETE}; exit 1` } }, ['paso'], { failureLines: 3 });
+		expect(correrGate().salida).toBe('GATE qa: FALLA en paso\n6\n7\n\n');
+	});
+
+	it('does not run a step whose port is taken by something else, nor the ones after it', async () => {
+		const servidor = createServer();
+		await new Promise<void>((resolver) => servidor.listen(0, '127.0.0.1', resolver));
+		const { port } = servidor.address() as AddressInfo;
+		try {
+			configurar({ antes: { command: 'true' }, sirve: { command: `echo sirve >> ${raiz}/llamadas`, startsServer: true }, despues: { command: `echo despues >> ${raiz}/llamadas` } }, undefined, {
+				servers: [{ port, command: 'vite preview de otro' }]
+			});
+			const r = correrGate();
+			expect(r.codigo).toBe(1);
+			expect(r.salida).toMatch(new RegExp(`^✓ antes\nGATE qa: FALLA en sirve — el puerto ${port} está ocupado por el pid ${process.pid} `));
+			expect(progreso()).toBe('qa: gate: corriendo antes\nqa: gate: falla en sirve\n');
+			expect(llamadas()).toEqual([]);
+			expect(existsSync(rojo())).toBe(false);
+		} finally {
+			servidor.close();
+		}
+		const libre = correrGate();
+		expect([libre.codigo, llamadas()]).toEqual([0, ['sirve', 'despues']]);
+	});
+
+	it('a parallel group says how each step went in its order, and the first one to fail is the one reported', () => {
+		configurar({ a: { command: 'sleep 0.3' }, b: { command: 'true' } }, [['a', 'b']]);
+		expect(correrGate()).toEqual({ codigo: 0, salida: '✓ a\n✓ b\nGATE qa: OK\n' });
+		expect(progreso()).toBe('qa: gate: corriendo a\nqa: gate: corriendo b\nqa: gate: OK\n');
+
+		configurar({ a: { command: 'sleep 5' }, b: { command: 'echo salida; echo error >&2; exit 3' }, c: { command: 'sleep 5' } }, [['a', 'b', 'c']]);
+		expect(correrGate()).toEqual({ codigo: 1, salida: 'GATE qa: FALLA en b\nsalida\nerror\n\n' });
+		expect(registroRojo(join(repo, 'tmp'), 'qa')?.paso).toBe('b');
+	});
+
+	it('in a parallel group, a step that exits 0 without passing its check cancels the others', () => {
+		const tabla = 'Total  0  0  0  4';
+		const mutador = (name: string, match: string, command: string) => ({ kind: 'perChangedFile', name, match, command, check: 'mutantsMeasured' });
+		configurar({ sinMedir: mutador('sinMedir {{file}}', '^src/a', `echo '${tabla}'`), lento: { command: 'sleep 5' } }, [['lento', 'sinMedir']]);
+		commitDeQa('src/a.ts');
+		const inicio = Date.now();
+		expect(correrGate()).toEqual({ codigo: 1, salida: `GATE qa: FALLA en sinMedir src/a.ts — ningún mutante medido de 4 sitios: revisá la cobertura\n${tabla}\n\n` });
+		expect(Date.now() - inicio).toBeLessThan(4_000);
+
+		const [medida, midio] = [`echo '${tabla.replace('0', '4')}'`, '✓ midio src/a.ts\n'];
+		configurar({ midio: mutador('midio {{file}}', '^src/a', medida), otro: { command: 'true' } }, [['midio', 'otro']]);
+		expect(correrGate()).toEqual({ codigo: 0, salida: `${midio}✓ otro\nGATE qa: OK\n` });
+	});
+
+	it.each([
+		['passes', 'exit 0', 0],
+		['fails', 'exit 1', 1],
+		['is cancelled by another one', 'sleep 5', 1]
+	])('the CRAP snapshot is put back when the crapper of a parallel group %s', (_caso, fin, codigo) => {
+		const otro = fin === 'sleep 5' ? 'sleep 0.5; exit 1' : 'sleep 0.2';
+		mkdirSync(join(repo, '.metrics'), { recursive: true });
+		commitDeQa('.metrics/crap.edn');
+		const antes = readFileSync(join(repo, '.metrics/crap.edn'), 'utf8');
+		configurar({ crap: { command: `echo otra > .metrics/crap.edn; ${fin}`, diagnose: 'crap' }, otro: { command: otro } }, [['crap', 'otro']]);
+		expect(correrGate().codigo).toBe(codigo);
+		expect(readFileSync(join(repo, '.metrics/crap.edn'), 'utf8')).toBe(antes);
+	});
+
+	it('fails without a current package when the role has to check it', () => {
+		const gate = configEjemplo().gate as { roles: Record<string, unknown> };
+		escribirConfig(config, configEjemplo({ gate: { ...gate, roles: { ...gate.roles, qa: { steps: ['check'], checks: ['log'] } } } }));
+		expect(correrGate()).toEqual({ codigo: 1, salida: 'GATE qa: FALLA — no hay paquete actual (tmp/paquete-actual)\n' });
+	});
+
+	it('restores the manifests a step rewrote, and leaves alone what changed outside them', () => {
+		commitDeQa('manifiestos/m.json');
+		const antes = readFileSync(join(repo, 'manifiestos/m.json'), 'utf8');
+		configurar({ paso: { command: 'echo otro > manifiestos/m.json; echo otro > cambio.txt' } }, ['paso'], { manifests: ['manifiestos/'] });
+		expect(correrGate().codigo).toBe(0);
+		expect(readFileSync(join(repo, 'manifiestos/m.json'), 'utf8')).toBe(antes);
+		expect(git(repo, 'status', '--porcelain')).toBe('M cambio.txt');
 	});
 });
 
