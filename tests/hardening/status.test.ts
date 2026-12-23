@@ -122,6 +122,116 @@ describe('bdd-pipeline status: traspaso y errores', () => {
 	});
 });
 
+describe('datosDeStatus: de dónde sale cada dato', () => {
+	const ESPECIFICADO = '# login\n\n## Log\n- L1 pedido\n\n## Specs\n- **S1**: «regla»\n\n## Artefactos\n- `features/login.feature` (S1)\n';
+	const datos = (cwd = principal) => datosDeStatus(cargarConfig(join(principal, 'bdd-pipeline.config.json')), cwd);
+	const anotar = (checkout: string, paquete: string) => writeFileSync(join(checkout, 'tmp/paquete-actual'), `${paquete}\n`);
+	const firmar = (repo: string, rol: string) => {
+		git(repo, 'commit', '-q', '--allow-empty', '-m', `algo\n\nBy ${rol}.\n\n${FIRMA}`);
+		return git(repo, 'rev-parse', '--short', 'HEAD');
+	};
+	/** The mark and the text of each role of the implementation, in one line each. */
+	const implementacion = () => datos().implementacion.map((l) => `${l.marca} ${l.rol} ${l.detalle}`);
+
+	it('el paquete es el del directorio actual, si no el del checkout principal, si no el del worktree', () => {
+		const otro = directorioTemporal();
+		mkdirSync(join(otro, 'tmp'));
+		expect(datos(otro)).toEqual({
+			tmp: 'tmp',
+			mensaje: 'No hay feature activa en tmp/paquete-actual.',
+			ramas: { integracion: 'v2', worktree: 'wt/pipeline' },
+			especificacion: [],
+			implementacion: [],
+			etaDeLaCadena: [],
+			archivoDePendientes: 'docs/pipeline/pendientes.txt',
+			pendientes: [],
+			traspaso: undefined
+		});
+		anotar(worktree, 'docs/del-worktree.md');
+		expect(datos(otro)).toMatchObject({ paquete: 'docs/del-worktree.md', paqueteFaltante: true });
+		anotar(principal, 'docs/del-principal.md');
+		expect(datos(otro).paquete).toBe('docs/del-principal.md');
+		anotar(otro, 'docs/del-actual.md');
+		expect(datos(otro).paquete).toBe('docs/del-actual.md');
+	});
+
+	it('el paquete que no está en el checkout principal se lee del directorio actual', () => {
+		anotar(worktree, PAQUETE);
+		mkdirSync(join(worktree, 'docs/pipeline/paquetes'), { recursive: true });
+		writeFileSync(join(worktree, PAQUETE), ESPECIFICADO);
+		expect(datos()).toMatchObject({ paquete: PAQUETE, paqueteFaltante: true });
+		expect(datos(worktree).feature).toBe('login');
+		expect(datos(worktree).especificacion.map((l) => l.marca)).toEqual(['[✓]', '[✓]', '[✓]']);
+	});
+
+	it('la base es la del worktree, si no la del checkout principal; la que git no conoce se muestra como está, y sin ninguna cuentan los commits desde la rama de integración', () => {
+		anotar(principal, PAQUETE);
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		git(worktree, 'checkout', '-q', '-b', 'wt/pipeline');
+		const core = firmar(worktree, 'core');
+		expect(datos().base).toBeUndefined();
+		expect(implementacion()[0]).toBe(`[✓] core commit ${core} (sin gate verde)`);
+		writeFileSync(join(principal, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		expect(datos().base).toBe(`${core} algo`);
+		expect(implementacion()[0]).toBe('[→] core en progreso / siguiente rol');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\nno-existe\n`);
+		expect(datos().base).toBe('no-existe');
+	});
+
+	it.each([
+		['# login\n', ['[→] analyst pendiente de análisis inicial', '[ ] spec-writer esperando especificación', '[ ] gherkin-writer esperando Gherkin'], '[ ] core pendiente'],
+		['- L1 pedido\n', ['[✓] analyst paquete inicializado con pedido L1', '[→] spec-writer esperando especificación', '[ ] gherkin-writer esperando Gherkin'], '[ ] core pendiente'],
+		['- L1 pedido\n- **S1**: «regla»\n- `featuresX/a.feature`\n', ['[✓] analyst paquete inicializado con pedido L1', '[✓] spec-writer reglas de dominio especificadas (S1..)', '[→] gherkin-writer esperando Gherkin'], '[ ] core pendiente'],
+		[ESPECIFICADO, ['[✓] analyst paquete inicializado con pedido L1', '[✓] spec-writer reglas de dominio especificadas (S1..)', '[✓] gherkin-writer escenarios Gherkin y procedimientos QA listos'], '[→] core en progreso / siguiente rol']
+	])('lo que ya tiene el paquete %j marca cada rol de la especificación, y el primero de la implementación espera al Gherkin', (texto, especificacion, core) => {
+		anotar(principal, PAQUETE);
+		writeFileSync(join(principal, PAQUETE), texto);
+		expect(datos().especificacion.map((l) => `${l.marca} ${l.rol} ${l.detalle}`)).toEqual(especificacion);
+		expect(implementacion()[0]).toBe(core);
+	});
+
+	it('sin el worktree la implementación queda pendiente, y con todos los roles hechos no hay traspaso', () => {
+		anotar(principal, PAQUETE);
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		const roles = datos().implementacion.map((l) => l.rol);
+		expect(datos().traspaso).toEqual({ rol: 'core', mensajes: [] });
+		for (const rol of roles) firmar(worktree, rol);
+		expect(datos().implementacion.map((l) => l.marca)).toEqual(roles.map(() => '[✓]'));
+		expect(datos().traspaso).toBeUndefined();
+		rmSync(worktree, { recursive: true });
+		expect(implementacion()).toEqual(roles.map((rol, i) => (i === 0 ? `[→] ${rol} en progreso / siguiente rol` : `[ ] ${rol} pendiente`)));
+	});
+
+	it('los escenarios pendientes son las líneas con texto que no son comentarios', () => {
+		anotar(principal, PAQUETE);
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		expect(datos().pendientes).toEqual([]);
+		writeFileSync(join(principal, 'docs/pipeline/pendientes.txt'), '# por qué\n\n  features/a.feature  \n   \n  # otro\nfeatures/b.feature\n');
+		expect(datos().pendientes).toEqual(['features/a.feature', 'features/b.feature']);
+	});
+
+	it('un rol de un grupo paralelo está en progreso con su rama o con su worktree, y el que le sigue queda pendiente; uno fuera del grupo no', () => {
+		const config = join(principal, 'bdd-pipeline.config.json');
+		const actual = JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown>;
+		escribirConfig(config, { ...actual, roles: { ...configEjemplo().roles, parallel: [['core', 'acceptance']] } });
+		anotar(principal, PAQUETE);
+		writeFileSync(join(principal, PAQUETE), ESPECIFICADO);
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		git(worktree, 'branch', 'wt/pipeline-ui');
+		expect(implementacion().slice(0, 3)).toEqual(['[→] core en progreso / siguiente rol', '[ ] acceptance pendiente', '[ ] ui pendiente']);
+		git(worktree, 'branch', 'wt/pipeline-core');
+		expect(implementacion().slice(0, 3)).toEqual(['[→] core en progreso en worktree paralelo (wt/pipeline-core)', '[ ] acceptance pendiente', '[ ] ui pendiente']);
+		git(worktree, 'branch', '-D', 'wt/pipeline-core');
+		mkdirSync(`${worktree}-core`);
+		try {
+			expect(implementacion().slice(0, 2)).toEqual(['[→] core en progreso en worktree paralelo (wt/pipeline-core)', '[ ] acceptance pendiente']);
+		} finally {
+			rmSync(`${worktree}-core`, { recursive: true });
+		}
+	});
+});
+
 describe('textoDeStatus: las secciones opcionales', () => {
 	const datos = (cambios: Partial<DatosDeStatus> = {}): DatosDeStatus => ({
 		tmp: 'tmp',

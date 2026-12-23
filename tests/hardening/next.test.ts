@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, gitConFecha, repoNuevo } from '../apoyo.ts';
@@ -86,6 +86,25 @@ describe('next --auto-skip: hasta el primer rol que no se saltea', () => {
 		expect(salida).toContain('SIGUIENTE: architect');
 		expect(salida).not.toContain('AUTO-SKIP');
 		expect(git(worktree, 'log', '-1', '--format=%B')).toContain('By cleaner.');
+	});
+});
+
+describe('next: las salidas sin rol y lo que anota', () => {
+	it('con toda la cadena hecha y verde pide el sync, con las ramas y el cierre de la config', () => {
+		commits(['core', 'acceptance', 'ui', 'cleaner', 'architect', 'hardener', 'qa']);
+		const { branches, prompts } = configEjemplo() as { branches: Record<string, string>; prompts: Record<string, string> };
+		expect(next()).toBe(`SIGUIENTE: sync — qa terminó una: merge de ${branches.worktree} en ${branches.integration}, merge de ${branches.integration} en el worktree, ${prompts.closing}.\n`);
+	});
+
+	it('sin feature en ningún checkout dice cómo empezar una', () => {
+		rmSync(join(worktree, 'tmp/paquete-actual'));
+		expect(next()).toBe('No hay feature en curso: el analyst arranca una nueva con bdd-pipeline start <feature> "<pedido>".\n');
+	});
+
+	it('con la feature en el worktree no la vuelve a anotar, y recuerda la aprobación antes del primer rol', () => {
+		const salida = next();
+		expect(salida).toMatch(/^\(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al core\.\)\n\nESTIMADO: core /);
+		expect(salida).not.toContain('Anoté');
 	});
 });
 
