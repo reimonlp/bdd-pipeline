@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { comandoDeSalto } from '../src/salto.ts';
+import { comandoDeSalto, evaluarSalto, type ReglaDeSalto } from '../src/salto.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
 
 const PAQUETE = 'docs/pipeline/paquetes/una.md';
@@ -186,6 +186,59 @@ describe('gate: a commit that says it was skipped', () => {
 		const r = correr('gate', 'cleaner');
 		expect(r.codigo).toBe(1);
 		expect(r.salida).toContain('no tiene el trailer Co-Authored-By');
+	});
+});
+
+describe('evaluarSalto: whether a role can be skipped, and why', () => {
+	const evaluar = (regla: ReglaDeSalto | undefined, { paquete, cambiados = [], lineas }: { paquete?: string; cambiados?: string[]; lineas?: number } = {}) =>
+		evaluarSalto({ roles: { skippable: { cleaner: regla } } } as unknown as Parameters<typeof evaluarSalto>[0], 'cleaner', paquete, cambiados, lineas);
+	const conSuperficie = (texto: string) => `# una\n\n## core\n\n**Puede editar**: \`src/\`\n\n## cleaner\n\n**Puede editar**: ${texto}\n`;
+	const no = (motivo: string) => ({ saltear: false, motivo });
+
+	it('without a rule, or with one that says nothing, no', () => {
+		expect(evaluar(undefined)).toEqual(no('roles.skippable no tiene una regla para cleaner'));
+		expect(evaluarSalto({ roles: {} } as unknown as Parameters<typeof evaluarSalto>[0], 'qa', undefined, [])).toEqual(no('roles.skippable no tiene una regla para qa'));
+		for (const vacia of [{}, { emptySurface: false }, { whenStepsPass: [] }]) expect(evaluar(vacia)).toEqual(no('la regla de cleaner en roles.skippable está vacía'));
+	});
+
+	it('emptySurface: only when its section says that it edits nothing', () => {
+		const regla = { emptySurface: true };
+		const sinLinea = no('el paquete no tiene la línea **Puede editar** de cleaner');
+		expect(evaluar(regla)).toEqual(sinLinea);
+		expect(evaluar(regla, { paquete: '# una\n' })).toEqual(sinLinea);
+		expect(evaluar(regla, { paquete: conSuperficie('`src/a.ts` y `src/b.ts`') })).toEqual(no('su sección del paquete lista archivos (src/a.ts, src/b.ts)'));
+		expect(evaluar(regla, { paquete: conSuperficie('nada') })).toEqual({ saltear: true, motivo: 'su sección del paquete no lista archivos' });
+	});
+
+	it('untouched: names the files that start with one of the paths', () => {
+		const regla = { untouched: ['src/core/', 'package.json'] };
+		expect(evaluar(regla, { cambiados: ['src/ui/a.ts', 'src/core/b.ts', 'package.json', 'otro/src/core/c.ts'] })).toEqual(no('la feature tocó src/core/b.ts, package.json'));
+		expect(evaluar(regla, { cambiados: ['src/ui/a.ts', 'otro/src/core/c.ts'] })).toEqual({ saltear: true, motivo: 'la feature no tocó src/core/, package.json' });
+	});
+
+	it('maxChangedLines: up to that number, 0 included', () => {
+		expect(evaluar({ maxChangedLines: 5 }, { lineas: 6 })).toEqual(no('la feature cambió 6 líneas (máximo 5)'));
+		expect(evaluar({ maxChangedLines: 5 }, { lineas: 5 })).toEqual({ saltear: true, motivo: 'la feature cambió 5 líneas (máximo 5)' });
+		expect(evaluar({ maxChangedLines: 0 })).toEqual({ saltear: true, motivo: 'la feature cambió 0 líneas (máximo 0)' });
+		expect(evaluar({ maxChangedLines: 0 }, { lineas: 1 })).toEqual(no('la feature cambió 1 líneas (máximo 0)'));
+	});
+
+	it('whenStepsPass: yes, with the steps that have to pass', () => {
+		expect(evaluar({ whenStepsPass: ['dryer', 'check'] })).toEqual({ saltear: true, motivo: 'pasan dryer, check', pasosRequeridos: ['dryer', 'check'] });
+	});
+
+	it('with several conditions they all have to hold: the reason joins them, or is the first that fails', () => {
+		const regla = { whenStepsPass: ['dryer'], maxChangedLines: 5, untouched: ['src/core/'], emptySurface: true };
+		const bien = { paquete: conSuperficie('nada'), cambiados: ['src/ui/a.ts'], lineas: 2 };
+		expect(evaluar(regla, bien)).toEqual({
+			saltear: true,
+			motivo: 'su sección del paquete no lista archivos y la feature no tocó src/core/ y la feature cambió 2 líneas (máximo 5) y pasan dryer',
+			pasosRequeridos: ['dryer']
+		});
+		const mal = { paquete: conSuperficie('`x`'), cambiados: ['src/core/a.ts'], lineas: 9 };
+		expect(evaluar(regla, mal)).toEqual(no('su sección del paquete lista archivos (x)'));
+		expect(evaluar(regla, { ...mal, paquete: bien.paquete })).toEqual(no('la feature tocó src/core/a.ts'));
+		expect(evaluar(regla, { ...bien, lineas: 9 })).toEqual(no('la feature cambió 9 líneas (máximo 5)'));
 	});
 });
 

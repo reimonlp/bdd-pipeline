@@ -192,6 +192,41 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		expect(errorDe(con(clave, valor))).toBe(mensaje);
 	});
 
+	const LISTA = 'tiene que ser una lista no vacía de rutas no vacías';
+	it.each([
+		...['when.paths', 'inputs'].flatMap((clave) => ['src/', {}, [], [''], ['src/', ''], ['src/', 3], [null], null].map((v) => [clave, v, LISTA])),
+		...['batch', 'parallel'].flatMap((clave) => ['true', 1, 0, null, []].map((v) => [clave, v, 'tiene que ser booleano']))
+	] as [string, unknown, string][])('refuses the %s %j of a step, and names both', (clave, valor, forma) => {
+		expect(errorDe(con(`gate.steps.build.${clave}`, valor))).toBe(`bdd-pipeline: el paso build: ${clave} ${forma}`);
+	});
+
+	it.each([
+		['when.paths', ['src/']],
+		['inputs', ['src', 'package.json']],
+		['batch', true],
+		['batch', false],
+		['parallel', true],
+		['parallel', false]
+	])('accepts the %s %j of a step', (clave, valor) => {
+		expect(errorDe(con(`gate.steps.build.${clave}`, valor))).toBeUndefined();
+	});
+
+	it('a `when` without paths is refused', () => {
+		expect(errorDe(con('gate.steps.build.when', {}))).toBe(`bdd-pipeline: el paso build: when.paths ${LISTA}`);
+	});
+
+	it('of several faults in the steps says the first of the first step: when.paths, inputs, batch and parallel', () => {
+		const mal = () => ({ command: 'x', when: { paths: [] }, inputs: [], batch: 'x', parallel: 'x' }) as Record<string, unknown>;
+		const steps: Record<string, Record<string, unknown>> = { a: { command: 'x' }, b: mal(), c: mal() };
+		const vistos: (string | undefined)[] = [];
+		for (const [paso, clave] of ['b', 'c'].flatMap((n) => ['when', 'inputs', 'batch', 'parallel'].map((k) => [n, k]))) {
+			vistos.push(errorDe(escribirConfig(join(raiz, 'c.json'), configEjemplo({ gate: { steps, roles: {} }, roles: { skippable: undefined } })))?.split(' ').slice(2, 5).join(' '));
+			delete steps[paso][clave];
+		}
+		expect(vistos).toEqual(['b', 'c'].flatMap((n) => ['when.paths', 'inputs', 'batch', 'parallel'].map((k) => `paso ${n}: ${k}`)));
+		expect(errorDe(escribirConfig(join(raiz, 'c.json'), configEjemplo({ gate: { steps, roles: {} }, roles: { skippable: undefined } })))).toBeUndefined();
+	});
+
 	it('the message of reuse false names the tmp folder of the config, or tmp without one', () => {
 		const config = configEjemplo({ gate: { steps: { a: { command: 'x' }, b: { command: 'x', reuse: false } } }, paths: { tmp: 'otra/carpeta' } });
 		const mensaje = (carpeta: string) => `bdd-pipeline: gate.steps.b.reuse false no existe: el gate siempre reusa los archivos que ya pasaron; para repetirlos todos, borrá ${carpeta}/gate-pasos-<rol>.json`;

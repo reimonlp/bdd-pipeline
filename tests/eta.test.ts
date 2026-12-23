@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { inicioDelTranscript } from '../src/eta.ts';
 import { CLI, directorioTemporal, EJEMPLO } from './apoyo.ts';
 
 const MINUTO_MS = 60_000;
@@ -182,5 +183,73 @@ describe('bdd-pipeline eta: desglose de cada corrida en gate y modelo', () => {
 		expect(qa).toContain('    sin desglose\n  error medio: 2 min (7%) en 1 corridas\n');
 		expect(qa).not.toContain('desglose medio');
 		expect(qa).not.toContain('pasos del gate');
+	});
+});
+
+describe('inicioDelTranscript: when the working interval of a subagent started', () => {
+	const BLOQUE = 64 * 1024;
+	const T = Date.parse('2026-12-09T10:00:00.000Z');
+	const entrada = (momento: number, texto = '') => JSON.stringify({ texto, timestamp: new Date(momento).toISOString() });
+	/** A line without a moment, of `largo` bytes with its end of line. */
+	const relleno = (largo: number) => `${'x'.repeat(largo - 1)}\n`;
+	function leer(texto: string, despues = 0): number | null {
+		const ruta = join(home, 'agente.jsonl');
+		writeFileSync(ruta, texto);
+		return inicioDelTranscript(ruta, despues);
+	}
+
+	it('is the first entry after the moment given, not one at that same moment', () => {
+		const texto = [entrada(T), entrada(T + 1), entrada(T + 2), ''].join('\n');
+		expect(leer(texto)).toBe(T);
+		expect(leer(texto, T - 1)).toBe(T);
+		expect(leer(texto, T)).toBe(T + 1);
+		expect(leer(texto, T + 1)).toBe(T + 2);
+		expect(leer(texto, T + 2)).toBeNull();
+	});
+
+	it('follows the order of the file, and passes over what has no moment', () => {
+		expect(leer(`no es json\n\n{"timestamp":"ayer"}\n{"timestamp":""}\n${entrada(T + 5)}\n${entrada(T)}\n`)).toBe(T + 5);
+	});
+
+	it('reads the last line without its end of line', () => {
+		expect(leer(entrada(T))).toBe(T);
+		expect(leer(`${entrada(T)}\n${entrada(T + 1)}`, T)).toBe(T + 1);
+		expect(leer(`${entrada(T)}\n${entrada(T + 1)}`, T + 1)).toBeNull();
+	});
+
+	it.each([
+		['right after the first block', BLOQUE],
+		['cut by the end of a block', BLOQUE - 30],
+		['cut in its end of line', BLOQUE - entrada(T).length],
+		['some blocks later', 3 * BLOQUE + 7]
+	])('finds an entry %s', (_, antes) => {
+		expect(leer(`${relleno(antes)}${entrada(T)}\n`)).toBe(T);
+		expect(leer(`${relleno(antes)}${entrada(T)}`)).toBe(T);
+	});
+
+	it('finds the moment of an entry longer than two blocks, also with a letter cut by a block', () => {
+		expect(leer(`${entrada(T, 'x'.repeat(2 * BLOQUE + 10))}\n`)).toBe(T);
+		expect(leer(`${entrada(T, `x${'ñ'.repeat(BLOQUE)}`)}\n`)).toBe(T);
+	});
+
+	it('without a transcript, or with one it cannot read, is null', () => {
+		expect(inicioDelTranscript(undefined, 0)).toBeNull();
+		expect(inicioDelTranscript('', 0)).toBeNull();
+		expect(inicioDelTranscript(join(home, 'no-existe'), 0)).toBeNull();
+		expect(inicioDelTranscript(home, 0)).toBeNull();
+		expect(leer('')).toBeNull();
+	});
+
+	it.skipIf(!existsSync('/proc/self/fd'))('leaves no file open, whether it finds the entry, does not or cannot read', () => {
+		leer(`${entrada(T)}\n${relleno(BLOQUE)}`);
+		const abiertos = () => readdirSync('/proc/self/fd').length;
+		const antes = abiertos();
+		for (let i = 0; i < 40; i++) {
+			expect(inicioDelTranscript(join(home, 'agente.jsonl'), 0)).toBe(T);
+			expect(inicioDelTranscript(join(home, 'agente.jsonl'), T)).toBeNull();
+			expect(inicioDelTranscript(home, 0)).toBeNull();
+		}
+		// Others in this process may open one meanwhile, but not one for each call.
+		expect(abiertos() - antes).toBeLessThan(20);
 	});
 });

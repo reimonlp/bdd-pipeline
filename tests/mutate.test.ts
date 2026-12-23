@@ -160,6 +160,77 @@ describe('what it mutates in JavaScript and TypeScript', () => {
 	});
 });
 
+describe('generarMutantes: what it says of each mutant', () => {
+	const m = (linea: number, col: number, original: string, reemplazo: string, etiqueta: string) => ({ linea, col, original, reemplazo, etiqueta });
+
+	it('line by line: the operators in the order of its table, not of the line, and the return last', () => {
+		expect(generarMutantes('const a = 1;\n\n\treturn a - b + c - d && e <= f;\nx = a+b;')).toEqual([
+			m(3, 27, '<=', '<', 'comparación'),
+			m(3, 14, '+', '-', 'aritmética'),
+			m(3, 10, '-', '+', 'aritmética'),
+			m(3, 18, '-', '+', 'aritmética'),
+			m(3, 22, '&&', '||', 'lógico'),
+			m(3, 1, 'return a - b + c - d && e <= f;', 'return undefined;', 'retorno'),
+			m(4, 5, '+', '-', 'aritmética')
+		]);
+	});
+
+	it('the same in Python, where the return ends without a semicolon', () => {
+		expect(generarMutantes('def f(*a):\n    return a * b and not c\n', 'python')).toEqual([
+			m(2, 13, '*', '/', 'aritmética'),
+			m(2, 17, 'and', 'or', 'lógico'),
+			m(2, 21, 'not ', '', 'lógico'),
+			m(2, 4, 'return a * b and not c', 'return None', 'retorno')
+		]);
+	});
+
+	it('each language has its own words', () => {
+		expect(generarMutantes('a and True')).toEqual([]);
+		expect(generarMutantes('a && true || b === c', 'python').map((x) => x.original)).toEqual(['==']);
+	});
+
+	it('leaves out a line that starts with #, and counts it', () => {
+		for (const lenguaje of ['js', 'python'] as const) expect(generarMutantes('# a + b\n\t#a + b\na + b', lenguaje)).toEqual([m(3, 2, '+', '-', 'aritmética')]);
+	});
+
+	it.each(['', '\n\n', 'a'])('%j has none', (codigo) => {
+		expect(generarMutantes(codigo)).toEqual([]);
+		expect(generarMutantes(codigo, 'python')).toEqual([]);
+	});
+
+	it('gives the same the second time', () => {
+		const codigo = 'return a < b;\na < b < c';
+		expect(generarMutantes(codigo)).toEqual(generarMutantes(codigo));
+	});
+
+	it.each([
+		['return undefined;', []],
+		['return null', []],
+		['return None;', []],
+		['return a; b', []],
+		['return  a;', ['return undefined;']],
+		['return nullable;', ['return undefined;']]
+	])('the return of %j becomes %j', (codigo, esperados) => {
+		expect(generarMutantes(codigo).filter((x) => x.etiqueta === 'retorno').map((x) => x.reemplazo)).toEqual(esperados);
+	});
+
+	it.each([
+		['return True', []],
+		['return False  # no', []],
+		['return None', []],
+		['return Nones', ['return None']],
+		['return a  # a (b', ['return None']],
+		['return f(a)', ['return None']],
+		['return f(a', []],
+		['return a)', []],
+		['return "(" + a', ['return None']],
+		['return  # nada', []],
+		['x = 1; return a', []]
+	])('the return of %j in Python becomes %j', (codigo, esperados) => {
+		expect(generarMutantes(codigo, 'python').filter((x) => x.etiqueta === 'retorno').map((x) => x.reemplazo)).toEqual(esperados);
+	});
+});
+
 describe('bdd-pipeline mutate', () => {
 	it('fails if target file does not exist', () => {
 		const r = runMutate('src/inexistente.ts');
