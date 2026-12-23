@@ -313,57 +313,51 @@ function esReturnCompletoPython(codigo: string, esCodigo: boolean[], inicio: num
 	return abiertos === 0;
 }
 
+/** A source with its mask: which of its characters are code. */
+interface Fuente {
+	codigo: string;
+	esCodigo: boolean[];
+	python: boolean;
+}
+
+/** A line of the source, and where it starts in it. */
+interface Linea {
+	texto: string;
+	numero: number;
+	inicio: number;
+}
+
+/** The operators and booleans of the line that are code, in the order of their table. */
+function mutantesDeOperadores({ codigo, esCodigo, python }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
+	const seMuta = ({ 0: original, index }: RegExpExecArray) =>
+		esCodigo[inicio + index] && !(python && original === '*' && esAsteriscoUnario(codigo, inicio + index));
+	return (python ? OP_REEMPLAZOS_PYTHON : OP_REEMPLAZOS).flatMap(([regex, reemplazo, etiqueta]) =>
+		[...texto.matchAll(regex)].filter(seMuta).map(({ 0: original, index }) => ({ linea: numero, col: index, original, reemplazo, etiqueta }))
+	);
+}
+
+/** `return <expr>` that is the whole line and does not give a constant already. */
+const esReturnCompletoJs = (linea: string) => /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea);
+
+/** `return <expr>` that gives nothing instead, when the line is one. */
+function mutantesDeRetorno({ codigo, esCodigo, python }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
+	const col = texto.indexOf('return ');
+	if (!esCodigo[inicio + col]) return [];
+	const completo = python ? esReturnCompletoPython(codigo, esCodigo, inicio, texto) : col !== -1 && esReturnCompletoJs(texto);
+	return completo ? [{ linea: numero, col, original: texto.trim(), reemplazo: python ? 'return None' : 'return undefined;', etiqueta: 'retorno' }] : [];
+}
+
 export function generarMutantes(codigo: string, lenguaje: Lenguaje = 'js'): Mutante[] {
 	const python = lenguaje === 'python';
-	const mutantes: Mutante[] = [];
-	const lineas = codigo.split('\n');
-	const esCodigo = python ? mascaraDePython(codigo) : mascaraDeCodigo(codigo);
-	let inicio = 0;
-
-	for (let i = 0; i < lineas.length; i++, inicio += lineas[i - 1].length + 1) {
-		const numLinea = i + 1;
-		const linea = lineas[i];
-
+	const fuente: Fuente = { codigo, python, esCodigo: python ? mascaraDePython(codigo) : mascaraDeCodigo(codigo) };
+	let siguiente = 0;
+	return codigo.split('\n').flatMap((texto, i) => {
+		const linea: Linea = { texto, numero: i + 1, inicio: siguiente };
+		siguiente += texto.length + 1;
 		// Shell comments: the lexer reads JavaScript and Python only.
-		if (linea.trim().startsWith('#')) continue;
-
-		// 1. Operadores y booleanos, only where the lexer sees code
-		for (const [regex, reemplazo, etiqueta] of python ? OP_REEMPLAZOS_PYTHON : OP_REEMPLAZOS) {
-			regex.lastIndex = 0;
-			let match: RegExpExecArray | null;
-			while ((match = regex.exec(linea)) !== null) {
-				const pos = match.index;
-				if (!esCodigo[inicio + pos]) continue;
-				if (python && match[0] === '*' && esAsteriscoUnario(codigo, inicio + pos)) continue;
-
-				mutantes.push({
-					linea: numLinea,
-					col: pos,
-					original: match[0],
-					reemplazo,
-					etiqueta
-				});
-			}
-		}
-
-		// 2. Mutación de return: `return <expr>` -> `return undefined` (si no es ya void)
-		const col = linea.indexOf('return ');
-		if (python) {
-			if (esCodigo[inicio + col] && esReturnCompletoPython(codigo, esCodigo, inicio, linea)) {
-				mutantes.push({ linea: numLinea, col, original: linea.trim(), reemplazo: 'return None', etiqueta: 'retorno' });
-			}
-		} else if (col !== -1 && esCodigo[inicio + col] && /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea)) {
-			mutantes.push({
-				linea: numLinea,
-				col,
-				original: linea.trim(),
-				reemplazo: 'return undefined;',
-				etiqueta: 'retorno'
-			});
-		}
-	}
-
-	return mutantes;
+		if (texto.trim().startsWith('#')) return [];
+		return [...mutantesDeOperadores(fuente, linea), ...mutantesDeRetorno(fuente, linea)];
+	});
 }
 
 /** The lines of the file added or changed since `ref`, from the hunks of `git diff -U0`. */
