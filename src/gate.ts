@@ -81,12 +81,18 @@ const paqueteActualRuta = () => tmp('paquete-actual');
 /** The package and the commit where its implementation started: written by `bdd-pipeline next`. */
 const baseDeFeatureRuta = () => tmp('base-de-feature');
 
-function correr(comando: string): { ok: boolean; salida: string; codigo: number | null } {
+interface Resultado {
+	ok: boolean;
+	salida: string;
+	codigo: number | null;
+}
+
+function correr(comando: string): Resultado {
 	const r = spawnSync('bash', ['-c', comando], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`, codigo: r.status };
 }
 
-function git(...args: string[]): { ok: boolean; salida: string; codigo: number | null } {
+function git(...args: string[]): Resultado {
 	const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 	return { ok: r.status === 0, salida: `${r.stdout ?? ''}${r.stderr ?? ''}`, codigo: r.status };
 }
@@ -757,196 +763,290 @@ function lentitud(paso: Paso, ejecucion: EjecucionDeGate): string | undefined {
 	return avisoDeLentitud(paso.clave, ejecucion.pasos[paso.clave], leerMediciones(config.paths.tmp));
 }
 
-/** Runs the gate; marks `ejecucion` as `reuso` when it returns a whole recorded result and adds each step's time to it. */
-async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<number> {
-	cache = nuevaCache();
+/** A run of the gate: the role, what it decides on (`huella`) and until when it can go on. */
+interface Corrida {
+	rol: string;
+	ejecucion: EjecucionDeGate;
+	huella: string;
+	limite: ReturnType<typeof plazo>;
+}
+
+const verdeRuta = (rol: string) => tmp(`gate-verde-${rol}`);
+const rojoRuta = (rol: string) => tmp(`gate-rojo-${rol}`);
+
+/** A step's name in progreso.log. */
+const corto = (paso: Paso) => paso.nombre.slice(0, 80);
+
+/** Why the role's work cannot be judged yet: its commit, the files it touched or the package. */
+function problemaPrevio(rol: string): string | undefined {
 	const paquete = paqueteActual();
 	const chequeos = (config.gate.roles[rol].checks ?? []).map((c) => VERIFICACIONES_DEL_PAQUETE[c]);
-	if (chequeos.length > 0 && !paquete) {
-		console.error(`GATE ${rol}: FALLA — no hay paquete actual (${paqueteActualRuta()})`);
-		return 1;
-	}
-	const sinCommit = commitDelRol(rol) ?? fueraDeSuperficie(rol) ?? chequeos.map((c) => c(paquete as string)).find((e) => e !== undefined);
-	if (sinCommit) {
-		console.error(`GATE ${rol}: FALLA — ${sinCommit}`);
-		return 1;
-	}
-	const verde = tmp(`gate-verde-${rol}`);
-	const actual = huella();
+	if (chequeos.length > 0 && !paquete) return `no hay paquete actual (${paqueteActualRuta()})`;
+	return commitDelRol(rol) ?? fueraDeSuperficie(rol) ?? chequeos.map((c) => c(paquete as string)).find((e) => e !== undefined);
+}
+
+/**
+ * The exit code already recorded for this fingerprint. The same commit fails the same way: the hook's gate right after
+ * the role's own one, or a role that stops again without a new commit, gets the failure back at once instead of running
+ * the steps (mutate's survivors) again.
+ */
+function resultadoAnotado(rol: string, actual: string): number | undefined {
+	const verde = verdeRuta(rol);
 	if (existsSync(verde) && readFileSync(verde, 'utf8').split('\n')[0] === actual) {
-		ejecucion.resultado = 'reuso';
 		anotar(rol, 'ya pasó en este commit, no se repite');
 		console.log(`GATE ${rol}: OK (ya pasó en este commit)`);
 		return 0;
 	}
-	// The same commit fails the same way: the hook's gate right after the role's own one, or a role that stops again
-	// without a new commit, gets the failure back at once instead of running the steps (mutate's survivors) again.
-	const rojo = tmp(`gate-rojo-${rol}`);
-	const fallaAnotada = fallaDelCommit(rojo, actual);
-	if (fallaAnotada !== undefined) {
-		ejecucion.resultado = 'reuso';
-		anotar(rol, 'ya falló en este commit, no se repite');
-		pasoFallido = registroRojo(config.paths.tmp, rol)?.paso;
-		console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${fallaAnotada}`);
-		return 1;
+	const rojo = rojoRuta(rol);
+	const falla = fallaDelCommit(rojo, actual);
+	if (falla === undefined) return undefined;
+	anotar(rol, 'ya falló en este commit, no se repite');
+	pasoFallido = registroRojo(config.paths.tmp, rol)?.paso;
+	console.error(`GATE ${rol}: FALLA (ya falló en este commit, no se repite; borrá ${rojo} para correrlo de nuevo)\n${falla}`);
+	return 1;
+}
+
+/** Whether the step has nothing to run: it is left out, or it already passed on what decides its result. */
+function noHaceFalta(rol: string, paso: Paso): boolean {
+	if (paso.omitido) {
+		anotar(rol, `paso ${corto(paso)} omitido: ${paso.omitido}`);
+		console.log(`- ${paso.nombre}: omitido, ${paso.omitido}`);
+		return true;
 	}
-	const limite = plazo();
-	const revisarResultado = (
-		paso: Paso,
-		res: { ok: boolean; salida: string; codigo: number | null },
-		restaurar?: () => void
-	): number => {
-		const { ok, salida, codigo } = res;
-		// A step that stopped on the deadline (mutate does) is out of time, not failed.
-		if (!ok && codigo === CODIGO_SIN_TIEMPO && sinTiempo(limite)) {
-			restaurar?.();
-			anotar(rol, `sin tiempo en ${paso.nombre.slice(0, 80)}`);
-			console.error(`GATE ${rol}: sin tiempo (BDD_PIPELINE_DEADLINE) en ${paso.nombre}\n${salida.split('\n').slice(-5).join('\n')}`);
+	if (paso.reuso && pasados(rol)[paso.nombre] === paso.reuso) {
+		anotar(rol, `ya pasó ${corto(paso)} con este archivo`);
+		console.log(`✓ ${paso.nombre} (already passed with this file)`);
+		return true;
+	}
+	if (paso.reusoComun && pasadosComunes()[paso.nombre] === paso.reusoComun) {
+		anotar(rol, `ya pasó ${corto(paso)} sin cambios en sus inputs`);
+		console.log(`✓ ${paso.nombre} (cached: inputs unchanged)`);
+		return true;
+	}
+	return false;
+}
+
+/** Frees the ports of the step's servers; false when something that is not ours holds one. */
+function puertosListos(rol: string, paso: Paso): boolean {
+	if (!paso.servidores) return true;
+	const puertos = liberarPuertos(paso.servidores);
+	if (!puertos.ok) {
+		anotar(rol, `falla en ${corto(paso)}`);
+		console.error(`GATE ${rol}: FALLA en ${paso.nombre} — ${puertos.mensaje}`);
+		return false;
+	}
+	if (puertos.matados.length > 0) anotar(rol, `maté el preview huérfano (pid ${puertos.matados.join(', ')})`);
+	return true;
+}
+
+/** The steps of a group that have to run, or the exit code that ends the gate before them. */
+function porCorrerDe({ rol, limite }: Corrida, grupo: Paso[]): Paso[] | number {
+	const activos: Paso[] = [];
+	for (const paso of grupo) {
+		if (sinTiempo(limite)) {
+			anotar(rol, `sin tiempo antes de ${corto(paso)}`);
+			console.error(`GATE ${rol}: sin tiempo (BDD_PIPELINE_DEADLINE) antes de ${paso.nombre}`);
 			return CODIGO_SIN_TIEMPO;
 		}
-		const problema = ok ? paso.verificar?.(salida) : undefined;
-		if (!ok || problema) {
-			anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
-			const ofensores = paso.crap && !ok ? ofensoresDeCrap(paso.comando, correr) : '';
-			restaurar?.();
-			const falla = `GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${salida.split('\n').slice(-config.gate.failureLines).join('\n')}${ofensores}`;
-			console.error(falla);
-			pasoFallido = paso.nombre;
-			if (existsSync(config.paths.tmp)) writeFileSync(rojo, JSON.stringify({ huella: actual, falla, commit: headSha(), paso: paso.nombre }));
-			return 1;
-		}
+		if (noHaceFalta(rol, paso)) continue;
+		if (!puertosListos(rol, paso)) return 1;
+		activos.push(paso);
+	}
+	return activos;
+}
+
+/** A step that ran, and how to put back the CRAP snapshot it may have rewritten. */
+interface Corrido {
+	paso: Paso;
+	res: Resultado;
+	restaurar?: () => void;
+}
+
+const ultimasLineas = (salida: string, n: number) => salida.split('\n').slice(-n).join('\n');
+
+/** Says what a step's run means for the gate, and records it; 0 when it goes on. */
+function juzgar(c: Corrida, { paso, res, restaurar }: Corrido): number {
+	const { ok, salida, codigo } = res;
+	// A step that stopped on the deadline (mutate does) is out of time, not failed.
+	if (!ok && codigo === CODIGO_SIN_TIEMPO && sinTiempo(c.limite)) {
 		restaurar?.();
-		anotarPasado(rol, paso);
-		console.log(`✓ ${paso.nombre}`);
-		const lento = lentitud(paso, ejecucion);
-		if (lento) {
-			anotar(rol, lento);
-			console.log(`⚠ ${lento}`);
-		}
-		return 0;
+		anotar(c.rol, `sin tiempo en ${corto(paso)}`);
+		console.error(`GATE ${c.rol}: sin tiempo (BDD_PIPELINE_DEADLINE) en ${paso.nombre}\n${ultimasLineas(salida, 5)}`);
+		return CODIGO_SIN_TIEMPO;
+	}
+	const problema = ok ? paso.verificar?.(salida) : undefined;
+	if (!ok || problema) return fallar(c, { paso, res, restaurar }, problema);
+	restaurar?.();
+	anotarPasado(c.rol, paso);
+	console.log(`✓ ${paso.nombre}`);
+	avisarSiFueLento(c, paso);
+	return 0;
+}
+
+function avisarSiFueLento({ rol, ejecucion }: Corrida, paso: Paso): void {
+	const lento = lentitud(paso, ejecucion);
+	if (!lento) return;
+	anotar(rol, lento);
+	console.log(`⚠ ${lento}`);
+}
+
+/** Says and records the failure of a step: its output's tail, and why when its exit code was 0. */
+function fallar({ rol, huella }: Corrida, { paso, res, restaurar }: Corrido, problema: string | undefined): number {
+	anotar(rol, `falla en ${corto(paso)}`);
+	// The offenders come from a second run of crapper, which rewrites the snapshot too.
+	const ofensores = paso.crap && !res.ok ? ofensoresDeCrap(paso.comando, correr) : '';
+	restaurar?.();
+	const falla = `GATE ${rol}: FALLA en ${paso.nombre}${problema ? ` — ${problema}` : ''}\n${ultimasLineas(res.salida, config.gate.failureLines)}${ofensores}`;
+	console.error(falla);
+	pasoFallido = paso.nombre;
+	if (existsSync(config.paths.tmp)) writeFileSync(rojoRuta(rol), JSON.stringify({ huella, falla, commit: headSha(), paso: paso.nombre }));
+	return 1;
+}
+
+function correrSolo(c: Corrida, paso: Paso): number {
+	anotar(c.rol, `corriendo ${corto(paso)}`);
+	const restaurar = paso.crap ? guardarSnapshot() : undefined;
+	const desde = Date.now();
+	const res = correr(paso.comando);
+	medirPaso(c.ejecucion, paso, desde);
+	return juzgar(c, { paso, res, restaurar });
+}
+
+/** Starts a command in a process group of its own; `alTerminar` runs once, as soon as it ends. */
+function lanzar(comando: string, vivos: Set<number>, alTerminar: (res: Resultado) => void): void {
+	const hijo = spawn('bash', ['-c', comando], { detached: true });
+	const { pid } = hijo;
+	if (pid !== undefined) vivos.add(pid);
+	let salida = '';
+	hijo.stdout.on('data', (d) => (salida += String(d)));
+	hijo.stderr.on('data', (d) => (salida += String(d)));
+	let terminado = false;
+	// 'error' can be followed by 'close': the step ends once.
+	const terminar = (codigo: number | null) => {
+		if (terminado) return;
+		terminado = true;
+		if (pid !== undefined) vivos.delete(pid);
+		alTerminar({ ok: codigo === 0, salida, codigo });
 	};
-	let corrioAlgunPaso = false;
-	try {
-		for (const grupo of gruposDePasos(rol)) {
-			const activos: Paso[] = [];
-			for (const paso of grupo) {
-				if (sinTiempo(limite)) {
-					anotar(rol, `sin tiempo antes de ${paso.nombre.slice(0, 80)}`);
-					console.error(`GATE ${rol}: sin tiempo (BDD_PIPELINE_DEADLINE) antes de ${paso.nombre}`);
-					return CODIGO_SIN_TIEMPO;
-				}
-				if (paso.omitido) {
-					anotar(rol, `paso ${paso.nombre.slice(0, 80)} omitido: ${paso.omitido}`);
-					console.log(`- ${paso.nombre}: omitido, ${paso.omitido}`);
-					continue;
-				}
-				if (paso.reuso && pasados(rol)[paso.nombre] === paso.reuso) {
-					anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} con este archivo`);
-					console.log(`✓ ${paso.nombre} (already passed with this file)`);
-					continue;
-				}
-				if (paso.reusoComun && pasadosComunes()[paso.nombre] === paso.reusoComun) {
-					anotar(rol, `ya pasó ${paso.nombre.slice(0, 80)} sin cambios en sus inputs`);
-					console.log(`✓ ${paso.nombre} (cached: inputs unchanged)`);
-					continue;
-				}
-				const ocupado = paso.servidores ? liberarPuertos(paso.servidores) : undefined;
-				if (ocupado && !ocupado.ok) {
-					anotar(rol, `falla en ${paso.nombre.slice(0, 80)}`);
-					console.error(`GATE ${rol}: FALLA en ${paso.nombre} — ${ocupado.mensaje}`);
-					return 1;
-				}
-				if (ocupado?.matados.length) anotar(rol, `maté el preview huérfano (pid ${ocupado.matados.join(', ')})`);
-				activos.push(paso);
-			}
-			if (activos.length === 0) continue;
-			corrioAlgunPaso = true;
-			if (activos.length === 1) {
-				const [paso] = activos;
-				anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
-				const restaurar = paso.crap ? guardarSnapshot() : undefined;
-				const desde = Date.now();
-				const res = correr(paso.comando);
-				medirPaso(ejecucion, paso, desde);
-				const rc = revisarResultado(paso, res, restaurar);
-				if (rc !== 0) return rc;
-			} else {
-				// Fail-fast parallel group: each step runs in its own process group so the first failure cancels its siblings immediately.
-				let primerFallo: { paso: Paso; restaurar?: () => void; res: { ok: boolean; salida: string; codigo: number | null } } | undefined;
-				const vivos = new Set<number>();
-				const abortarHermanos = () => {
-					for (const pid of vivos) {
-						try {
-							process.kill(-pid, 'SIGTERM');
-						} catch {
-							// Already exited.
-						}
-					}
-				};
-				const lanzados = activos.map((paso) => {
-					anotar(rol, `corriendo ${paso.nombre.slice(0, 80)}`);
-					const restaurar = paso.crap ? guardarSnapshot() : undefined;
-					const promesa = new Promise<{ ok: boolean; salida: string; codigo: number | null }>((resolver) => {
-						const desde = Date.now();
-						const hijo = spawn('bash', ['-c', paso.comando], { detached: true });
-						if (hijo.pid !== undefined) vivos.add(hijo.pid);
-						let salida = '';
-						hijo.stdout.on('data', (d) => (salida += String(d)));
-						hijo.stderr.on('data', (d) => (salida += String(d)));
-						let terminado = false;
-						// 'error' can be followed by 'close': the step ends once.
-						const terminar = (codigo: number | null) => {
-							if (terminado) return;
-							terminado = true;
-							medirPaso(ejecucion, paso, desde);
-							if (hijo.pid !== undefined) vivos.delete(hijo.pid);
-							const res = { ok: codigo === 0, salida, codigo };
-							const fallo = !res.ok || (paso.verificar !== undefined && paso.verificar(salida) !== undefined);
-							if (fallo && !primerFallo) {
-								primerFallo = { paso, restaurar, res };
-								abortarHermanos();
-							}
-							resolver(res);
-						};
-						hijo.on('error', (err) => {
-							salida += `${err.message}\n`;
-							terminar(127);
-						});
-						hijo.on('close', terminar);
-					});
-					return { paso, restaurar, promesa };
-				});
-				const resultados = await Promise.all(lanzados.map(async ({ paso, restaurar, promesa }) => ({ paso, restaurar, res: await promesa })));
-				if (primerFallo) {
-					for (const item of resultados) {
-						if (item.paso !== primerFallo.paso) item.restaurar?.();
-					}
-					return revisarResultado(primerFallo.paso, primerFallo.res, primerFallo.restaurar);
-				}
-				for (const { paso, restaurar, res } of resultados) {
-					const rc = revisarResultado(paso, res, restaurar);
-					if (rc !== 0) return rc;
-				}
-			}
-		}
-	} finally {
-		// The tools rewrite their manifests when they run, and generate rewrites the acceptance files of a .feature
-		// that changed without them; the gate only measures, so whoever owns them regenerates and commits them.
-		if (corrioAlgunPaso) {
-			const rutasRestaurables = [...config.gate.manifests, config.acceptance.generatedDir].filter(Boolean);
-			if (rutasRestaurables.length > 0 && git('status', '--porcelain', '--', ...rutasRestaurables).salida.trim() !== '') {
-				if (config.gate.manifests.length > 0) git('checkout', '--', ...config.gate.manifests);
-				if (config.acceptance.generatedDir) {
-					git('checkout', '--', config.acceptance.generatedDir);
-					git('clean', '-fdq', '--', config.acceptance.generatedDir);
-				}
-			}
+	hijo.on('error', (err) => {
+		salida += `${err.message}\n`;
+		terminar(127);
+	});
+	hijo.on('close', terminar);
+}
+
+function terminarGrupos(pids: Iterable<number>): void {
+	for (const pid of pids) {
+		try {
+			process.kill(-pid, 'SIGTERM');
+		} catch {
+			// Already exited.
 		}
 	}
-	if (existsSync(config.paths.tmp)) writeFileSync(verde, `${actual}\n${headSha()}\n`);
-	rmSync(rojo, { force: true });
+}
+
+/**
+ * Runs the steps at the same time, each in its own process group so that the first failure cancels its siblings
+ * immediately. `primero` is that failure: the ones it cancels fail too, after it.
+ */
+async function correrJuntos(c: Corrida, pasos: Paso[]): Promise<{ corridos: Corrido[]; primero?: Corrido }> {
+	const vivos = new Set<number>();
+	let primero: Corrido | undefined;
+	const alTerminar = (corrido: Corrido) => {
+		const { paso, res } = corrido;
+		if (primero || (res.ok && paso.verificar?.(res.salida) === undefined)) return;
+		primero = corrido;
+		terminarGrupos(vivos);
+	};
+	const corridos = await Promise.all(
+		pasos.map((paso) => {
+			anotar(c.rol, `corriendo ${corto(paso)}`);
+			const restaurar = paso.crap ? guardarSnapshot() : undefined;
+			const desde = Date.now();
+			return new Promise<Corrido>((resolver) => {
+				lanzar(paso.comando, vivos, (res) => {
+					medirPaso(c.ejecucion, paso, desde);
+					const corrido = { paso, res, restaurar };
+					alTerminar(corrido);
+					resolver(corrido);
+				});
+			});
+		})
+	);
+	return { corridos, primero };
+}
+
+async function correrEnParalelo(c: Corrida, pasos: Paso[]): Promise<number> {
+	const { corridos, primero } = await correrJuntos(c, pasos);
+	if (primero) {
+		for (const corrido of corridos) if (corrido !== primero) corrido.restaurar?.();
+		return juzgar(c, primero);
+	}
+	for (const corrido of corridos) {
+		const codigo = juzgar(c, corrido);
+		if (codigo !== 0) return codigo;
+	}
+	return 0;
+}
+
+/**
+ * The tools rewrite their manifests when they run, and generate rewrites the acceptance files of a .feature that changed
+ * without them; the gate only measures, so whoever owns them regenerates and commits them.
+ */
+function restaurarGenerados(): void {
+	const { manifests } = config.gate;
+	const { generatedDir } = config.acceptance;
+	const rutas = [...manifests, generatedDir].filter(Boolean);
+	if (rutas.length === 0 || git('status', '--porcelain', '--', ...rutas).salida.trim() === '') return;
+	if (manifests.length > 0) git('checkout', '--', ...manifests);
+	if (generatedDir) {
+		git('checkout', '--', generatedDir);
+		git('clean', '-fdq', '--', generatedDir);
+	}
+}
+
+/** Runs the groups in order until one ends the gate. */
+async function correrGrupos(c: Corrida): Promise<number> {
+	let corrioAlgunPaso = false;
+	try {
+		for (const grupo of gruposDePasos(c.rol)) {
+			const activos = porCorrerDe(c, grupo);
+			if (typeof activos === 'number') return activos;
+			if (activos.length === 0) continue;
+			corrioAlgunPaso = true;
+			const codigo = activos.length === 1 ? correrSolo(c, activos[0]) : await correrEnParalelo(c, activos);
+			if (codigo !== 0) return codigo;
+		}
+		return 0;
+	} finally {
+		if (corrioAlgunPaso) restaurarGenerados();
+	}
+}
+
+function anotarVerde({ rol, huella }: Corrida): void {
+	if (existsSync(config.paths.tmp)) writeFileSync(verdeRuta(rol), `${huella}\n${headSha()}\n`);
+	rmSync(rojoRuta(rol), { force: true });
 	anotarCubierto();
 	anotar(rol, 'OK');
 	console.log(`GATE ${rol}: OK`);
-	return 0;
+}
+
+/** Runs the gate; marks `ejecucion` as `reuso` when it returns a whole recorded result and adds each step's time to it. */
+async function correrGate(rol: string, ejecucion: EjecucionDeGate): Promise<number> {
+	cache = nuevaCache();
+	const problema = problemaPrevio(rol);
+	if (problema) {
+		console.error(`GATE ${rol}: FALLA — ${problema}`);
+		return 1;
+	}
+	const actual = huella();
+	const anotado = resultadoAnotado(rol, actual);
+	if (anotado !== undefined) {
+		ejecucion.resultado = 'reuso';
+		return anotado;
+	}
+	const c: Corrida = { rol, ejecucion, huella: actual, limite: plazo() };
+	const codigo = await correrGrupos(c);
+	if (codigo === 0) anotarVerde(c);
+	return codigo;
 }
