@@ -273,38 +273,44 @@ export function avisoDeLentitud(paso: string, ms: number, mediciones: Medicion[]
 	return `${paso} tardó ${duracion(ms)}, más del doble de lo habitual (${duracion(habitual)} en sus últimas ${previas.length} corridas)`;
 }
 
+/** The lines of an open file, read by blocks: the entry looked for is usually among the first of many MB. */
+function* lineasDe(fd: number): Generator<string> {
+	const buf = Buffer.allocUnsafe(64 * 1024);
+	let resto = '';
+	let leidos: number;
+	while ((leidos = readSync(fd, buf, 0, buf.length, null)) > 0) {
+		const lineas = (resto + buf.toString('utf8', 0, leidos)).split('\n');
+		resto = lineas.pop() ?? '';
+		yield* lineas;
+	}
+	yield resto;
+}
+
+/** When an entry of the transcript was written: NaN, which is not after any moment, for a line that does not say it. */
+const momentoDeEntrada = (linea: string) => Date.parse(/"timestamp":"([^"]+)"/.exec(linea)?.[1] ?? '');
+
+function cerrar(fd: number): void {
+	try {
+		closeSync(fd);
+	} catch {
+		// It was only read.
+	}
+}
+
 /** The first entry of a subagent's transcript after `despues`: when that working interval started. */
 export function inicioDelTranscript(ruta: string | undefined, despues: number): number | null {
 	if (!ruta) return null;
 	let fd: number | undefined;
 	try {
 		fd = openSync(ruta, 'r');
-		const buf = Buffer.allocUnsafe(64 * 1024);
-		let resto = '';
-		let leidos: number;
-		while ((leidos = readSync(fd, buf, 0, buf.length, null)) > 0) {
-			const bloque = resto + buf.toString('utf8', 0, leidos);
-			const lineas = bloque.split('\n');
-			resto = lineas.pop() ?? '';
-			for (const linea of lineas) {
-				const momento = Date.parse(/"timestamp":"([^"]+)"/.exec(linea)?.[1] ?? '');
-				if (!Number.isNaN(momento) && momento > despues) return momento;
-			}
-		}
-		if (resto) {
-			const momento = Date.parse(/"timestamp":"([^"]+)"/.exec(resto)?.[1] ?? '');
-			if (!Number.isNaN(momento) && momento > despues) return momento;
+		for (const linea of lineasDe(fd)) {
+			const momento = momentoDeEntrada(linea);
+			if (momento > despues) return momento;
 		}
 	} catch {
 		// No transcript: the interval has no known start.
 	} finally {
-		if (fd !== undefined) {
-			try {
-				closeSync(fd);
-			} catch {
-				// Ignore close error.
-			}
-		}
+		if (fd !== undefined) cerrar(fd);
 	}
 	return null;
 }

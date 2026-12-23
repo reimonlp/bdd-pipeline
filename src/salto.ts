@@ -41,37 +41,40 @@ export function superficieDelPaquete(paquete: string, rol: string): string[] | u
 	return linea ? [...linea.matchAll(/`([^`]+)`/g)].map((m) => m[1]) : undefined;
 }
 
+/** What a condition of the rule says of the feature: whether it holds, and why or why not. */
+type Condicion = { cumple: boolean; motivo: string };
+
+function sinSuperficie(rol: string, paquete: string | undefined): Condicion {
+	const superficie = paquete === undefined ? undefined : superficieDelPaquete(paquete, rol);
+	if (!superficie) return { cumple: false, motivo: `el paquete no tiene la línea **${MARCADORES.puedeEditar.es}** de ${rol}` };
+	if (superficie.length > 0) return { cumple: false, motivo: `su sección del paquete lista archivos (${superficie.join(', ')})` };
+	return { cumple: true, motivo: 'su sección del paquete no lista archivos' };
+}
+
+function sinTocar(rutas: string[], cambiados: string[]): Condicion {
+	const tocados = cambiados.filter((f) => rutas.some((ruta) => f.startsWith(ruta)));
+	return tocados.length > 0 ? { cumple: false, motivo: `la feature tocó ${tocados.join(', ')}` } : { cumple: true, motivo: `la feature no tocó ${rutas.join(', ')}` };
+}
+
+/** The conditions the rule has, in the order they are looked at: the first that does not hold is the reason not to skip. */
+function* condiciones(regla: ReglaDeSalto, rol: string, paquete: string | undefined, cambiados: string[], lineas: number): Generator<Condicion> {
+	if (regla.emptySurface) yield sinSuperficie(rol, paquete);
+	if (regla.untouched) yield sinTocar(regla.untouched, cambiados);
+	if (regla.maxChangedLines !== undefined) yield { cumple: lineas <= regla.maxChangedLines, motivo: `la feature cambió ${lineas} líneas (máximo ${regla.maxChangedLines})` };
+	if (regla.whenStepsPass?.length) yield { cumple: true, motivo: `pasan ${regla.whenStepsPass.join(', ')}` };
+}
+
 /** Whether `rol` can be skipped, and why or why not. `paquete` is the package text, if there is one. */
 export function evaluarSalto(config: Config, rol: string, paquete: string | undefined, cambiados: string[], lineasCambiadas = 0): Salto {
 	const regla = config.roles.skippable?.[rol];
 	if (!regla) return { saltear: false, motivo: `roles.skippable no tiene una regla para ${rol}` };
 	const motivos: string[] = [];
-	if (regla.emptySurface) {
-		const superficie = paquete === undefined ? undefined : superficieDelPaquete(paquete, rol);
-		if (!superficie) return { saltear: false, motivo: `el paquete no tiene la línea **${MARCADORES.puedeEditar.es}** de ${rol}` };
-		if (superficie.length > 0) return { saltear: false, motivo: `su sección del paquete lista archivos (${superficie.join(', ')})` };
-		motivos.push('su sección del paquete no lista archivos');
-	}
-	if (regla.untouched) {
-		const tocados = cambiados.filter((f) => regla.untouched?.some((ruta) => f.startsWith(ruta)));
-		if (tocados.length > 0) return { saltear: false, motivo: `la feature tocó ${tocados.join(', ')}` };
-		motivos.push(`la feature no tocó ${regla.untouched.join(', ')}`);
-	}
-	if (regla.maxChangedLines !== undefined) {
-		if (lineasCambiadas > regla.maxChangedLines) {
-			return { saltear: false, motivo: `la feature cambió ${lineasCambiadas} líneas (máximo ${regla.maxChangedLines})` };
-		}
-		motivos.push(`la feature cambió ${lineasCambiadas} líneas (máximo ${regla.maxChangedLines})`);
-	}
-	if (regla.whenStepsPass && regla.whenStepsPass.length > 0) {
-		motivos.push(`pasan ${regla.whenStepsPass.join(', ')}`);
+	for (const { cumple, motivo } of condiciones(regla, rol, paquete, cambiados, lineasCambiadas)) {
+		if (!cumple) return { saltear: false, motivo };
+		motivos.push(motivo);
 	}
 	if (motivos.length === 0) return { saltear: false, motivo: `la regla de ${rol} en roles.skippable está vacía` };
-	return {
-		saltear: true,
-		motivo: motivos.join(' y '),
-		...(regla.whenStepsPass && regla.whenStepsPass.length > 0 ? { pasosRequeridos: regla.whenStepsPass } : {})
-	};
+	return { saltear: true, motivo: motivos.join(' y '), ...(regla.whenStepsPass?.length ? { pasosRequeridos: regla.whenStepsPass } : {}) };
 }
 
 /** The line that marks a skip commit: `bdd-pipeline skip` writes it and the gate checks it. */

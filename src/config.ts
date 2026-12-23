@@ -275,27 +275,21 @@ function validarGruposDePasos(gate: Record<string, unknown>): void {
 	}
 }
 
+/** A list of paths of a step, `when.paths` or `inputs`, has at least one and none empty. */
+function validarRutas(paso: string, clave: string, rutas: unknown): void {
+	if (!Array.isArray(rutas) || rutas.length === 0 || rutas.some((r) => typeof r !== 'string' || r === '')) {
+		throw new Error(`bdd-pipeline: el paso ${paso}: ${clave} tiene que ser una lista no vacía de rutas no vacías`);
+	}
+}
+
 /** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` and `parallel` are booleans. */
 function validarWhen(gate: Record<string, unknown>): void {
 	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown }; inputs?: unknown; batch?: unknown; parallel?: unknown }>;
 	for (const [nombre, paso] of Object.entries(pasos)) {
-		if (paso.when !== undefined) {
-			const rutas = paso.when.paths;
-			if (!Array.isArray(rutas) || rutas.length === 0 || rutas.some((r) => typeof r !== 'string' || r === '')) {
-				throw new Error(`bdd-pipeline: el paso ${nombre}: when.paths tiene que ser una lista no vacía de rutas no vacías`);
-			}
-		}
-		if (paso.inputs !== undefined) {
-			const entradas = paso.inputs;
-			if (!Array.isArray(entradas) || entradas.length === 0 || entradas.some((r) => typeof r !== 'string' || r === '')) {
-				throw new Error(`bdd-pipeline: el paso ${nombre}: inputs tiene que ser una lista no vacía de rutas no vacías`);
-			}
-		}
-		if (paso.batch !== undefined && typeof paso.batch !== 'boolean') {
-			throw new Error(`bdd-pipeline: el paso ${nombre}: batch tiene que ser booleano`);
-		}
-		if (paso.parallel !== undefined && typeof paso.parallel !== 'boolean') {
-			throw new Error(`bdd-pipeline: el paso ${nombre}: parallel tiene que ser booleano`);
+		if (paso.when !== undefined) validarRutas(nombre, 'when.paths', paso.when.paths);
+		if (paso.inputs !== undefined) validarRutas(nombre, 'inputs', paso.inputs);
+		for (const clave of ['batch', 'parallel'] as const) {
+			if (paso[clave] !== undefined && typeof paso[clave] !== 'boolean') throw new Error(`bdd-pipeline: el paso ${nombre}: ${clave} tiene que ser booleano`);
 		}
 	}
 }
