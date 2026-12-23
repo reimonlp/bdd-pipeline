@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
-import { aplicarMutante, comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, lineasSinCoberturaLcov, parsearDuracionMs, parsearOpcionesVitest, testsRelacionados } from '../src/mutate.ts';
+import { aplicarMutante, comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, limiteSegun, lineasSinCoberturaLcov, parsearDuracionMs, parsearOpcionesVitest, testsRelacionados } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 
 let proyecto: string;
@@ -1253,6 +1253,13 @@ it('usa lo anterior', () => { expect(listo).toBe(true); expect(doble(2)).toBe(4)
 	});
 
 	describe('--timeout', () => {
+		it.each([
+			[5_999, 30_000],
+			[7_000, 35_000]
+		])('without it, after a baseline of %i ms a mutant has %i ms', (duracionMs, limite) => {
+			expect(limiteSegun({ duracionMs })).toBe(limite);
+		});
+
 		it('kills a mutant that hangs past --timeout and counts it as killed', () => {
 			writeFileSync(join(proyecto, 'src/math.js'), 'function sumar(a, b) {\n\treturn a + b;\n}\nmodule.exports = { sumar };\n');
 			// Original passes fast; mutated '+' -> '-' hangs for 10s, which --timeout 200ms kills.

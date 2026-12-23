@@ -9,7 +9,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { fileURLToPath } from 'node:url';
 import { copiasDelProyecto } from './copias.ts';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
-import { cargarConfig, encontrarConfig } from './config.ts';
+import { type Config, cargarConfig, encontrarConfig } from './config.ts';
 import { commitBaseDeLaFeature, usar } from './gate.ts';
 import type { MensajeAlWorker, OpcionesVitestWorker, RespuestaDelWorker } from './mutate-vitest-worker.ts';
 
@@ -662,6 +662,15 @@ const fallo = (c: Corrida): boolean => c.timeout === true || c.status !== 0;
 
 const ultimasLineas = (salida: string): string => salida.trimEnd().split('\n').slice(-20).join('\n');
 
+/** Kills a detached child with everything it started. */
+function matarGrupo(hijo: ChildProcess): void {
+	try {
+		if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
+	} catch {
+		hijo.kill('SIGKILL');
+	}
+}
+
 /** The key a run of `--runner vitest` is remembered by; without arguments, the whole suite. */
 const claveDeTests = (filtros?: string[], excluir?: string[], test?: string): string => JSON.stringify([filtros, excluir, test]);
 
@@ -726,20 +735,13 @@ class ClienteVitestWorker {
 				hijo.off('message', alMensaje);
 				hijo.off('close', alCerrar);
 			};
-			const matar = () => {
-				try {
-					if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
-				} catch {
-					hijo.kill('SIGKILL');
-				}
-				this.hijo = undefined;
-			};
 			const temporizador =
 				limiteMs === undefined
 					? undefined
 					: setTimeout(() => {
 							expiro = true;
-							matar();
+							matarGrupo(hijo);
+							this.hijo = undefined;
 						}, limiteMs);
 			const alMensaje = (msg: RespuestaDelWorker) => {
 				if (msg.tipo === 'resultado' && msg.id === id) {
@@ -780,11 +782,7 @@ class ClienteVitestWorker {
 		if (!hijo || hijo.exitCode !== null) return;
 		await new Promise<void>((resolver) => {
 			const t = setTimeout(() => {
-				try {
-					if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
-				} catch {
-					hijo.kill('SIGKILL');
-				}
+				matarGrupo(hijo);
 				resolver();
 			}, 2_000);
 			hijo.once('close', () => {
@@ -800,22 +798,27 @@ class ClienteVitestWorker {
 	}
 }
 
+interface Sitio {
+	/** Its place among the mutants of the file, for the final list. */
+	indice: number;
+	mutante: Mutante;
+}
+
 interface ObjetivoArchivo {
 	archivoRel: string;
 	rutaAbs: string;
 	original: string;
 	total: number;
 	reusados: number;
-	sinCobertura: { indice: number; mutante: Mutante }[];
-	porCorrer: { indice: number; mutante: Mutante }[];
+	sinCobertura: number;
+	porCorrer: Sitio[];
 	huella: (m: Mutante) => string;
 	bloque: (linea: number) => string;
 	relacionados: string[];
-	ultimoAsesino?: string;
-	ultimoAsesinoTest?: string;
+	ultimoAsesino?: Asesino;
 	hechos: number;
 	muertos: number;
-	vivos: number;
+	vivos: (Sitio & { sinCobertura?: boolean })[];
 }
 
 /** Splits a simple shell-free command into [bin, ...args], or returns undefined when shell syntax is present. */
@@ -849,607 +852,761 @@ export function descubrirLcovFresco(cwd: string, top: string, archivosAbs: strin
 	return undefined;
 }
 
-export async function main(args: string[]): Promise<number> {
-	const cwd = process.cwd();
-	const archivosRel: string[] = [];
-	let maxMutantes: number | undefined;
-	let testCmdOverride: string | undefined;
-	let desde: string | undefined;
-	let fresca = false;
-	let skipBaseline = false;
-	let usarRelated = false;
-	let runner: 'process' | 'vitest' = 'process';
-	let workers = 1;
-	let timeoutMs: number | undefined;
-	let lcovRuta: string | undefined;
-	let sinLcov = false;
+/** The end of the command before its report: what it says, on stderr unless the exit code is 0. */
+class Fin extends Error {
+	readonly codigo: number;
 
+	constructor(codigo: number, mensaje: string) {
+		super(mensaje);
+		this.codigo = codigo;
+	}
+}
+
+interface Opciones {
+	archivos: string[];
+	maxMutantes?: number;
+	testCommand?: string;
+	desde?: string;
+	fresca: boolean;
+	skipBaseline: boolean;
+	usarRelated: boolean;
+	runner: 'process' | 'vitest';
+	workers: number;
+	timeoutMs?: number;
+	lcov?: string;
+	sinLcov: boolean;
+}
+
+const INTERRUPTORES = new Map<string, Partial<Opciones>>([
+	['--fresh', { fresca: true }],
+	['--skip-baseline', { skipBaseline: true }],
+	['--related', { usarRelated: true }],
+	['--no-lcov', { sinLcov: true }]
+]);
+
+/** The options that take a value. The first three refuse a missing one; the others, written last without it, are ignored. */
+const CON_VALOR = new Map<string, (valor: string | undefined) => Partial<Opciones>>([
+	[
+		'--runner',
+		(valor = '') => {
+			if (valor !== 'process' && valor !== 'vitest') throw new Fin(1, `bdd-pipeline mutate: --runner espera «process» o «vitest», no «${valor}»`);
+			return { runner: valor };
+		}
+	],
+	[
+		'--workers',
+		(valor = '') => {
+			if (!/^\d+$/.test(valor) || Number(valor) < 1) throw new Fin(1, `bdd-pipeline mutate: --workers espera un entero positivo, no «${valor}»`);
+			return { workers: Number(valor) };
+		}
+	],
+	[
+		'--timeout',
+		(valor = '') => {
+			const timeoutMs = parsearDuracionMs(valor);
+			if (timeoutMs === undefined) throw new Fin(1, `bdd-pipeline mutate: --timeout espera una duración positiva (ej. 30s, 500ms, 2m), no «${valor}»`);
+			return { timeoutMs };
+		}
+	],
+	['--lcov', (valor) => (valor === undefined ? {} : { lcov: valor })],
+	['--max', (valor) => (valor === undefined ? {} : { maxMutantes: Number.parseInt(valor, 10) })],
+	['--since', (valor) => (valor === undefined ? {} : { desde: valor })],
+	['--test-command', (valor) => (valor === undefined ? {} : { testCommand: valor })]
+]);
+
+function leerOpciones(args: string[]): Opciones {
+	const opciones: Opciones = { archivos: [], fresca: false, skipBaseline: false, usarRelated: false, runner: 'process', workers: 1, sinLcov: false };
 	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		if (arg === '--fresh') {
-			fresca = true;
-		} else if (arg === '--skip-baseline') {
-			skipBaseline = true;
-		} else if (arg === '--related') {
-			usarRelated = true;
-		} else if (arg === '--runner') {
-			const valor = args[++i] ?? '';
-			if (valor !== 'process' && valor !== 'vitest') {
-				console.error(`bdd-pipeline mutate: --runner espera «process» o «vitest», no «${valor}»`);
-				return 1;
-			}
-			runner = valor;
-		} else if (arg === '--workers') {
-			const valor = args[++i] ?? '';
-			if (!/^\d+$/.test(valor) || Number(valor) < 1) {
-				console.error(`bdd-pipeline mutate: --workers espera un entero positivo, no «${valor}»`);
-				return 1;
-			}
-			workers = Number(valor);
-		} else if (arg === '--timeout') {
-			const valor = args[++i] ?? '';
-			const parsed = parsearDuracionMs(valor);
-			if (parsed === undefined) {
-				console.error(`bdd-pipeline mutate: --timeout espera una duración positiva (ej. 30s, 500ms, 2m), no «${valor}»`);
-				return 1;
-			}
-			timeoutMs = parsed;
-		} else if (arg === '--no-lcov') {
-			sinLcov = true;
-		} else if (arg === '--lcov' && i + 1 < args.length) {
-			lcovRuta = args[++i];
-		} else if (arg === '--max' && i + 1 < args.length) {
-			maxMutantes = Number.parseInt(args[++i], 10);
-		} else if (arg === '--since' && i + 1 < args.length) {
-			desde = args[++i];
-		} else if (arg === '--test-command' && i + 1 < args.length) {
-			testCmdOverride = args[++i];
-		} else if (!arg.startsWith('--')) {
-			archivosRel.push(arg);
-		}
+		const leer = CON_VALOR.get(args[i]);
+		if (leer) Object.assign(opciones, leer(args[++i]));
+		else if (!args[i].startsWith('--')) opciones.archivos.push(args[i]);
+		else Object.assign(opciones, INTERRUPTORES.get(args[i]));
 	}
-
-	if (archivosRel.length === 0) {
-		console.error('uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--no-lcov] [--related] [--runner <process|vitest>]');
-		return 1;
+	if (opciones.archivos.length === 0) {
+		throw new Fin(
+			1,
+			'uso: bdd-pipeline mutate <archivo...> [--max <n>] [--since <ref>] [--test-command <cmd>] [--fresh] [--workers <n>] [--skip-baseline] [--timeout <dur>] [--lcov <ruta>] [--no-lcov] [--related] [--runner <process|vitest>]'
+		);
 	}
+	return opciones;
+}
 
-	const archivosAbs: string[] = [];
-	for (const rel of archivosRel) {
-		const abs = isAbsolute(rel) ? rel : resolve(cwd, rel);
-		if (!existsSync(abs)) {
-			console.error(`bdd-pipeline mutate: el archivo ${rel} no existe`);
-			return 1;
-		}
-		archivosAbs.push(abs);
-	}
+const rutaAbsoluta = (cwd: string, ruta: string): string => (isAbsolute(ruta) ? ruta : resolve(cwd, ruta));
 
+/** The root of the repo, or `cwd` outside one, where there is no way to copy the project for more workers. */
+function raizDelRepo(cwd: string, workers: number): string {
 	const raiz = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
-	if (workers > 1 && raiz.status !== 0) {
-		console.error('bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto');
-		return 1;
-	}
-	const top = raiz.status === 0 ? raiz.stdout.trim() : cwd;
+	if (raiz.status === 0) return raiz.stdout.trim();
+	if (workers > 1) throw new Fin(1, 'bdd-pipeline mutate: --workers necesita un repo git para copiar el proyecto');
+	return cwd;
+}
 
-	let lcovContenido: string | undefined;
-	if (lcovRuta !== undefined) {
-		const lcovAbs = isAbsolute(lcovRuta) ? lcovRuta : resolve(cwd, lcovRuta);
-		if (!existsSync(lcovAbs)) {
-			console.error(`bdd-pipeline mutate: el archivo lcov ${lcovRuta} no existe`);
-			return 1;
-		}
-		lcovContenido = readFileSync(lcovAbs, 'utf8');
-	} else if (!sinLcov) {
-		const autoLcov = descubrirLcovFresco(cwd, top, archivosAbs);
-		if (autoLcov) lcovContenido = readFileSync(autoLcov, 'utf8');
+function leerLcov(opciones: Opciones, cwd: string, top: string): string | undefined {
+	if (opciones.lcov !== undefined) {
+		const ruta = rutaAbsoluta(cwd, opciones.lcov);
+		if (!existsSync(ruta)) throw new Fin(1, `bdd-pipeline mutate: el archivo lcov ${opciones.lcov} no existe`);
+		return readFileSync(ruta, 'utf8');
 	}
+	const archivosAbs = opciones.archivos.map((a) => rutaAbsoluta(cwd, a));
+	const reciente = opciones.sinLcov ? undefined : descubrirLcovFresco(cwd, top, archivosAbs);
+	return reciente && readFileSync(reciente, 'utf8');
+}
 
-	let config: ReturnType<typeof cargarConfig> | undefined;
+function leerConfig(cwd: string): Config | undefined {
 	try {
-		config = cargarConfig(encontrarConfig(cwd));
+		return cargarConfig(encontrarConfig(cwd));
 	} catch {
-		config = undefined;
+		return undefined;
 	}
-	const comandoEscrito = testCmdOverride || config?.gate.vars?.testCommand || 'npm test';
+}
+
+/** The pipeline's tmp dir records the run, so a killed run's mutant does not become the next run's original. */
+function restaurarCorridaAnterior(tmp: string, cwd: string): void {
+	const previa = leerMutacion(tmp);
+	if (previa && estaVivo(previa.pid)) {
+		throw new Fin(CODIGO_OCUPADO, `bdd-pipeline mutate: otra corrida (pid ${previa.pid}) está mutando ${previa.archivo}; esperá a que termine`);
+	}
+	const restaurada = restaurarMutacionHuerfana(tmp);
+	if (restaurada) console.log(`bdd-pipeline mutate: restauré ${relative(cwd, restaurada.archivo)}, que quedó mutado por una corrida anterior (pid ${restaurada.pid})`);
+}
+
+/** In a pipeline project the gate measures what the feature changed: without --since, so does a manual run. */
+function baseDeLosCambios(opciones: Opciones, config: Config | undefined): string | undefined {
+	if (opciones.desde !== undefined || !config) return opciones.desde;
+	usar(config);
+	const desde = commitBaseDeLaFeature();
+	if (desde) console.log(`Líneas cambiadas desde ${desde.slice(0, 7)} (base de la feature)`);
+	return desde;
+}
+
+/** The kills of earlier runs and of this one, saved in the pipeline's tmp dir every ten or every two seconds. */
+function abrirMuertos(tmp: string | undefined) {
+	const ruta = tmp ? join(tmp, 'mutantes-muertos.json') : undefined;
+	const muertos = ruta ? leerMuertos(ruta) : new Set<string>();
+	let sinGuardar = 0;
+	let guardado = Date.now();
+	const guardar = () => {
+		if (!ruta || sinGuardar === 0) return;
+		escribirAtomico(ruta, JSON.stringify([...muertos]));
+		sinGuardar = 0;
+		guardado = Date.now();
+	};
+	return {
+		tiene: (huella: string) => muertos.has(huella),
+		anotar: (huella: string) => {
+			muertos.add(huella);
+			sinGuardar++;
+			if (sinGuardar >= 10 || Date.now() - guardado >= 2_000) guardar();
+		},
+		guardar
+	};
+}
+
+/** The test that last killed a mutant of each block, tried first on the next one. */
+function abrirAsesinos(tmp: string | undefined) {
+	const ruta = tmp ? join(tmp, 'mutantes-asesinos.json') : undefined;
+	const porBloque = ruta ? leerAsesinos(ruta) : new Map<string, Asesino>();
+	let cambio = false;
+	return {
+		de: (bloque: string) => porBloque.get(bloque),
+		anotar: (bloque: string, asesino: Asesino) => {
+			porBloque.set(bloque, asesino);
+			cambio = true;
+		},
+		guardar: () => {
+			if (ruta && cambio) escribirAtomico(ruta, JSON.stringify(Object.fromEntries(porBloque)));
+		}
+	};
+}
+
+/** The record of the file being mutated in place, one at a time. */
+function abrirRegistro(tmp: string | undefined) {
+	let liberar: () => void = () => {};
+	let actual: string | undefined;
+	return {
+		anotar: (objetivo: ObjetivoArchivo) => {
+			if (!tmp || actual === objetivo.rutaAbs) return;
+			liberar();
+			liberar = registrarMutacion(tmp, objetivo.rutaAbs, objetivo.original);
+			actual = objetivo.rutaAbs;
+		},
+		liberar: () => liberar()
+	};
+}
+
+/** Where a worker runs its mutants: the project itself, or a copy of it. */
+interface Lugar {
+	dir: string;
+	raizCopia?: string;
+	vitest?: ClienteVitestWorker;
+	/** The file that holds a mutant there, with its original. */
+	mutado?: { ruta: string; original: string };
+}
+
+interface Trabajo extends Sitio {
+	objetivo: ObjetivoArchivo;
+}
+
+interface Corte {
+	codigo: number;
+	motivo: string;
+	archivoRel: string;
+	salida?: string;
+}
+
+/** What the parts of a run share: what to measure, how, and what is known so far. */
+interface Medicion {
+	opciones: Opciones;
+	cwd: string;
+	top: string;
+	config?: Config;
+	tmp?: string;
+	/** One line per mutant for the orchestrator's Monitor (bdd-pipeline follow), only where the pipeline keeps its tmp dir. */
+	progreso?: string;
+	comandoEscrito: string;
+	/** The command as written, told to stop at the first failure when its runner is known. */
+	testCommand: string;
+	reconocido: boolean;
+	/** The one of the two that runs the whole suite. */
+	comandoEntero: string;
+	muertos: ReturnType<typeof abrirMuertos>;
+	asesinos: ReturnType<typeof abrirAsesinos>;
+	registro: ReturnType<typeof abrirRegistro>;
+	objetivos: ObjetivoArchivo[];
+	trabajos: Trabajo[];
+	siguiente: number;
+	hechos: number;
+	limite?: number;
+	limiteMutanteMs?: number;
+	entorno: NodeJS.ProcessEnv;
+	/**
+	 * What the runs that failed with a mutant do without it. A command built here can be wrong (an option it does not
+	 * know, a path it cut), and a test may not pass alone: such a run fails with every mutant, and kills none.
+	 */
+	sinMutante: Map<string, Promise<Corrida>>;
+	descartados: string[];
+	clientes: ClienteVitestWorker[];
+	copias?: { dirs: string[]; borrar: () => void };
+	corte?: Corte;
+}
+
+/** What decides which mutants of a file run. */
+type Seleccion = Pick<Medicion, 'opciones' | 'cwd' | 'testCommand' | 'muertos'> & { desde?: string; lcov?: string };
+
+function candidatosDe(s: Seleccion, archivoRel: string, rutaAbs: string, original: string): Mutante[] {
+	const { archivos, maxMutantes } = s.opciones;
+	let candidatos = generarMutantes(original, rutaAbs.endsWith('.py') ? 'python' : 'js');
+	if (s.desde !== undefined) {
+		const cambios = lineasCambiadas(rutaAbs, s.desde, s.cwd);
+		if ('error' in cambios) throw new Fin(1, `bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${s.desde}: ${cambios.error}`);
+		candidatos = candidatos.filter((m) => cambios.lineas.has(m.linea));
+	}
+	if (candidatos.length === 0 && archivos.length === 1) {
+		const donde = s.desde === undefined ? `no se encontraron sitios de mutación en ${archivoRel}` : `no hay sitios de mutación en las líneas de ${archivoRel} cambiadas desde ${s.desde}`;
+		throw new Fin(0, `\nbdd-pipeline mutate: ${donde}.\n`);
+	}
+	return maxMutantes !== undefined && maxMutantes > 0 ? candidatos.slice(0, maxMutantes) : candidatos;
+}
+
+/** The mutants of a file, apart from the ones an earlier run killed and the ones no test covers; undefined when it has none. */
+function objetivoDe(s: Seleccion, archivoRel: string): ObjetivoArchivo | undefined {
+	const rutaAbs = rutaAbsoluta(s.cwd, archivoRel);
+	const original = readFileSync(rutaAbs, 'utf8');
+	const candidatos = candidatosDe(s, archivoRel, rutaAbs, original);
+	if (candidatos.length === 0) return undefined;
+	const { huella, bloque } = huellasYBloques(original, relative(s.cwd, rutaAbs), s.testCommand);
+	const restantes = s.opciones.fresca ? candidatos : candidatos.filter((m) => !s.muertos.tiene(huella(m)));
+	const reusados = candidatos.length - restantes.length;
+	const lineasSinCobertura = s.lcov === undefined ? undefined : lineasSinCoberturaLcov(s.lcov, rutaAbs, s.cwd);
+	const sitios = restantes.map((mutante, indice) => ({ indice, mutante }));
+	const vivos = sitios.filter(({ mutante }) => lineasSinCobertura?.has(mutante.linea)).map((sitio) => ({ ...sitio, sinCobertura: true }));
+	return {
+		archivoRel,
+		rutaAbs,
+		original,
+		total: candidatos.length,
+		reusados,
+		sinCobertura: vivos.length,
+		porCorrer: sitios.filter(({ mutante }) => !lineasSinCobertura?.has(mutante.linea)),
+		huella,
+		bloque,
+		relacionados: testsRelacionados(s.cwd, archivoRel),
+		hechos: vivos.length,
+		muertos: reusados,
+		vivos
+	};
+}
+
+/** Python matches a .pyc by size and mtime in seconds, so a mutant could run the compiled original: read and write none. */
+function entornoDeLosTests(objetivos: ObjetivoArchivo[]): NodeJS.ProcessEnv {
+	if (!objetivos.some((o) => o.rutaAbs.endsWith('.py'))) return process.env;
+	return { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: join(tmpdir(), `bdd-pipeline-sin-pyc-${process.pid}`) };
+}
+
+/** The project's config and its tmp dir, once the file a killed run left mutated is back. */
+function leerProyecto(cwd: string): Pick<Medicion, 'config' | 'tmp' | 'progreso'> {
+	const config = leerConfig(cwd);
+	if (!config) return {};
+	const carpeta = join(cwd, config.paths.tmp);
+	const progreso = join(carpeta, 'progreso.log');
+	if (!existsSync(carpeta)) return { config, progreso };
+	restaurarCorridaAnterior(carpeta, cwd);
+	return { config, progreso, tmp: carpeta };
+}
+
+function prepararMedicion(args: string[]): Medicion {
+	const opciones = leerOpciones(args);
+	const cwd = process.cwd();
+	const inexistente = opciones.archivos.find((a) => !existsSync(rutaAbsoluta(cwd, a)));
+	if (inexistente !== undefined) throw new Fin(1, `bdd-pipeline mutate: el archivo ${inexistente} no existe`);
+	const top = raizDelRepo(cwd, opciones.workers);
+	const lcov = leerLcov(opciones, cwd, top);
+	const { config, tmp, progreso } = leerProyecto(cwd);
+	const comandoEscrito = opciones.testCommand || config?.gate.vars?.testCommand || 'npm test';
 	const { comando: testCommand, reconocido } = conCorteAlPrimerFallo(comandoEscrito);
-	// One line per mutant for the orchestrator's Monitor (bdd-pipeline follow), only where the pipeline keeps its tmp dir.
-	const progreso = config ? join(cwd, config.paths.tmp, 'progreso.log') : undefined;
-	const anotarArchivo = (archivoRel: string, mensaje: string) => {
-		if (progreso && existsSync(dirname(progreso))) appendFileSync(progreso, `${new Date().toTimeString().slice(0, 5)} mutate ${archivoRel}: ${mensaje}\n`);
+	const desde = baseDeLosCambios(opciones, config);
+	const muertos = abrirMuertos(tmp);
+	const seleccion: Seleccion = { opciones, cwd, testCommand, muertos, desde, lcov };
+	const objetivos = opciones.archivos.flatMap((archivoRel) => objetivoDe(seleccion, archivoRel) ?? []);
+	if (objetivos.length === 0) throw new Fin(0, '\nbdd-pipeline mutate: no se encontraron sitios de mutación.\n');
+	return {
+		opciones,
+		cwd,
+		top,
+		config,
+		tmp,
+		progreso,
+		comandoEscrito,
+		testCommand,
+		reconocido,
+		comandoEntero: testCommand,
+		muertos,
+		asesinos: abrirAsesinos(tmp),
+		registro: abrirRegistro(tmp),
+		objetivos,
+		trabajos: objetivos.flatMap((objetivo) => objetivo.porCorrer.map((sitio) => ({ ...sitio, objetivo }))),
+		siguiente: 0,
+		hechos: 0,
+		limite: plazo(),
+		limiteMutanteMs: opciones.timeoutMs,
+		entorno: entornoDeLosTests(objetivos),
+		sinMutante: new Map(),
+		descartados: [],
+		clientes: []
 	};
+}
 
-	// The pipeline's tmp dir records the run, so a killed run's mutant does not become the next run's original.
-	const tmp = progreso && existsSync(dirname(progreso)) ? dirname(progreso) : undefined;
-	if (tmp) {
-		const previa = leerMutacion(tmp);
-		if (previa && estaVivo(previa.pid)) {
-			console.error(`bdd-pipeline mutate: otra corrida (pid ${previa.pid}) está mutando ${previa.archivo}; esperá a que termine`);
-			return CODIGO_OCUPADO;
-		}
-		const restaurada = restaurarMutacionHuerfana(tmp);
-		if (restaurada) console.log(`bdd-pipeline mutate: restauré ${relative(cwd, restaurada.archivo)}, que quedó mutado por una corrida anterior (pid ${restaurada.pid})`);
-	}
+const sumar = (objetivos: ObjetivoArchivo[], cuantos: (o: ObjetivoArchivo) => number): number => objetivos.reduce((s, o) => s + cuantos(o), 0);
 
-	// In a pipeline project the gate measures what the feature changed: without --since, so does a manual run.
-	if (desde === undefined && config) {
-		usar(config);
-		desde = commitBaseDeLaFeature();
-		if (desde) console.log(`Líneas cambiadas desde ${desde.slice(0, 7)} (base de la feature)`);
-	}
+function anunciar(m: Medicion): void {
+	const { archivos } = m.opciones;
+	const reusados = sumar(m.objetivos, (o) => o.reusados);
+	const sinCobertura = sumar(m.objetivos, (o) => o.sinCobertura);
+	console.log(`\n--- Mutación Nativa bdd-pipeline (${archivos.length === 1 ? archivos[0] : `${m.objetivos.length} archivos (${m.objetivos.map((o) => o.archivoRel).join(', ')})`}) ---`);
+	console.log(`Sitios identificados: ${sumar(m.objetivos, (o) => o.total)}`);
+	if (reusados > 0) console.log(`Ya muertos en una corrida anterior: ${reusados} (no se repiten)`);
+	if (sinCobertura > 0) console.log(`Sin cobertura (lcov): ${sinCobertura} sobrevivientes sin correr la suite`);
+	console.log(`Comando de test: ${m.testCommand}\n`);
+	if (!m.reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${m.comandoEscrito}»: cada mutante corre la suite entera\n`);
+}
 
-	const muertosRuta = tmp ? join(tmp, 'mutantes-muertos.json') : undefined;
-	const muertosAntes = muertosRuta ? leerMuertos(muertosRuta) : new Set<string>();
-	const asesinosRuta = tmp ? join(tmp, 'mutantes-asesinos.json') : undefined;
-	const asesinosPorBloque = asesinosRuta ? leerAsesinos(asesinosRuta) : new Map<string, Asesino>();
-	let muertosSucios = 0;
-	let ultimoFlushMuertos = Date.now();
-	let asesinosSucios = false;
-	const volcarMuertos = (forzar = false) => {
-		if (!muertosRuta || muertosSucios === 0) return;
-		if (!forzar && muertosSucios < 10 && Date.now() - ultimoFlushMuertos < 2_000) return;
-		escribirAtomico(muertosRuta, JSON.stringify([...muertosAntes]));
-		muertosSucios = 0;
-		ultimoFlushMuertos = Date.now();
-	};
-	const volcarAsesinos = () => {
-		if (!asesinosRuta || !asesinosSucios) return;
-		escribirAtomico(asesinosRuta, JSON.stringify(Object.fromEntries(asesinosPorBloque)));
-		asesinosSucios = false;
-	};
-
-	const objetivos: ObjetivoArchivo[] = [];
-	for (const archivoRel of archivosRel) {
-		const rutaAbs = isAbsolute(archivoRel) ? archivoRel : resolve(cwd, archivoRel);
-		const original = readFileSync(rutaAbs, 'utf8');
-		let candidatos = generarMutantes(original, rutaAbs.endsWith('.py') ? 'python' : 'js');
-		if (desde !== undefined) {
-			const cambios = lineasCambiadas(rutaAbs, desde, cwd);
-			if ('error' in cambios) {
-				console.error(`bdd-pipeline mutate: no pude leer los cambios de ${archivoRel} desde ${desde}: ${cambios.error}`);
-				return 1;
-			}
-			candidatos = candidatos.filter((m) => cambios.lineas.has(m.linea));
-			if (candidatos.length === 0) {
-				if (archivosRel.length === 1) {
-					console.log(`\nbdd-pipeline mutate: no hay sitios de mutación en las líneas de ${archivoRel} cambiadas desde ${desde}.\n`);
-					return 0;
-				}
-				continue;
-			}
-		}
-		if (maxMutantes !== undefined && maxMutantes > 0) {
-			candidatos = candidatos.slice(0, maxMutantes);
-		}
-		if (candidatos.length === 0) {
-			if (archivosRel.length === 1) {
-				console.log(`\nbdd-pipeline mutate: no se encontraron sitios de mutación en ${archivoRel}.\n`);
-				return 0;
-			}
-			continue;
-		}
-		const { huella, bloque } = huellasYBloques(original, relative(cwd, rutaAbs), testCommand);
-		const reusados = fresca ? [] : candidatos.filter((m) => muertosAntes.has(huella(m)));
-		const restantes = candidatos.filter((m) => !reusados.includes(m));
-		const lineasNoCubiertas = lcovContenido !== undefined ? lineasSinCoberturaLcov(lcovContenido, rutaAbs, cwd) : undefined;
-		const sinCobertura: { indice: number; mutante: Mutante }[] = [];
-		const porCorrer: { indice: number; mutante: Mutante }[] = [];
-		restantes.forEach((mutante, indice) => {
-			if (lineasNoCubiertas?.has(mutante.linea)) sinCobertura.push({ indice, mutante });
-			else porCorrer.push({ indice, mutante });
+function correrComando(m: Medicion, dir: string, cmd: string, limiteMs?: number): Promise<Corrida> {
+	return new Promise<Corrida>((resolver) => {
+		const inicio = Date.now();
+		const [programa, argumentos] = comandoDirecto(cmd) ?? ['bash', ['-c', cmd]];
+		const hijo = spawn(programa, argumentos, { cwd: dir, detached: true, env: m.entorno });
+		let salida = '';
+		let expiro = false;
+		let resuelto = false;
+		hijo.stdout.on('data', (d) => (salida += d));
+		hijo.stderr.on('data', (d) => (salida += d));
+		const temporizador =
+			limiteMs === undefined
+				? undefined
+				: setTimeout(() => {
+						expiro = true;
+						matarGrupo(hijo);
+					}, limiteMs);
+		const terminar = (status: number | null, signal: NodeJS.Signals | null) => {
+			if (resuelto) return;
+			resuelto = true;
+			if (temporizador) clearTimeout(temporizador);
+			resolver({
+				status,
+				senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
+				timeout: expiro || undefined,
+				salida,
+				duracionMs: Date.now() - inicio
+			});
+		};
+		hijo.on('error', (err) => {
+			salida += String(err);
+			terminar(127, null);
 		});
-		objetivos.push({
-			archivoRel,
-			rutaAbs,
-			original,
-			total: candidatos.length,
-			reusados: reusados.length,
-			sinCobertura,
-			porCorrer,
-			huella,
-			bloque,
-			relacionados: testsRelacionados(cwd, archivoRel),
-			hechos: sinCobertura.length,
-			muertos: reusados.length,
-			vivos: sinCobertura.length
-		});
-	}
-
-	if (objetivos.length === 0) {
-		console.log(`\nbdd-pipeline mutate: no se encontraron sitios de mutación.\n`);
-		return 0;
-	}
-
-	const totalSitios = objetivos.reduce((s, o) => s + o.total, 0);
-	const totalReusados = objetivos.reduce((s, o) => s + o.reusados, 0);
-	const totalSinCobertura = objetivos.reduce((s, o) => s + o.sinCobertura.length, 0);
-	const etiquetaArchivos = archivosRel.length === 1 ? archivosRel[0] : `${objetivos.length} archivos (${objetivos.map((o) => o.archivoRel).join(', ')})`;
-
-	console.log(`\n--- Mutación Nativa bdd-pipeline (${etiquetaArchivos}) ---`);
-	console.log(`Sitios identificados: ${totalSitios}`);
-	if (totalReusados > 0) console.log(`Ya muertos en una corrida anterior: ${totalReusados} (no se repiten)`);
-	if (totalSinCobertura > 0) console.log(`Sin cobertura (lcov): ${totalSinCobertura} sobrevivientes sin correr la suite`);
-	console.log(`Comando de test: ${testCommand}\n`);
-	if (!reconocido) console.log(`bdd-pipeline mutate: no sé cortar en el primer fallo con «${comandoEscrito}»: cada mutante corre la suite entera\n`);
-
-	const trabajos: { objetivoIdx: number; objetivo: ObjetivoArchivo; indice: number; mutante: Mutante }[] = [];
-	objetivos.forEach((objetivo, objetivoIdx) => {
-		for (const item of objetivo.porCorrer) trabajos.push({ objetivoIdx, objetivo, indice: item.indice, mutante: item.mutante });
+		hijo.on('close', terminar);
 	});
+}
 
-	let muertos = totalReusados;
-	const sobrevivientes: { objetivoIdx: number; archivoRel: string; indice: number; mutante: Mutante; sinCobertura?: boolean }[] = [];
-	objetivos.forEach((objetivo, objetivoIdx) => {
-		for (const item of objetivo.sinCobertura) {
-			sobrevivientes.push({ objetivoIdx, archivoRel: objetivo.archivoRel, indice: item.indice, mutante: item.mutante, sinCobertura: true });
+const interrumpido = (senal: (typeof INTERRUPCIONES)[number], archivoRel: string): Corte => ({
+	codigo: 128 + constants.signals[senal],
+	motivo: `interrumpido por ${senal}`,
+	archivoRel
+});
+
+/** What the copies of the project must not share: the mutated files, and the folders the suite writes in. */
+function rutasSinCompartir(m: Medicion): Set<string> {
+	const rutas = new Set<string>(m.objetivos.map((o) => relative(m.top, o.rutaAbs)));
+	const carpetas = m.config ? [m.config.acceptance.generatedDir, ...m.config.gate.manifests] : [];
+	for (const carpeta of carpetas) {
+		const rel = relative(m.top, resolve(m.cwd, carpeta));
+		if (rel && !rel.startsWith('..')) rutas.add(`${rel}/`);
+	}
+	return rutas;
+}
+
+/** One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root. */
+function abrirLugares(m: Medicion, workers: number): Lugar[] {
+	if (workers <= 1) return [{ dir: m.cwd }];
+	m.copias = copiasDelProyecto(m.top, workers, m.tmp ? resolve(m.tmp) : undefined, rutasSinCompartir(m));
+	return m.copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(m.top, m.cwd)), raizCopia }));
+}
+
+/** A mutant hangs when it takes five times what the suite does, and never before 30 s. */
+export const limiteSegun = (base: Pick<Corrida, 'duracionMs'>): number => Math.max(30_000, base.duracionMs * 5);
+
+/** A suite that already fails would kill every mutant and report a perfect score: measure only from green. */
+function exigirVerde(base: Corrida, salida: string | undefined): void {
+	if (base.status === 0) return;
+	const motivo = `bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`;
+	throw new Fin(1, salida === undefined ? motivo : `${motivo}\n${ultimasLineas(salida)}`);
+}
+
+async function baseConVitest(m: Medicion, restoInicios: Promise<unknown>): Promise<void> {
+	const [primero] = m.objetivos;
+	const base = await m.clientes[0].correr(primero.rutaAbs);
+	if (base.senal) {
+		m.corte = interrumpido(base.senal, primero.archivoRel);
+		return;
+	}
+	if (base.status !== 0) await restoInicios.catch(() => {});
+	exigirVerde(base, base.salida || undefined);
+	m.limiteMutanteMs ??= limiteSegun(base);
+	if (base.duracionMs <= m.limiteMutanteMs) m.sinMutante.set(claveDeTests(), Promise.resolve(base));
+}
+
+async function prepararVitest(m: Medicion): Promise<Lugar[]> {
+	// Avoid paying repo-clone + extra Vitest boot overhead when fewer than 4 mutants remain.
+	const workers = m.trabajos.length < 4 ? 1 : Math.min(m.opciones.workers, Math.ceil(m.trabajos.length / 2));
+	const lugares = abrirLugares(m, workers);
+	const opciones: OpcionesVitestWorker = { ...parsearOpcionesVitest(m.testCommand), ...(workers > 1 ? { singleWorker: true } : {}) };
+	m.clientes = lugares.map((lugar, i) => {
+		// Only worker 0 walks Vitest's module graph for related specs; workers 1..N-1 skip that startup cost.
+		lugar.vitest = new ClienteVitestWorker(lugar.dir, opciones, i === 0 ? m.objetivos.map((o) => relative(m.cwd, o.rutaAbs)) : []);
+		return lugar.vitest;
+	});
+	const inicios = m.clientes.map((c) => c.iniciar());
+	await inicios[0];
+	// Merge Vitest's module-graph related specs after any stem-matched tests so indirect importers run in phase 1 too.
+	for (const objetivo of m.objetivos) {
+		const descubiertos = m.clientes[0].relacionados[relative(m.cwd, objetivo.rutaAbs)] ?? [];
+		objetivo.relacionados = [...new Set([...objetivo.relacionados, ...descubiertos])];
+	}
+	// Overlap baseline on worker 0 with startup of workers 1..N-1.
+	const restoInicios = Promise.all(inicios.slice(1));
+	if (!m.opciones.skipBaseline) await baseConVitest(m, restoInicios);
+	await restoInicios;
+	return lugares;
+}
+
+/** The suite without mutants. With every mutant already killed there is nothing to measure, so it does not run either. */
+async function baseConComando(m: Medicion): Promise<Corrida | undefined> {
+	if (m.opciones.skipBaseline || sinTiempo(m.limite) || m.trabajos.length === 0) return undefined;
+	const base = await correrComando(m, m.cwd, m.testCommand);
+	// When no test is named as the one that failed, the stop flag may have broken the command: try it as written.
+	if (base.senal || !fallo(base) || m.testCommand === m.comandoEscrito || extraerTestFallido(base.salida, m.cwd)) return base;
+	const escrita = await correrComando(m, m.cwd, m.comandoEscrito);
+	if (!fallo(escrita)) {
+		m.comandoEntero = m.comandoEscrito;
+		m.descartados.push(m.testCommand);
+	}
+	return escrita;
+}
+
+/** Without copies, what is known of the whole suite before the first mutant. */
+function confiarEnLaBase(m: Medicion, base: Corrida | undefined): void {
+	if (base) {
+		if (base.duracionMs <= (m.limiteMutanteMs ?? Infinity)) m.sinMutante.set(m.comandoEntero, Promise.resolve(base));
+	} else if (m.opciones.skipBaseline && m.testCommand === m.comandoEscrito) {
+		// Without a baseline, a command with nothing added to it is taken at its word: --skip-baseline vouches for it.
+		m.sinMutante.set(m.comandoEscrito, Promise.resolve({ status: 0, salida: '', duracionMs: 0 }));
+	}
+}
+
+async function prepararComando(m: Medicion): Promise<Lugar[]> {
+	const base = await baseConComando(m);
+	if (base?.senal) m.corte = interrumpido(base.senal, m.objetivos[0].archivoRel);
+	else if (base) exigirVerde(base, base.salida);
+	m.limiteMutanteMs ??= base && limiteSegun(base);
+	const lugares = abrirLugares(m, m.corte || sinTiempo(m.limite) ? 1 : Math.min(m.opciones.workers, m.trabajos.length));
+	// What passed in the project may fail in a copy of it, so there nothing is known beforehand.
+	if (!m.copias) confiarEnLaBase(m, base);
+	return lugares;
+}
+
+/** A mutant written in its place, on its way through the runs that may kill it. */
+interface Prueba {
+	objetivo: ObjetivoArchivo;
+	lugar: Lugar;
+	ruta: string;
+	mutado: string;
+	bloque: string;
+	/** The test to try first: the last killer in the mutant's block, or in its file. */
+	asesino?: Asesino;
+	/** The last run that failed without the mutant too. */
+	roja?: Corrida;
+}
+
+/**
+ * Runs `correr` on the mutant, and the first time it fails, once among all the workers, on the original file.
+ * Undefined when it fails there too: it says nothing about the mutant, and it never runs again.
+ */
+async function intentar(m: Medicion, p: Prueba, clave: string, correr: () => Promise<Corrida>): Promise<Corrida | undefined> {
+	const previa = await m.sinMutante.get(clave);
+	if (previa && fallo(previa)) {
+		p.roja = previa;
+		return previa.senal ? previa : undefined;
+	}
+	const intento = await correr();
+	if (previa || intento.senal || !fallo(intento)) return intento;
+	let prueba = m.sinMutante.get(clave);
+	if (!prueba) {
+		escribirVersion(p.ruta, p.objetivo.original);
+		prueba = correr().finally(() => escribirVersion(p.ruta, p.mutado));
+		m.sinMutante.set(clave, prueba);
+	}
+	const roja = await prueba;
+	p.roja = roja;
+	if (roja.senal) return roja;
+	return fallo(roja) ? undefined : intento;
+}
+
+function anotarAsesino(m: Medicion, p: Prueba, asesino: Asesino): void {
+	p.objetivo.ultimoAsesino = asesino;
+	m.asesinos.anotar(p.bloque, asesino);
+}
+
+/** A run of the persistent worker: only `filtros`, only the test `test` of them, or everything but `excluir`. */
+async function intentarTests(m: Medicion, p: Prueba, vitest: ClienteVitestWorker, { filtros, excluir, test }: { filtros?: string[]; excluir?: string[]; test?: string } = {}) {
+	const intento = await intentar(m, p, claveDeTests(filtros, excluir, test), () => vitest.correr(p.ruta, filtros, excluir, m.limiteMutanteMs, test));
+	if (intento?.fallidoArchivo && fallo(intento)) anotarAsesino(m, p, { archivo: intento.fallidoArchivo, ...(intento.fallidoTest ? { test: intento.fallidoTest } : {}) });
+	return intento;
+}
+
+/** The runs to try before the wide ones, from the most likely killer: a run without `test` leaves its files out of the next. */
+function primerasFases({ asesino, objetivo: { relacionados } }: Prueba): { filtros: string[]; test?: string }[] {
+	if (!asesino) return [{ filtros: relacionados }];
+	const { archivo, test } = asesino;
+	return [
+		// Phase 0: re-run only the single test case that killed a mutant in this block/file (~10x-30x faster).
+		...(test ? [{ filtros: [archivo], test }] : []),
+		// Phase 1: the killer file without test-name filter.
+		{ filtros: [archivo] },
+		// Phase 1.5: the related specs besides the killer file.
+		{ filtros: relacionados.filter((f) => f !== archivo) }
+	];
+}
+
+/** The run that decides on a mutant with --runner vitest, from the most likely killer to the whole suite. */
+async function juzgarConVitest(m: Medicion, p: Prueba, vitest: ClienteVitestWorker): Promise<Corrida | undefined> {
+	const probados: string[] = [];
+	for (const fase of primerasFases(p)) {
+		const intento = fase.filtros.length === 0 ? undefined : await intentarTests(m, p, vitest, fase);
+		if (!intento) continue;
+		if (fallo(intento)) return intento;
+		if (!fase.test) probados.push(...fase.filtros);
+	}
+	// Phase 2: the specs not executed yet, or the whole suite when they cannot run without those.
+	const resto = probados.length > 0 ? await intentarTests(m, p, vitest, { excluir: probados }) : undefined;
+	return resto ?? intentarTests(m, p, vitest);
+}
+
+async function intentarComando(m: Medicion, p: Prueba, cmd: string): Promise<Corrida | undefined> {
+	const intento = await intentar(m, p, cmd, () => correrComando(m, p.lugar.dir, cmd, m.limiteMutanteMs));
+	if (!intento) {
+		if (!m.descartados.includes(cmd)) m.descartados.push(cmd);
+		return undefined;
+	}
+	const archivo = !fallo(intento) || intento.senal || intento.timeout ? undefined : extraerTestFallido(intento.salida, p.lugar.dir);
+	if (archivo) anotarAsesino(m, p, { archivo });
+	return intento;
+}
+
+/** The whole suite, with the command as written when the one with the stop flag fails without mutants. */
+async function correrSuiteEntera(m: Medicion, p: Prueba): Promise<Corrida | undefined> {
+	const entero = m.comandoEntero;
+	const intento = await intentarComando(m, p, entero);
+	if (intento || entero === m.comandoEscrito) return intento;
+	m.comandoEntero = m.comandoEscrito;
+	return intentarComando(m, p, m.comandoEscrito);
+}
+
+/** The run that decides on a mutant: the last killer or the related tests first, and the whole suite when they pass. */
+async function juzgarConComando(m: Medicion, p: Prueba): Promise<Corrida | undefined> {
+	const { asesino } = p;
+	const { relacionados, rutaAbs } = p.objetivo;
+	const probar = async (cmd: string | undefined) => {
+		const intento = cmd === undefined ? undefined : await intentarComando(m, p, cmd);
+		return intento && fallo(intento) ? intento : undefined;
+	};
+	const porGrafo = () => (m.opciones.usarRelated ? comandoRelacionados(m.comandoEntero, relative(m.cwd, rutaAbs)) : undefined);
+	return (
+		(await probar(comandoRapido(m.comandoEntero, asesino ? [asesino.archivo] : relacionados) ?? porGrafo())) ??
+		(asesino ? await probar(comandoRapido(m.comandoEntero, relacionados.filter((f) => f !== asesino.archivo))) : undefined) ??
+		(await correrSuiteEntera(m, p))
+	);
+}
+
+function restaurar(lugar: Lugar): void {
+	if (!lugar.mutado) return;
+	escribirVersion(lugar.mutado.ruta, lugar.mutado.original);
+	lugar.mutado = undefined;
+}
+
+function escribirMutante(m: Medicion, lugar: Lugar, { objetivo, mutante }: Trabajo): Prueba {
+	const ruta = lugar.raizCopia ? join(lugar.raizCopia, relative(m.top, objetivo.rutaAbs)) : objetivo.rutaAbs;
+	if (lugar.mutado?.ruta !== ruta) restaurar(lugar);
+	if (!lugar.raizCopia) m.registro.anotar(objetivo);
+	const mutado = aplicarMutante(objetivo.original, mutante);
+	escribirVersion(ruta, mutado);
+	lugar.mutado = { ruta, original: objetivo.original };
+	const bloque = objetivo.bloque(mutante.linea);
+	return { objetivo, lugar, ruta, mutado, bloque, asesino: m.asesinos.de(bloque) ?? objetivo.ultimoAsesino };
+}
+
+function sinNadaQueMedir({ objetivo, lugar, roja }: Prueba): Corte {
+	const causa = roja?.fallidoArchivo ?? (roja?.timeout ? 'pasó el --timeout' : `exit ${roja?.status}`);
+	return {
+		codigo: 1,
+		motivo: `la suite falla sin mutantes${lugar.raizCopia ? ' en una copia de --workers' : ''} (${causa}): no hay nada que medir`,
+		archivoRel: objetivo.archivoRel,
+		salida: roja?.salida
+	};
+}
+
+function anotarResultado(m: Medicion, { objetivo, indice, mutante }: Trabajo, r: Corrida): void {
+	m.hechos++;
+	objetivo.hechos++;
+	if (fallo(r)) {
+		objetivo.muertos++;
+		process.stdout.write(r.timeout ? 'T' : '.');
+		m.muertos.anotar(objetivo.huella(mutante));
+	} else {
+		objetivo.vivos.push({ indice, mutante });
+		process.stdout.write('S');
+	}
+	if (!m.progreso || !existsSync(dirname(m.progreso))) return;
+	const cuenta = `${objetivo.reusados + objetivo.hechos}/${objetivo.total} mutantes (${objetivo.muertos} muertos, ${objetivo.vivos.length} vivos)`;
+	appendFileSync(m.progreso, `${new Date().toTimeString().slice(0, 5)} mutate ${objetivo.archivoRel}: ${cuenta}\n`);
+}
+
+/** A worker: takes the next mutant until none is left or something cuts the run, and leaves its place as it was. */
+async function trabajar(m: Medicion, lugar: Lugar): Promise<void> {
+	try {
+		while (!m.corte && m.siguiente < m.trabajos.length) {
+			const trabajo = m.trabajos[m.siguiente];
+			if (sinTiempo(m.limite)) {
+				const motivo = `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${m.hechos} de ${m.trabajos.length} mutantes`;
+				m.corte = { codigo: CODIGO_SIN_TIEMPO, motivo, archivoRel: trabajo.objetivo.archivoRel };
+				return;
+			}
+			m.siguiente++;
+			const p = escribirMutante(m, lugar, trabajo);
+			const r = lugar.vitest ? await juzgarConVitest(m, p, lugar.vitest) : await juzgarConComando(m, p);
+			if (!r || r.senal) {
+				m.corte ??= r?.senal ? interrumpido(r.senal, trabajo.objetivo.archivoRel) : sinNadaQueMedir(p);
+				return;
+			}
+			anotarResultado(m, trabajo, r);
 		}
-	});
-	let corte: { codigo: number; motivo: string; archivoRel: string; salida?: string } | undefined;
-	const limite = plazo();
+	} finally {
+		restaurar(lugar);
+	}
+}
+
+function avisarDescartados({ descartados, comandoEscrito }: Medicion): void {
+	if (descartados.length === 0 || descartados.includes(comandoEscrito)) return;
+	const resto = descartados.length - 1;
+	console.log(`bdd-pipeline mutate: descarté «${descartados[0]}»${resto > 0 ? ` y ${resto} más: fallan` : ': falla'} también sin mutantes\n`);
+}
+
+async function prepararLugares(m: Medicion): Promise<Lugar[]> {
+	const conVitest = m.opciones.runner === 'vitest' && !sinTiempo(m.limite) && m.trabajos.length > 0;
+	return conVitest ? prepararVitest(m) : prepararComando(m);
+}
+
+/** Puts every original back, saves what the run learned and removes what it made. */
+async function cerrar(m: Medicion): Promise<void> {
+	await Promise.all(m.clientes.map((c) => c.cerrar()));
+	for (const objetivo of m.objetivos) escribirVersion(objetivo.rutaAbs, objetivo.original);
+	m.muertos.guardar();
+	m.asesinos.guardar();
+	m.copias?.borrar();
+	m.registro.liberar();
+}
+
+/** Runs every mutant and leaves the project as it was, whatever happens. */
+async function medir(m: Medicion): Promise<void> {
 	// Without a handler Node dies on the signal before `finally` restores the file; with one, the dying test command ends the loop.
 	const ignorar = () => {};
 	for (const senal of INTERRUPCIONES) process.on(senal, ignorar);
-
-	// Python matches a .pyc by size and mtime in seconds, so a mutant could run the compiled original: read and write none.
-	const entorno = objetivos.some((o) => o.rutaAbs.endsWith('.py'))
-		? { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: join(tmpdir(), `bdd-pipeline-sin-pyc-${process.pid}`) }
-		: process.env;
-	const correrComando = (dir: string, cmd: string, limiteMs?: number) =>
-		new Promise<Corrida>((resolver) => {
-			const inicio = Date.now();
-			const directo = comandoDirecto(cmd);
-			const hijo = directo
-				? spawn(directo[0], directo[1], { cwd: dir, detached: true, env: entorno })
-				: spawn('bash', ['-c', cmd], { cwd: dir, detached: true, env: entorno });
-			let salida = '';
-			let expiro = false;
-			let resuelto = false;
-			hijo.stdout.on('data', (d) => (salida += d));
-			hijo.stderr.on('data', (d) => (salida += d));
-			const temporizador =
-				limiteMs === undefined
-					? undefined
-					: setTimeout(() => {
-							expiro = true;
-							try {
-								if (hijo.pid !== undefined) process.kill(-hijo.pid, 'SIGKILL');
-							} catch {
-								hijo.kill('SIGKILL');
-							}
-						}, limiteMs);
-			const terminar = (status: number | null, signal: NodeJS.Signals | null) => {
-				if (resuelto) return;
-				resuelto = true;
-				if (temporizador) clearTimeout(temporizador);
-				resolver({
-					status,
-					senal: expiro ? undefined : INTERRUPCIONES.find((s) => s === signal),
-					timeout: expiro || undefined,
-					salida,
-					duracionMs: Date.now() - inicio
-				});
-			};
-			hijo.on('error', (err) => {
-				salida += String(err);
-				terminar(127, null);
-			});
-			hijo.on('close', terminar);
-		});
-	const interrumpido = (senal: string, archivoRel: string) => ({
-		codigo: 128 + constants.signals[senal as (typeof INTERRUPCIONES)[number]],
-		motivo: `interrumpido por ${senal}`,
-		archivoRel
-	});
-
-	let liberarRegistro: () => void = () => {};
-	let registradoAbs: string | undefined;
-	const registrarSiCambia = (objetivo: ObjetivoArchivo) => {
-		if (!tmp || registradoAbs === objetivo.rutaAbs) return;
-		liberarRegistro();
-		liberarRegistro = registrarMutacion(tmp, objetivo.rutaAbs, objetivo.original);
-		registradoAbs = objetivo.rutaAbs;
-	};
-	if (objetivos.length === 1) registrarSiCambia(objetivos[0]);
-
-	let copias: { dirs: string[]; borrar: () => void } | undefined;
-	const clientesVitest: ClienteVitestWorker[] = [];
+	if (m.objetivos.length === 1) m.registro.anotar(m.objetivos[0]);
 	try {
-		// One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root.
-		const noCompartir = new Set<string>(objetivos.map((o) => relative(top, o.rutaAbs)));
-		if (config) {
-			const genRel = relative(top, resolve(cwd, config.acceptance.generatedDir));
-			if (genRel && !genRel.startsWith('..')) noCompartir.add(`${genRel.replace(/\/$/, '')}/`);
-			for (const m of config.gate.manifests) {
-				const mRel = relative(top, resolve(cwd, m));
-				if (mRel && !mRel.startsWith('..')) noCompartir.add(mRel.endsWith('/') ? mRel : `${mRel}/`);
-			}
-		}
-
-		let base: Corrida | undefined;
-		let limiteMutanteMs = timeoutMs;
-		// What the runs that failed with a mutant do without it. A command built here can be wrong (an option it does not
-		// know, a path it cut), and a test may not pass alone: such a run fails with every mutant, and kills none.
-		const sinMutante = new Map<string, Promise<Corrida>>();
-		const descartados: string[] = [];
-		let comandoEntero = testCommand;
-		const lugares: { dir: string; raizCopia?: string; vitest?: ClienteVitestWorker }[] = [{ dir: cwd }];
-		const objetivosRelAlCwd = objetivos.map((o) => relative(cwd, o.rutaAbs));
-
-		if (runner === 'vitest' && !sinTiempo(limite) && trabajos.length > 0) {
-			// Avoid paying repo-clone + extra Vitest boot overhead when fewer than 4 mutants remain.
-			const workersEfectivos = trabajos.length < 4 ? 1 : Math.min(workers, Math.ceil(trabajos.length / 2));
-			if (workersEfectivos > 1) {
-				copias = copiasDelProyecto(top, workersEfectivos, tmp ? resolve(tmp) : undefined, noCompartir);
-				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
-			}
-			const opciones: OpcionesVitestWorker = {
-				...parsearOpcionesVitest(testCommand),
-				...(workersEfectivos > 1 ? { singleWorker: true } : {})
-			};
-			lugares.forEach((lugar, idx) => {
-				// Only worker 0 walks Vitest's module graph for related specs; workers 1..N-1 skip that startup cost.
-				const cliente = new ClienteVitestWorker(lugar.dir, opciones, idx === 0 ? objetivosRelAlCwd : []);
-				clientesVitest.push(cliente);
-				lugar.vitest = cliente;
-			});
-			const inicios = clientesVitest.map((c) => c.iniciar());
-			await inicios[0];
-			// Merge Vitest's module-graph related specs after any stem-matched tests so indirect importers run in phase 1 too.
-			const descubiertos = clientesVitest[0]?.relacionados ?? {};
-			for (const objetivo of objetivos) {
-				const clave = relative(cwd, objetivo.rutaAbs);
-				const extras = (descubiertos[clave] ?? []).filter((r) => !objetivo.relacionados.includes(r));
-				if (extras.length > 0) objetivo.relacionados = [...objetivo.relacionados, ...extras];
-			}
-			// Overlap baseline on worker 0 with startup of workers 1..N-1.
-			const restoInicios = Promise.all(inicios.slice(1));
-			if (!skipBaseline) {
-				base = await clientesVitest[0].correr(objetivos[0].rutaAbs);
-				if (base.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
-				else if (base.status !== 0) {
-					await restoInicios.catch(() => {});
-					console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
-					if (base.salida) console.error(ultimasLineas(base.salida));
-					return 1;
-				}
-				limiteMutanteMs ??= Math.max(30_000, base.duracionMs * 5);
-				if (base.duracionMs <= limiteMutanteMs) sinMutante.set(claveDeTests(), Promise.resolve(base));
-			}
-			await restoInicios;
-		} else {
-			// A suite that already fails would kill every mutant and report a perfect score: measure only from green.
-			// With every mutant already killed there is nothing to measure, so the suite does not run either.
-			base = skipBaseline || sinTiempo(limite) || trabajos.length === 0 ? undefined : await correrComando(cwd, testCommand);
-			// When no test is named as the one that failed, the stop flag may have broken the command: try it as written.
-			if (base && !base.senal && fallo(base) && testCommand !== comandoEscrito && !extraerTestFallido(base.salida, cwd)) {
-				base = await correrComando(cwd, comandoEscrito);
-				if (!fallo(base)) {
-					comandoEntero = comandoEscrito;
-					descartados.push(testCommand);
-				}
-			}
-			if (base?.senal) corte = interrumpido(base.senal, objetivos[0].archivoRel);
-			else if (base && base.status !== 0) {
-				console.error(`bdd-pipeline mutate: la suite falla sin mutantes (exit ${base.status}): no hay nada que medir`);
-				console.error(ultimasLineas(base.salida));
-				return 1;
-			}
-			limiteMutanteMs = timeoutMs ?? (base ? Math.max(30_000, base.duracionMs * 5) : undefined);
-
-			if (workers > 1 && !corte && !sinTiempo(limite) && trabajos.length > 1) {
-				copias = copiasDelProyecto(top, Math.min(workers, trabajos.length), tmp ? resolve(tmp) : undefined, noCompartir);
-				lugares.splice(0, 1, ...copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(top, cwd)), raizCopia })));
-			}
-			// What passed in the project may fail in a copy of it, so there nothing is known beforehand.
-			if (!copias) {
-				if (base && base.duracionMs <= (limiteMutanteMs ?? Infinity)) sinMutante.set(comandoEntero, Promise.resolve(base));
-				// Without a baseline, a command with nothing added to it is taken at its word: --skip-baseline vouches for it.
-				else if (skipBaseline && testCommand === comandoEscrito) sinMutante.set(comandoEscrito, Promise.resolve({ status: 0, salida: '', duracionMs: 0 }));
-			}
-		}
-
-		let siguiente = 0;
-		let hechosTotales = 0;
-		const trabajar = async (lugar: { dir: string; raizCopia?: string; vitest?: ClienteVitestWorker }) => {
-			let modificado: { objetivo: ObjetivoArchivo; ruta: string } | undefined;
-			const restaurarModificado = () => {
-				if (!modificado) return;
-				escribirVersion(modificado.ruta, modificado.objetivo.original);
-				modificado = undefined;
-			};
-			try {
-				while (!corte && siguiente < trabajos.length) {
-					if (sinTiempo(limite)) {
-						const actual = trabajos[siguiente]?.objetivo ?? objetivos[0];
-						corte ??= {
-							codigo: CODIGO_SIN_TIEMPO,
-							motivo: `sin tiempo (BDD_PIPELINE_DEADLINE) tras ${hechosTotales} de ${trabajos.length} mutantes`,
-							archivoRel: actual.archivoRel
-						};
-						return;
-					}
-					const trabajo = trabajos[siguiente++];
-					const { objetivo, indice, mutante } = trabajo;
-					const archivoEnLugar = lugar.raizCopia ? join(lugar.raizCopia, relative(top, objetivo.rutaAbs)) : objetivo.rutaAbs;
-					if (modificado && modificado.ruta !== archivoEnLugar) restaurarModificado();
-					if (!lugar.raizCopia) registrarSiCambia(objetivo);
-
-					const mutado = aplicarMutante(objetivo.original, mutante);
-					escribirVersion(archivoEnLugar, mutado);
-					modificado = { objetivo, ruta: archivoEnLugar };
-					let roja: Corrida | undefined;
-					/**
-					 * Runs `correr` on the mutant, and the first time it fails, once among all the workers, on the original file.
-					 * Undefined when it fails there too: it says nothing about the mutant, and it never runs again.
-					 */
-					const intentar = async (clave: string, correr: () => Promise<Corrida>): Promise<Corrida | undefined> => {
-						const previa = await sinMutante.get(clave);
-						if (previa && fallo(previa)) {
-							roja = previa;
-							return previa.senal ? previa : undefined;
-						}
-						const intento = await correr();
-						if (previa || intento.senal || !fallo(intento)) return intento;
-						let prueba = sinMutante.get(clave);
-						if (!prueba) {
-							escribirVersion(archivoEnLugar, objetivo.original);
-							prueba = correr().finally(() => escribirVersion(archivoEnLugar, mutado));
-							sinMutante.set(clave, prueba);
-						}
-						roja = await prueba;
-						if (roja.senal) return roja;
-						return fallo(roja) ? undefined : intento;
-					};
-
-					const claveBloque = objetivo.bloque(mutante.linea);
-					const asesinoPrevio =
-						asesinosPorBloque.get(claveBloque) ??
-						(objetivo.ultimoAsesino ? { archivo: objetivo.ultimoAsesino, test: objetivo.ultimoAsesinoTest } : undefined);
-
-					let r: Corrida | undefined;
-					if (lugar.vitest) {
-						const registrarAsesino = (c: Corrida) => {
-							if (c.fallidoArchivo) {
-								objetivo.ultimoAsesino = c.fallidoArchivo;
-								objetivo.ultimoAsesinoTest = c.fallidoTest;
-								asesinosPorBloque.set(claveBloque, { archivo: c.fallidoArchivo, ...(c.fallidoTest ? { test: c.fallidoTest } : {}) });
-								asesinosSucios = true;
-							}
-						};
-						const vitest = lugar.vitest;
-						const intentarTests = async (filtros?: string[], excluir?: string[], test?: string) => {
-							const intento = await intentar(claveDeTests(filtros, excluir, test), () => vitest.correr(archivoEnLugar, filtros, excluir, limiteMutanteMs, test));
-							if (intento && fallo(intento)) registrarAsesino(intento);
-							return intento;
-						};
-						const probados: string[] = [];
-						const probar = async (filtros: string[], test?: string) => {
-							if (r || filtros.length === 0) return;
-							const intento = await intentarTests(filtros, undefined, test);
-							if (intento && fallo(intento)) r = intento;
-							else if (intento && !test) probados.push(...filtros);
-						};
-						// Phase 0: re-run only the single test case that killed a mutant in this block/file (~10x-30x faster).
-						if (asesinoPrevio?.archivo && asesinoPrevio.test) await probar([asesinoPrevio.archivo], asesinoPrevio.test);
-						// Phase 1: killer file or related specs without test-name filter.
-						await probar(asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados);
-						// Phase 1.5: remaining related specs not yet executed when Phase 1 probed only the killer file.
-						if (asesinoPrevio?.archivo) await probar(objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo));
-						// Phase 2: remaining specs not already executed in Phase 1 / 1.5, or the whole suite when they cannot run without those.
-						if (!r && probados.length > 0) r = await intentarTests(undefined, probados);
-						if (!r) r = await intentarTests();
-					} else {
-						// Two-phase execution: try the block/last killer, stem-matching test file(s), or vitest related first; fall back to the full suite on green.
-						const registrarAsesinoCmd = (salida: string) => {
-							const asesino = extraerTestFallido(salida, lugar.dir);
-							if (asesino) {
-								objetivo.ultimoAsesino = asesino;
-								asesinosPorBloque.set(claveBloque, { archivo: asesino });
-								asesinosSucios = true;
-							}
-						};
-						const intentarComando = async (cmd: string) => {
-							const intento = await intentar(cmd, () => correrComando(lugar.dir, cmd, limiteMutanteMs));
-							if (!intento && !descartados.includes(cmd)) descartados.push(cmd);
-							if (intento && fallo(intento) && !intento.senal && !intento.timeout) registrarAsesinoCmd(intento.salida);
-							return intento;
-						};
-						const probar = async (cmd: string | undefined) => {
-							const intento = r || cmd === undefined ? undefined : await intentarComando(cmd);
-							if (intento && fallo(intento)) r = intento;
-						};
-						await probar(
-							comandoRapido(comandoEntero, asesinoPrevio?.archivo ? [asesinoPrevio.archivo] : objetivo.relacionados) ??
-								(usarRelated ? comandoRelacionados(comandoEntero, relative(cwd, objetivo.rutaAbs)) : undefined)
-						);
-						if (asesinoPrevio?.archivo) await probar(comandoRapido(comandoEntero, objetivo.relacionados.filter((f) => f !== asesinoPrevio.archivo)));
-						if (!r) {
-							const entero = comandoEntero;
-							r = await intentarComando(entero);
-							if (!r && entero !== comandoEscrito) {
-								comandoEntero = comandoEscrito;
-								r = await intentarComando(comandoEscrito);
-							}
-						}
-					}
-
-					if (!r) {
-						restaurarModificado();
-						corte ??= {
-							codigo: 1,
-							motivo: `la suite falla sin mutantes${lugar.raizCopia ? ' en una copia de --workers' : ''} (${roja?.fallidoArchivo ?? (roja?.timeout ? 'pasó el --timeout' : `exit ${roja?.status}`)}): no hay nada que medir`,
-							archivoRel: objetivo.archivoRel,
-							salida: roja?.salida
-						};
-						return;
-					}
-					if (r.senal) {
-						restaurarModificado();
-						corte ??= interrumpido(r.senal, objetivo.archivoRel);
-						return;
-					}
-					hechosTotales++;
-					objetivo.hechos++;
-					if (fallo(r)) {
-						muertos++;
-						objetivo.muertos++;
-						process.stdout.write(r.timeout ? 'T' : '.');
-						if (muertosRuta) {
-							muertosAntes.add(objetivo.huella(mutante));
-							muertosSucios++;
-							volcarMuertos();
-						}
-					} else {
-						objetivo.vivos++;
-						sobrevivientes.push({ objetivoIdx: trabajo.objetivoIdx, archivoRel: objetivo.archivoRel, indice, mutante });
-						process.stdout.write('S');
-					}
-					anotarArchivo(objetivo.archivoRel, `${objetivo.reusados + objetivo.hechos}/${objetivo.total} mutantes (${objetivo.muertos} muertos, ${objetivo.vivos} vivos)`);
-				}
-			} finally {
-				restaurarModificado();
-			}
-		};
-		await Promise.all(lugares.map(trabajar));
+		const lugares = await prepararLugares(m);
+		await Promise.all(lugares.map((lugar) => trabajar(m, lugar)));
 		console.log('\n');
-		if (descartados.length > 0 && !descartados.includes(comandoEscrito)) {
-			const resto = descartados.length - 1;
-			console.log(`bdd-pipeline mutate: descarté «${descartados[0]}»${resto > 0 ? ` y ${resto} más: fallan` : ': falla'} también sin mutantes\n`);
-		}
+		avisarDescartados(m);
 	} finally {
-		// Restauración GARANTIZADA de todos los archivos originales y volcado atómico de cachés
-		await Promise.all(clientesVitest.map((c) => c.cerrar()));
-		for (const objetivo of objetivos) escribirVersion(objetivo.rutaAbs, objetivo.original);
-		volcarMuertos(true);
-		volcarAsesinos();
-		copias?.borrar();
-		liberarRegistro();
+		await cerrar(m);
 		for (const senal of INTERRUPCIONES) process.off(senal, ignorar);
 	}
-	if (corte) {
-		console.error(`bdd-pipeline mutate: ${corte.motivo}; restauré ${corte.archivoRel}`);
-		if (corte.salida) console.error(ultimasLineas(corte.salida));
-		return corte.codigo;
-	}
-	sobrevivientes.sort((a, b) => a.objetivoIdx - b.objetivoIdx || a.indice - b.indice);
+	if (!m.corte) return;
+	const { codigo, motivo, archivoRel, salida } = m.corte;
+	throw new Fin(codigo, `bdd-pipeline mutate: ${motivo}; restauré ${archivoRel}${salida ? `\n${ultimasLineas(salida)}` : ''}`);
+}
 
-	const score = Math.round((muertos / totalSitios) * 100);
-
+function informar(objetivos: ObjetivoArchivo[]): number {
+	const total = sumar(objetivos, (o) => o.total);
+	const muertos = sumar(objetivos, (o) => o.muertos);
+	const vivos = sumar(objetivos, (o) => o.vivos.length);
 	console.log('--------------------------------------------------');
-	console.log(`Total mutantes:    ${totalSitios}`);
+	console.log(`Total mutantes:    ${total}`);
 	console.log(`Muertos (killed):  ${muertos}`);
-	console.log(`Vivos (survived):  ${sobrevivientes.length}`);
-	console.log(`Score de mutación: ${score}%\n`);
-
-	if (sobrevivientes.length > 0) {
-		console.log('Mutantes SOBREVIVIENTES (huecos en los tests):');
-		for (const { archivoRel, mutante, sinCobertura } of sobrevivientes) {
-			const nota = sinCobertura ? ' [sin cobertura]' : '';
-			console.log(`  ✗ ${archivoRel}:${mutante.linea}  ${mutante.etiqueta} ('${mutante.original}' -> '${mutante.reemplazo}')${nota}`);
-		}
-		console.log('\nResultado: MUTACIÓN FALLA — cubrí los mutantes sobrevivientes con tests.\n');
-		return 1;
+	console.log(`Vivos (survived):  ${vivos}`);
+	console.log(`Score de mutación: ${Math.round((muertos / total) * 100)}%\n`);
+	if (vivos === 0) {
+		console.log('Resultado: MUTACIÓN OK — 100% de los mutantes fueron aniquilados.\n');
+		return 0;
 	}
+	console.log('Mutantes SOBREVIVIENTES (huecos en los tests):');
+	for (const objetivo of objetivos) {
+		for (const { mutante, sinCobertura } of objetivo.vivos.sort((a, b) => a.indice - b.indice)) {
+			const nota = sinCobertura ? ' [sin cobertura]' : '';
+			console.log(`  ✗ ${objetivo.archivoRel}:${mutante.linea}  ${mutante.etiqueta} ('${mutante.original}' -> '${mutante.reemplazo}')${nota}`);
+		}
+	}
+	console.log('\nResultado: MUTACIÓN FALLA — cubrí los mutantes sobrevivientes con tests.\n');
+	return 1;
+}
 
-	console.log('Resultado: MUTACIÓN OK — 100% de los mutantes fueron aniquilados.\n');
-	return 0;
+export async function main(args: string[]): Promise<number> {
+	try {
+		const m = prepararMedicion(args);
+		anunciar(m);
+		await medir(m);
+		return informar(m.objetivos);
+	} catch (error) {
+		if (!(error instanceof Fin)) throw error;
+		(error.codigo === 0 ? console.log : console.error)(error.message);
+		return error.codigo;
+	}
 }

@@ -18,7 +18,7 @@ The quotes are the plan and the debt list the user accepted (L1).
 ## Tasks
 - [x] T1 S1 inline: the tests that fail when another run works at the same time (they kill mutants that are alive). 7aef60e; with noise in /tmp the old code failed 3 of 3 runs, the new one none; 1035 tests passed.
 - [x] T2 S1 inline: measure `src/mutate.ts` and cover the survivors (L8, L9).
-- [ ] T3 S2 inline: split `main`.
+- [x] T3 S2 inline: split `main` (L12).
 - [ ] T4 S3 inline: the complexity cap in this repo's gate.
 - [ ] T5 S4 inline: the five minor points.
 - [ ] T6 independent verification before proposing the merge (S2 and S4 touch the verdicts and exit codes other projects use).
@@ -39,3 +39,4 @@ The quotes are the plan and the debt list the user accepted (L1).
   - 1214 and 1236, the automatic limit (`5 × baseline`, from 30 s): only a suite of more than 6 s shows it; T3 leaves it in a function of its own with a direct test.
 - L10 (2026-12-23): two tests checked nothing: `--no-lcov` ran when the report was already older than the source, and no test at all used `--max`.
 - L11 (2026-12-23): found, not in the plan: a quote inside a word of the test command (`--grep='a b'`, `--project="unit"`) reached the command with its quotes, or cut in two, since 9eb6c07 started simple commands without a shell. Fixed in a commit of its own in T5.
+- L12 (2026-12-23): `main` went from a complexity of 238 to parts of 10 at most. The 317 tests of both files pass unedited, and a differential against 1a4e955 (76 runs in the same folder: options, records of earlier runs, git, copies, Python, a fake and the real Vitest, signals, deadline; 15 more with real test commands) gave the same output, exit code and files in all. A planted difference is detected. With Vitest the order of the test files had to be fixed: in parallel it changes from run to run, also with the old code against itself.
