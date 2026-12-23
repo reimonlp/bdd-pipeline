@@ -193,6 +193,19 @@ describe('generarMutantes: what it says of each mutant', () => {
 		for (const lenguaje of ['js', 'python'] as const) expect(generarMutantes('# a + b\n\t#a + b\na + b', lenguaje)).toEqual([m(3, 2, '+', '-', 'aritmética')]);
 	});
 
+	it('tells the code from the text and the comments on every line, not only on the first', () => {
+		const suma = [m(3, 4, '+', '-', 'aritmética'), m(5, 2, '-', '+', 'aritmética')];
+		expect(generarMutantes("a\n\n'+' + b\n// -\nc - '-'")).toEqual(suma);
+		expect(generarMutantes("a\n\n'+' + b\n# -\nc - '-'", 'python')).toEqual(suma);
+		expect(generarMutantes('`\nreturn a;\n`;\nreturn b;')).toEqual([m(4, 0, 'return b;', 'return undefined;', 'retorno')]);
+		expect(generarMutantes('"""\nreturn a\n"""\nreturn b', 'python')).toEqual([m(4, 0, 'return b', 'return None', 'retorno')]);
+	});
+
+	it('a * with nothing on its left is an operator in JavaScript only', () => {
+		expect(generarMutantes('f(1,\n* b)')).toEqual([m(2, 0, '*', '/', 'aritmética')]);
+		expect(generarMutantes('f(1,\n* b)', 'python')).toEqual([]);
+	});
+
 	it.each(['', '\n\n', 'a'])('%j has none', (codigo) => {
 		expect(generarMutantes(codigo)).toEqual([]);
 		expect(generarMutantes(codigo, 'python')).toEqual([]);
@@ -209,6 +222,7 @@ describe('generarMutantes: what it says of each mutant', () => {
 		['return None;', []],
 		['return a; b', []],
 		['return  a;', ['return undefined;']],
+		['a;\nreturn\ta;', []],
 		['return nullable;', ['return undefined;']]
 	])('the return of %j becomes %j', (codigo, esperados) => {
 		expect(generarMutantes(codigo).filter((x) => x.etiqueta === 'retorno').map((x) => x.reemplazo)).toEqual(esperados);
