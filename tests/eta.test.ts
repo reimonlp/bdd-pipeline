@@ -232,6 +232,12 @@ describe('inicioDelTranscript: when the working interval of a subagent started',
 		expect(leer(`${entrada(T, `x${'ñ'.repeat(BLOQUE)}`)}\n`)).toBe(T);
 	});
 
+	it('a short last block does not read what is left of the one before', () => {
+		const clave = '"timestamp":"';
+		const hora = `${'x'.repeat(clave.length)}2026-12-09T10:00:00.000Z"`;
+		expect(leer(`${hora}${relleno(BLOQUE - hora.length)}${clave}`)).toBeNull();
+	});
+
 	it('without a transcript, or with one it cannot read, is null', () => {
 		expect(inicioDelTranscript(undefined, 0)).toBeNull();
 		expect(inicioDelTranscript('', 0)).toBeNull();

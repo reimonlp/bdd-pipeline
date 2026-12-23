@@ -203,6 +203,7 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 	it.each([
 		['when.paths', ['src/']],
 		['inputs', ['src', 'package.json']],
+		['inputs', [' ']],
 		['batch', true],
 		['batch', false],
 		['parallel', true],
@@ -211,8 +212,9 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		expect(errorDe(con(`gate.steps.build.${clave}`, valor))).toBeUndefined();
 	});
 
-	it('a `when` without paths is refused', () => {
-		expect(errorDe(con('gate.steps.build.when', {}))).toBe(`bdd-pipeline: el paso build: when.paths ${LISTA}`);
+	it('a `when` without paths is refused, also one that is not an object', () => {
+		for (const when of [{}, false, 0, '']) expect(errorDe(con('gate.steps.build.when', when))).toBe(`bdd-pipeline: el paso build: when.paths ${LISTA}`);
+		expect(errorDe(con('gate.steps.build.when', null))).toBeDefined();
 	});
 
 	it('of several faults in the steps says the first of the first step: when.paths, inputs, batch and parallel', () => {

@@ -214,6 +214,7 @@ describe('evaluarSalto: whether a role can be skipped, and why', () => {
 		const regla = { untouched: ['src/core/', 'package.json'] };
 		expect(evaluar(regla, { cambiados: ['src/ui/a.ts', 'src/core/b.ts', 'package.json', 'otro/src/core/c.ts'] })).toEqual(no('la feature tocó src/core/b.ts, package.json'));
 		expect(evaluar(regla, { cambiados: ['src/ui/a.ts', 'otro/src/core/c.ts'] })).toEqual({ saltear: true, motivo: 'la feature no tocó src/core/, package.json' });
+		expect(evaluar({ untouched: [] }, { cambiados: ['src/ui/a.ts'] })).toEqual({ saltear: true, motivo: 'la feature no tocó ' });
 	});
 
 	it('maxChangedLines: up to that number, 0 included', () => {

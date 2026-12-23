@@ -204,6 +204,16 @@ describe('generarMutantes: what it says of each mutant', () => {
 	it('a * with nothing on its left is an operator in JavaScript only', () => {
 		expect(generarMutantes('f(1,\n* b)')).toEqual([m(2, 0, '*', '/', 'aritmética')]);
 		expect(generarMutantes('f(1,\n* b)', 'python')).toEqual([]);
+		expect(generarMutantes('x = (a\n* b)', 'python')).toEqual([m(2, 0, '*', '/', 'aritmética')]);
+	});
+
+	it('places the mutants of a file with CRLF as those of any other', () => {
+		for (const lenguaje of ['js', 'python'] as const) expect(generarMutantes("a\r\nb\r\nc\r\n'+' + b\r\n", lenguaje)).toEqual([m(4, 4, '+', '-', 'aritmética')]);
+	});
+
+	it('names the return without the spaces around it', () => {
+		expect(generarMutantes('\treturn a  ')).toEqual([m(1, 1, 'return a', 'return undefined;', 'retorno')]);
+		expect(generarMutantes('\treturn a  ', 'python')).toEqual([m(1, 1, 'return a', 'return None', 'retorno')]);
 	});
 
 	it.each(['', '\n\n', 'a'])('%j has none', (codigo) => {
@@ -220,6 +230,9 @@ describe('generarMutantes: what it says of each mutant', () => {
 		['return undefined;', []],
 		['return null', []],
 		['return None;', []],
+		['return true;', []],
+		['return false', []],
+		["return f('return x');", ['return undefined;']],
 		['return a; b', []],
 		['return  a;', ['return undefined;']],
 		['a;\nreturn\ta;', []],
@@ -233,6 +246,7 @@ describe('generarMutantes: what it says of each mutant', () => {
 		['return False  # no', []],
 		['return None', []],
 		['return Nones', ['return None']],
+		['x = 1\nreturn\ta', ['return None']],
 		['return a  # a (b', ['return None']],
 		['return f(a)', ['return None']],
 		['return f(a', []],
