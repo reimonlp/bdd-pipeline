@@ -155,6 +155,13 @@ describe('roles.handoff', () => {
 		conHandoff(handoff);
 		expect(() => cargarConfig(config)).toThrow('bdd-pipeline: roles.handoff tiene que dar, por rol, la lista de roles que le pasan su traspaso');
 	});
+
+	it('nombra los roles mal escritos, y no mira las claves que no son roles de la implementación ni las que valen null', () => {
+		conHandoff({ qa: 'core', ui: ['core'], hardener: 3 });
+		expect(() => cargarConfig(config)).toThrow('{"qa": ["core"]}. No es una lista de roles: hardener, qa');
+		conHandoff({ '//': 'una nota', qa: null, ui: ['core'] });
+		expect(cargarConfig(config).roles.handoff?.ui).toEqual(['core']);
+	});
 });
 
 describe('next: el código de salida', () => {

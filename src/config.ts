@@ -189,13 +189,14 @@ export function cargarConfig(archivo: string = encontrarConfig()): Config {
 	return { ...(datos as unknown as Config), archivo, texto };
 }
 
-/** Validates roles.handoff: for each role, a list of role names. */
-function validarTraspaso({ handoff }: Record<string, unknown>): void {
+/** Validates roles.handoff: for each implementation role in it, a list of role names; other keys (a comment) are not read. */
+function validarTraspaso({ handoff, implementation }: Record<string, unknown>): void {
 	if (handoff === undefined) return;
+	const forma = 'bdd-pipeline: roles.handoff tiene que dar, por rol, la lista de roles que le pasan su traspaso: {"qa": ["core"]}';
+	if (!esObjeto(handoff)) throw new Error(forma);
 	const esLista = (valor: unknown) => Array.isArray(valor) && valor.every((rol) => typeof rol === 'string');
-	if (!esObjeto(handoff) || !Object.values(handoff).every(esLista)) {
-		throw new Error('bdd-pipeline: roles.handoff tiene que dar, por rol, la lista de roles que le pasan su traspaso: {"qa": ["core"]}');
-	}
+	const mal = ((implementation ?? []) as string[]).filter((rol) => !esLista(handoff[rol] ?? []));
+	if (mal.length > 0) throw new Error(`${forma}. No es una lista de roles: ${mal.join(', ')}`);
 }
 
 /** Validates roles.parallel: groups of >=2 distinct, disjoint, consecutive implementation roles. */
