@@ -5,10 +5,42 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
-import { avanceDelRol, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
+import { type Avance as AvanceDelRol, avanceDelRol, type Corrida, corridas, hora, leerRegistro, minutos, MOTIVOS, muestrasPorRol, pasosDelLog, percentil, plazoPorEtapas, restante, textoDeEsperas, textoDelAvance, ultimoCommit } from './eta.ts';
 import { juicioDelGate } from './next.ts';
-import { leer, salidaDeGit as git } from './sistema.ts';
+import { leer, leerPrimero, salidaDeGit as git } from './sistema.ts';
 import { agruparEnEtapas, commitEnRamaParalela, existeRamaParalela, grupoParaleloDe, ramaParalela, tmpsParalelos, worktreeParalelo } from './paralelo.ts';
+
+/** A role's usual time: its median, with its p90. */
+function textoDelEstimado(muestras: number[]): string {
+	const tipico = percentil(muestras, 0.5);
+	return tipico === undefined ? 'sin historial' : `unos ${tipico} min (hasta ${percentil(muestras, 0.9)})`;
+}
+
+/** What the role's last run for the package took, against its estimate; undefined without a measured one. */
+function loQueTomo(todas: Corrida[], rol: string, paquete: string): string | undefined {
+	const hecha = todas.filter((c) => c.rol === rol && c.paquete === paquete && c.cerrada).at(-1)?.paradas.at(-1);
+	if (typeof hecha?.minutos !== 'number') return undefined;
+	const estimado = typeof hecha.estimado === 'number' ? ` (estimado ${hecha.estimado})` : '';
+	return `tomó ${Math.round(hecha.minutos)} min${estimado}`;
+}
+
+/** What the role in progress does now, instead of its estimate; undefined while it has not worked for a minute. */
+function textoEnCurso({ espera, trabajando }: AvanceDelRol, muestras: number[], activo: number): string | undefined {
+	if (espera) return `esperando tu respuesta (${MOTIVOS[espera.estado]}) desde las ${hora(espera.desde)}; lleva ${Math.round(activo)} min de trabajo`;
+	return trabajando && activo >= 1 ? `lleva ${textoDelAvance(muestras, activo)}` : undefined;
+}
+
+/** Whether the user still has to approve the specification: the first implementation role is pending and nothing shows it started. */
+function faltaLaAprobacion(primero: string, pendientes: string[], paquete: string, todas: Corrida[], trabajando: boolean): boolean {
+	if (!pendientes.includes(primero) || todas.some((c) => c.rol === primero && c.paquete === paquete)) return false;
+	return !(pendientes[0] === primero && trabajando);
+}
+
+function lineasDeLaCadena(cadena: string | undefined, esperas: string[]): string[] {
+	const lineas = [`ETA de la cadena: ${cadena ? `${cadena} (sin contar las esperas por vos)` : 'sin historial para estimarla'}.`];
+	if (esperas.length > 0) lineas.push(`Esperas por vos (aparte de la ETA): ${esperas.join('; ')}.`);
+	return lineas;
+}
 
 /** The ETA of each role (after « · » on its line) and the chain's and waits' lines, from the timing record and the history. */
 function etas(config: Config, principal: string, worktree: string, paquete: string, pendientes: string[]): { porRol: Map<string, string>; lineas: string[] } {
@@ -17,40 +49,25 @@ function etas(config: Config, principal: string, worktree: string, paquete: stri
 	const todas = corridas(eventos);
 	const porMuestras = muestrasPorRol(worktree, eventos, pendientes);
 	const muestras = (rol: string) => porMuestras.get(rol) ?? [];
-	const estimado = (rol: string) => {
-		const tipico = percentil(muestras(rol), 0.5);
-		return tipico === undefined ? 'sin historial' : `unos ${tipico} min (hasta ${percentil(muestras(rol), 0.9)})`;
-	};
 	const porRol = new Map<string, string>();
-	for (const rol of [...config.roles.specification, ...config.roles.implementation]) {
-		const hecha = todas.filter((c) => c.rol === rol && c.paquete === paquete && c.cerrada).at(-1)?.paradas.at(-1);
-		if (!pendientes.includes(rol) && typeof hecha?.minutos === 'number') porRol.set(rol, `tomó ${Math.round(hecha.minutos)} min${typeof hecha.estimado === 'number' ? ` (estimado ${hecha.estimado})` : ''}`);
-		else if (pendientes.includes(rol)) porRol.set(rol, estimado(rol));
-	}
-	const [actual, ...siguen] = pendientes;
+	const anotar = (rol: string, texto: string | undefined) => {
+		if (texto !== undefined) porRol.set(rol, texto);
+	};
+	for (const rol of [...config.roles.specification, ...config.roles.implementation]) anotar(rol, pendientes.includes(rol) ? textoDelEstimado(muestras(rol)) : loQueTomo(todas, rol, paquete));
+
+	const [actual] = pendientes;
 	if (actual === undefined) return { porRol, lineas: [] };
 	const checkout = config.roles.specification.includes(actual) ? principal : worktree;
 	const avance = avanceDelRol(todas, pasosDelLog(join(checkout, config.paths.tmp, 'progreso.log')), actual, paquete, ultimoCommit(checkout), ahora);
 	const activo = minutos(avance.activoMs);
-	if (avance.espera) porRol.set(actual, `esperando tu respuesta (${MOTIVOS[avance.espera.estado]}) desde las ${hora(avance.espera.desde)}; lleva ${Math.round(activo)} min de trabajo`);
-	else if (avance.trabajando && activo >= 1) porRol.set(actual, `lleva ${textoDelAvance(muestras(actual), activo)}`);
-	const etapas = agruparEnEtapas(config, pendientes).map((etapa) =>
-		etapa.map((r) => (r === actual ? restante(muestras(r), activo) : percentil(muestras(r), 0.5)))
-	);
+	anotar(actual, textoEnCurso(avance, muestras(actual), activo));
+
+	const etapas = agruparEnEtapas(config, pendientes).map((etapa) => etapa.map((r) => (r === actual ? restante(muestras(r), activo) : percentil(muestras(r), 0.5))));
 	const cadena = plazoPorEtapas(etapas, ahora);
+	const esperas = textoDeEsperas(todas, paquete, ahora, new Map(avance.reanudado === undefined ? [] : [[actual, avance.reanudado]]));
 	const primero = config.roles.implementation[0];
-	const aprobacion = pendientes.includes(primero) && !todas.some((c) => c.rol === primero && c.paquete === paquete) && !(actual === primero && avance.trabajando);
-	const esperas = [
-		...textoDeEsperas(todas, paquete, ahora, new Map(avance.reanudado === undefined ? [] : [[actual, avance.reanudado]])),
-		...(aprobacion ? [`la aprobación de la especificación antes de ${primero} (no se mide)`] : [])
-	];
-	return {
-		porRol,
-		lineas: [
-			`ETA de la cadena: ${cadena ? `${cadena} (sin contar las esperas por vos)` : 'sin historial para estimarla'}.`,
-			...(esperas.length > 0 ? [`Esperas por vos (aparte de la ETA): ${esperas.join('; ')}.`] : [])
-		]
-	};
+	if (faltaLaAprobacion(primero, pendientes, paquete, todas, avance.trabajando)) esperas.push(`la aprobación de la especificación antes de ${primero} (no se mide)`);
+	return { porRol, lineas: lineasDeLaCadena(cadena, esperas) };
 }
 
 /** One role's line in `status`: its mark, what it did or waits for and its ETA. */
@@ -93,15 +110,6 @@ function marcaDelGate(tmpDir: string, rol: string, commit: string): string {
 
 /** What `status` and the MCP reads say when there is no active feature. */
 export const sinFeatureActiva = (tmp: string) => `No hay feature activa en ${tmp}/paquete-actual.`;
-
-/** The text of `nombre` in the first of `directorios` where it is not empty. */
-function leerPrimero(nombre: string, ...directorios: string[]): string | undefined {
-	for (const directorio of directorios) {
-		const texto = leer(join(directorio, nombre));
-		if (texto) return texto;
-	}
-	return undefined;
-}
 
 /** What the package already has, as `status` judges it: the analyst's request, the rules and the Gherkin. */
 interface Especificado {
