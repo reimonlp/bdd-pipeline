@@ -310,6 +310,8 @@ export function ejecutarDesacoplado(comando: string[], cwd: string, env: NodeJS.
 		if (esperaMs !== undefined) {
 			plazo = setTimeout(() => {
 				hijo.removeAllListeners('exit');
+				// The command still writes there: its folder goes when it ends.
+				hijo.on('exit', () => rmSync(carpeta, { recursive: true, force: true }));
 				hijo.unref();
 				resolver({ texto: '', enCurso: true });
 			}, esperaMs);

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll } from 'vitest';
-import { borrarTemporales } from './apoyo.ts';
+import { borrarAbandonados, borrarTemporales, PREFIJO_TEMPORAL } from './apoyo.ts';
 
 // The hook's gate exports its deadline; the CLI runs under test must not inherit it.
 delete process.env.BDD_PIPELINE_DEADLINE;
@@ -14,7 +14,8 @@ process.env.NODE_COMPILE_CACHE ??= resolve('node_modules/.cache/bdd-pipeline-com
 // A test that lists the temporary directory sees only what its own file left there, not another run's folders (`mutate
 // --workers` runs the suite several times at once), and what a killed CLI leaves goes away with the rest.
 const compartido = process.env.TMPDIR;
-const propio = mkdtempSync(join(tmpdir(), 'bdd-pipeline-tests-'));
+borrarAbandonados(tmpdir());
+const propio = mkdtempSync(join(tmpdir(), `${PREFIJO_TEMPORAL}${process.pid}-`));
 process.env.TMPDIR = propio;
 
 afterAll(() => {

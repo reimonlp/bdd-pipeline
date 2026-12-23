@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ejecutarDesacoplado, lineasDesde, seccionDelSpec } from '../src/mcp.ts';
@@ -319,6 +320,9 @@ describe('mcp: action tools', () => {
 });
 
 describe('mcp: a detached command', () => {
+	/** Where the commands leave their output: each test file has a temporary directory of its own. */
+	const carpetas = () => readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-mcp-'));
+
 	it('returns its exit code, everything it printed in order and the data it published', async () => {
 		const r = await ejecutarDesacoplado(['bash', '-c', 'echo uno; echo dos >&2; echo tres; echo \'{"a":1}\' > "$BDD_PIPELINE_DATOS"; exit 4'], principal, process.env);
 		expect(r).toEqual({ codigo: 4, texto: 'uno\ndos\ntres\n', datos: { a: 1 } });
@@ -329,8 +333,10 @@ describe('mcp: a detached command', () => {
 		const r = await ejecutarDesacoplado(['bash', '-c', `sleep 1; touch ${marca}`], principal, process.env, 100);
 		expect(r).toEqual({ texto: '', enCurso: true });
 		expect(existsSync(marca)).toBe(false);
+		expect(carpetas()).toHaveLength(1);
 		await new Promise((resolver) => setTimeout(resolver, 1500));
 		expect(existsSync(marca)).toBe(true);
+		expect(carpetas()).toEqual([]);
 		appendFileSync(marca, '');
 	});
 });

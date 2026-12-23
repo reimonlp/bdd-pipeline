@@ -7,11 +7,12 @@ export const FIRMA = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>'
 export const CLI = resolve('src/cli.ts');
 export const EJEMPLO = resolve('examples/tareas-hogar.config.json');
 
+export const PREFIJO_TEMPORAL = 'bdd-pipeline-tests-';
 const temporales: string[] = [];
 
 /** A fresh directory under the system temp dir, removed when the test file ends (see tests/limpieza.ts). */
 export function directorioTemporal(): string {
-	const directorio = mkdtempSync(join(tmpdir(), 'bdd-pipeline-tests-'));
+	const directorio = mkdtempSync(join(tmpdir(), PREFIJO_TEMPORAL));
 	temporales.push(directorio);
 	return directorio;
 }
@@ -19,6 +20,17 @@ export function directorioTemporal(): string {
 /** Removes every directory directorioTemporal created: a full run made hundreds, and a full /tmp fails every test. */
 export function borrarTemporales(): void {
 	for (const directorio of temporales.splice(0)) rmSync(directorio, { recursive: true, force: true });
+}
+
+/**
+ * Removes what the test files of a killed process left in `carpeta`: their afterAll never ran. The folder of a test file
+ * has the pid of its process in the name (tests/limpieza.ts).
+ */
+export function borrarAbandonados(carpeta: string): void {
+	for (const nombre of readdirSync(carpeta)) {
+		const pid = new RegExp(`^${PREFIJO_TEMPORAL}(\\d+)-`).exec(nombre)?.[1];
+		if (pid && !vive(Number(pid))) rmSync(join(carpeta, nombre), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	}
 }
 
 export function vive(pid: number): boolean {
