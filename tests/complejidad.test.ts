@@ -16,7 +16,6 @@ const TOPE = 10;
  */
 const EXCEPCIONES: Record<string, number> = {
 	'gate correrGate': 65,
-	'follow main': 64,
 	'mutate enmascararTiposTs': 45,
 	'mutate mascaraDeCodigo': 44,
 	'status datosDeStatus': 40,
