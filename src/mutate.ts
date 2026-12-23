@@ -691,6 +691,11 @@ class EnCurso {
 		hijo.once('close', () => this.hijos.delete(hijo));
 	}
 
+	/** Until its 'close', which waits for what it started and still holds its output, though the child itself is dead. */
+	tiene(hijo: ChildProcess): boolean {
+		return this.hijos.has(hijo);
+	}
+
 	/** What a run answers: once interrupted, the signal and not what the command said. */
 	respuesta(r: Corrida): Corrida {
 		return this.senal ? { ...r, senal: this.senal } : r;
@@ -713,6 +718,13 @@ class EnCurso {
 /** The key a run of `--runner vitest` is remembered by; without arguments, the whole suite. */
 const claveDeTests = (filtros?: string[], excluir?: string[], test?: string): string => JSON.stringify([filtros, excluir, test]);
 
+/** Without a callback, a message to a worker that has just died is an 'error' event that ends this process. */
+function enviar(hijo: ChildProcess, mensaje: MensajeAlWorker): void {
+	hijo.send(mensaje, (error) => {
+		if (error) matarGrupo(hijo);
+	});
+}
+
 class ClienteVitestWorker {
 	private hijo: ChildProcess | undefined;
 	private seq = 0;
@@ -730,7 +742,8 @@ class ClienteVitestWorker {
 	}
 
 	async iniciar(): Promise<void> {
-		if (this.hijo && this.hijo.exitCode === null && !this.hijo.killed) return;
+		// One that a signal ended has no exit code.
+		if (this.hijo?.exitCode === null && this.hijo.signalCode === null && !this.hijo.killed) return;
 		const hijo = spawn(process.execPath, [VITEST_WORKER], {
 			cwd: this.dir,
 			stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
@@ -761,7 +774,7 @@ class ClienteVitestWorker {
 			};
 			hijo.on('message', alMensaje);
 			hijo.on('close', alCerrar);
-			hijo.send({ tipo: 'init', opciones: this.opciones, objetivos: this.objetivos } satisfies MensajeAlWorker);
+			enviar(hijo, { tipo: 'init', opciones: this.opciones, objetivos: this.objetivos });
 		});
 	}
 
@@ -810,14 +823,14 @@ class ClienteVitestWorker {
 			};
 			hijo.on('message', alMensaje);
 			hijo.on('close', alCerrar);
-			hijo.send({ tipo: 'correr', id, archivoAbs, filtros, excluir, nombreTest } satisfies MensajeAlWorker);
+			enviar(hijo, { tipo: 'correr', id, archivoAbs, filtros, excluir, nombreTest });
 		});
 	}
 
 	async cerrar(): Promise<void> {
 		const hijo = this.hijo;
 		this.hijo = undefined;
-		if (!hijo || hijo.exitCode !== null) return;
+		if (!hijo || !this.enCurso.tiene(hijo)) return;
 		await new Promise<void>((resolver) => {
 			const t = setTimeout(() => {
 				matarGrupo(hijo);
@@ -827,11 +840,7 @@ class ClienteVitestWorker {
 				clearTimeout(t);
 				resolver();
 			});
-			try {
-				hijo.send({ tipo: 'cerrar' } satisfies MensajeAlWorker);
-			} catch {
-				hijo.kill('SIGKILL');
-			}
+			enviar(hijo, { tipo: 'cerrar' });
 		});
 	}
 }
@@ -1038,7 +1047,7 @@ function abrirMuertos(tmp: string | undefined) {
 			sinGuardar++;
 			if (sinGuardar >= 10 || Date.now() - guardado >= 2_000) guardar();
 		},
-		/** With --fresh a mutant that an earlier run killed can survive. */
+		/** With --fresh a mutant that an earlier run killed can survive, or have no test that covers it. */
 		olvidar: (huella: string) => {
 			if (muertos.delete(huella)) sinGuardar++;
 		},
@@ -1165,6 +1174,7 @@ function objetivoDe(s: Seleccion, archivoRel: string): ObjetivoArchivo | undefin
 	const lineasSinCobertura = s.lcov === undefined ? undefined : lineasSinCoberturaLcov(s.lcov, rutaAbs, s.cwd);
 	const sitios = restantes.map((mutante, indice) => ({ indice, mutante }));
 	const vivos = sitios.filter(({ mutante }) => lineasSinCobertura?.has(mutante.linea)).map((sitio) => ({ ...sitio, sinCobertura: true }));
+	for (const { mutante } of vivos) s.muertos.olvidar(huella(mutante));
 	return {
 		archivoRel,
 		rutaAbs,
@@ -1321,14 +1331,14 @@ function exigirVerde(base: Corrida, salida: string | undefined): void {
 	throw new Fin(1, salida === undefined ? motivo : `${motivo}\n${ultimasLineas(salida)}`);
 }
 
-async function baseConVitest(m: Medicion, restoInicios: Promise<unknown>): Promise<void> {
+async function baseConVitest(m: Medicion, inicios: Promise<unknown>): Promise<void> {
 	const [primero] = m.objetivos;
 	const base = await m.clientes[0].correr(primero.rutaAbs);
 	if (base.senal) {
 		m.corte = interrumpido(base.senal, primero.archivoRel);
 		return;
 	}
-	if (base.status !== 0) await restoInicios.catch(() => {});
+	if (base.status !== 0) await inicios.catch(() => {});
 	exigirVerde(base, base.salida || undefined);
 	m.limiteMutanteMs ??= limiteSegun(base);
 	if (base.duracionMs <= m.limiteMutanteMs) m.sinMutante.set(claveDeTests(), Promise.resolve(base));
@@ -1345,6 +1355,9 @@ async function prepararVitest(m: Medicion): Promise<Lugar[]> {
 		return lugar.vitest;
 	});
 	const inicios = m.clientes.map((c) => c.iniciar());
+	// One can fail while another is awaited: unhandled, it would end the process before the file is back.
+	const todos = Promise.all(inicios);
+	todos.catch(() => {});
 	await inicios[0];
 	// Merge Vitest's module-graph related specs after any stem-matched tests so indirect importers run in phase 1 too.
 	for (const objetivo of m.objetivos) {
@@ -1352,9 +1365,8 @@ async function prepararVitest(m: Medicion): Promise<Lugar[]> {
 		objetivo.relacionados = [...new Set([...objetivo.relacionados, ...descubiertos])];
 	}
 	// Overlap baseline on worker 0 with startup of workers 1..N-1.
-	const restoInicios = Promise.all(inicios.slice(1));
-	if (!m.opciones.skipBaseline) await baseConVitest(m, restoInicios);
-	await restoInicios;
+	if (!m.opciones.skipBaseline) await baseConVitest(m, todos);
+	await todos;
 	return lugares;
 }
 

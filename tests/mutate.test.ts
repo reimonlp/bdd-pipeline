@@ -27,7 +27,11 @@ function runMutateCon(entorno: Record<string, string>, ...args: string[]) {
 
 /** A run in the background, to send it a signal while it works. */
 function lanzarMutate(...args: string[]) {
-	const hijo = spawn(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, env: entornoDeMutate() });
+	return lanzarMutateCon({}, ...args);
+}
+
+function lanzarMutateCon(entorno: Record<string, string>, ...args: string[]) {
+	const hijo = spawn(process.execPath, [CLI, 'mutate', ...args], { cwd: proyecto, env: entornoDeMutate(entorno) });
 	const r = { codigo: null as number | null, stdout: '', stderr: '' };
 	hijo.stdout.on('data', (d) => (r.stdout += d));
 	hijo.stderr.on('data', (d) => (r.stderr += d));
@@ -349,6 +353,100 @@ it('suma', () => {
 			await hastaQue(() => !vive(pidDelTest()));
 		});
 
+		describe('--runner vitest with several workers', () => {
+			let temporal: string;
+			const deTmp = (nombre: string) => join(proyecto, 'tmp', nombre);
+			const mutar = (workers: string) => {
+				temporal = directorioTemporal();
+				return lanzarMutateCon({ TMPDIR: temporal }, 'src/calc.js', '--runner', 'vitest', '--workers', workers, '--test-command', 'npx vitest run');
+			};
+
+			/** Six mutants, enough for three workers. The last one hangs. */
+			function seisMutantes(config: string): void {
+				git(proyecto, 'init', '-q');
+				symlinkSync(join(process.cwd(), 'node_modules'), join(proyecto, 'node_modules'));
+				writeFileSync(join(proyecto, '.gitignore'), 'node_modules\ntmp/\npid\n');
+				writeFileSync(join(proyecto, 'package.json'), JSON.stringify({ type: 'module' }));
+				mkdirSync(join(proyecto, 'tmp'));
+				mkdirSync(join(proyecto, 'tests'));
+				writeFileSync(join(proyecto, 'vitest.config.js'), config);
+				writeFileSync(join(proyecto, 'src/calc.js'), 'export const a = (x) => {\n\treturn x + 1;\n};\nexport const b = (x) => {\n\treturn x * 2;\n};\nexport const c = (x) => {\n\treturn x - 3;\n};\n');
+				writeFileSync(
+					join(proyecto, 'tests/calc.test.js'),
+					`import { writeFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { a, b, c } from '../src/calc.js';
+it('calcula', () => {
+	if (c(5) === undefined) {
+		writeFileSync(${JSON.stringify(join(proyecto, 'pid'))}, String(process.pid));
+		while (true) {}
+	}
+	expect([a(1), b(3), c(5)]).toEqual([2, 6, 2]);
+});
+`
+				);
+			}
+			function quedaLimpio(r: { codigo: number | null; stderr: string }): void {
+				expect(r.stderr).toBe('bdd-pipeline mutate: interrumpido por SIGINT; restauré src/calc.js\n');
+				expect(r.codigo).toBe(130);
+				// With its record left behind, the next run would take the file for a mutant and undo what was edited since.
+				expect(existsSync(deTmp('mutando.json'))).toBe(false);
+				expect(readdirSync(temporal).filter((d) => d.startsWith('bdd-pipeline-mutate-'))).toEqual([]);
+			}
+
+			it.each([
+				['1', 'mutando.json'],
+				['1', 'arrancando'],
+				['3', 'mutando.json'],
+				['3', 'arrancando']
+			])('a signal while Vitest starts, with --workers %s, once there is %s', async (workers, senal) => {
+				seisMutantes(`import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(deTmp('arrancando'))}, '');\nawait new Promise((resolver) => setTimeout(resolver, 1_000));\nexport default {};\n`);
+				const { hijo, fin } = mutar(workers);
+				await hastaQue(() => existsSync(deTmp(senal)));
+				hijo.kill('SIGINT');
+
+				quedaLimpio(await fin);
+			});
+
+			it('a signal when only one of them still has work', async () => {
+				seisMutantes('export default {};\n');
+				const { hijo, fin } = mutar('3');
+				await hastaQue(() => empezo() && readFileSync(deTmp('progreso.log'), 'utf8').includes(' 5/6 mutantes'));
+				hijo.kill('SIGINT');
+
+				quedaLimpio(await fin);
+				expect(JSON.parse(readFileSync(deTmp('mutantes-muertos.json'), 'utf8'))).toHaveLength(5);
+				await hastaQue(() => !vive(pidDelTest()));
+			});
+
+			it('a signal ends what the others started too, although it ignores SIGTERM', async () => {
+				// Only in the copies 2 and 3: the first worker ends at once.
+				seisMutantes(`import { spawn } from 'node:child_process';
+if (!process.cwd().endsWith('/1')) spawn('bash', ['-c', "trap '' TERM; echo $$ >> ${deTmp('sordos')}; sleep 60; :"], { stdio: 'inherit' });
+await new Promise((resolver) => setTimeout(resolver, 3_000));
+export default {};
+`);
+				const sordos = () => (existsSync(deTmp('sordos')) ? readFileSync(deTmp('sordos'), 'utf8').trim().split('\n').map(Number) : []);
+				const { hijo, fin } = mutar('3');
+				await hastaQue(() => sordos().length === 2);
+				hijo.kill('SIGINT');
+
+				quedaLimpio(await fin);
+				expect(sordos().filter(vive)).toEqual([]);
+			});
+
+			it('a configuration that fails leaves no copy behind', async () => {
+				seisMutantes("throw new Error('config rota');\n");
+
+				const r = await mutar('3').fin;
+
+				expect(r.codigo).toBe(1);
+				expect(r.stderr).toContain('config rota');
+				expect(existsSync(deTmp('mutando.json'))).toBe(false);
+				expect(readdirSync(temporal).filter((d) => d.startsWith('bdd-pipeline-mutate-'))).toEqual([]);
+			});
+		});
+
 		it('--runner vitest: its workers end with mutate even when it dies of a SIGKILL', async () => {
 			proyectoVitestColgado();
 			const { hijo, fin } = lanzarMutate('src/math.js', '--runner', 'vitest', '--test-command', 'npx vitest run');
@@ -598,6 +696,16 @@ it('suma', () => {
 
 			expect(r.stdout).toContain('Ya muertos en una corrida anterior: 2 (no se repiten)');
 			expect(r.stdout).toContain('Muertos (killed):  2\nVivos (survived):  4');
+		});
+
+		it('a recorded kill on a line that no test covers any more is forgotten too', () => {
+			proyectoConTmp();
+			runMutate('src/calc.js', '--test-command', COMANDO);
+			writeFileSync(join(proyecto, 'lcov.info'), 'SF:src/calc.js\nDA:2,1\nDA:5,0\nDA:8,1\nend_of_record\n');
+
+			expect(runMutate('src/calc.js', '--fresh', '--lcov', 'lcov.info', '--test-command', COMANDO).stdout).toContain('Sin cobertura (lcov): 2 sobrevivientes');
+
+			expect(runMutate('src/calc.js', '--test-command', COMANDO).stdout).toContain('Ya muertos en una corrida anterior: 2 (no se repiten)');
 		});
 
 		it('when every mutant died before, it does not run the suite at all', () => {
