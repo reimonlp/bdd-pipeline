@@ -151,12 +151,12 @@ describe('abort: the whole output, and what it leaves', () => {
 		expect(existsSync(join(worktree, 'sin-commit'))).toBe(true);
 	});
 
-	it('a base git does not know is an error on stderr, with what git said', () => {
+	it('a base git does not know is an error on stderr, with what git said, and exits 1', () => {
 		const antes = commit('uno');
 		anotarBase(worktree, `${PAQUETE}\nno-existe\n`);
 		writeFileSync(join(worktree, 'sin-commit'), '');
 		const r = runAbort();
-		expect(r.codigo).toBe(0);
+		expect(r.codigo).toBe(1);
 		expect(r.stderr).toMatch(new RegExp(`^✗ Error al restaurar worktree en ${worktree}: .*no-existe`));
 		expect(r.stdout).toBe(informe('', 1).replace('\n\n✓', '\n✓'));
 		expect(cabeza()).toBe(antes);
@@ -171,14 +171,14 @@ describe('abort: the whole output, and what it leaves', () => {
 		expect(existsSync(join(worktree, 'nueva'))).toBe(false);
 	});
 
-	it.skipIf(process.getuid?.() === 0)('a file git cannot delete is an error on stderr, not a restored worktree', () => {
+	it.skipIf(process.getuid?.() === 0)('a file git cannot delete is an error on stderr and exits 1, not a restored worktree', () => {
 		const cerrada = join(worktree, 'cerrada');
 		mkdirSync(cerrada);
 		writeFileSync(join(cerrada, 'x'), '');
 		chmodSync(cerrada, 0o555);
 		try {
 			const r = runAbort();
-			expect(r.codigo).toBe(0);
+			expect(r.codigo).toBe(1);
 			expect(r.stderr).toMatch(new RegExp(`^✗ Error al restaurar worktree en ${worktree}: [^]*cerrada/x`));
 			expect(r.stdout).toBe(informe('', 0).replace('\n\n✓', '\n✓'));
 		} finally {
@@ -197,8 +197,7 @@ describe('abort: the whole output, and what it leaves', () => {
 	const DURADEROS = ['gate-rojo-core', 'mi-gate-verde-core', 'paquete-anterior', 'progreso.log', 'reabierto.txt', 'tiempos.jsonl'];
 	it.each([
 		[[], ['paquete-actual'], 14, PRESERVADO],
-		[['--hard'], [], 16, '✓ paquete-actual eliminado (feature abortada por completo).'],
-		[['-h'], [], 16, '✓ paquete-actual eliminado (feature abortada por completo).']
+		[['--hard'], [], 16, '✓ paquete-actual eliminado (feature abortada por completo).']
 	])('%j: removes the temporary files of the feature from both checkouts, and no other', (args, queda, borrados, ultima) => {
 		const base = cabeza();
 		for (const checkout of [principal, worktree]) {
@@ -250,6 +249,23 @@ describe('abort: the whole output, and what it leaves', () => {
 		} finally {
 			for (const rol of ['acceptance', 'cleaner', 'architect']) rmSync(`${worktree}-${rol}`, { recursive: true, force: true });
 		}
+	});
+
+	it.each([[['-h']], [['--help']], [['--hard', '--help']]])('%j shows the usage and touches nothing, also without a config', (args) => {
+		const antes = commit('uno');
+		writeFileSync(join(worktree, 'sin-commit'), '');
+		for (const nombre of ['paquete-actual', 'reabierto']) writeFileSync(join(principal, 'tmp', nombre), '');
+		const uso = {
+			codigo: 0,
+			stdout: 'uso: bdd-pipeline abort [--hard]\n  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.\n  --hard  además borra paquete-actual: abandona la feature\n',
+			stderr: ''
+		};
+		expect(runAbort(...args)).toEqual(uso);
+		expect(cabeza()).toBe(antes);
+		expect(existsSync(join(worktree, 'sin-commit'))).toBe(true);
+		expect(readdirSync(join(principal, 'tmp')).sort()).toEqual(['paquete-actual', 'reabierto']);
+		rmSync(join(principal, 'bdd-pipeline.config.json'));
+		expect(runAbort(...args)).toEqual(uso);
 	});
 
 	it('without a config says so, exits 1 and removes nothing', () => {

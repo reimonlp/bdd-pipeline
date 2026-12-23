@@ -39,12 +39,14 @@ function commitBase({ branches }: Config, worktree: string, tmps: string[]): str
 	return undefined;
 }
 
-/** Discards every commit and change of the worktree since `base`, and says how it went. */
-function restaurar(worktree: string, base: string): void {
+/** Discards every commit and change of the worktree since `base`, says how it went and gives whether it could. */
+function restaurar(worktree: string, base: string): boolean {
 	const reset = git(worktree, 'reset', '--hard', base);
 	const clean = git(worktree, 'clean', '-fd');
-	if (reset.ok && clean.ok) console.log(`✓ Worktree restaurado a base: ${git(worktree, 'log', '-1', '--oneline', base).salida || base}`);
+	const ok = reset.ok && clean.ok;
+	if (ok) console.log(`✓ Worktree restaurado a base: ${git(worktree, 'log', '-1', '--oneline', base).salida || base}`);
 	else console.error(`✗ Error al restaurar worktree en ${worktree}: ${reset.salida} ${clean.salida}`);
+	return ok;
 }
 
 /** Removes the worktrees and the branches of the parallel roles that were left. */
@@ -56,15 +58,17 @@ function quitarParalelos(config: Config, worktree: string): void {
 	}
 }
 
-function abortar(config: Config, hard: boolean): void {
+/** The exit code: 1 when the worktree could not be restored; the rest is cleaned all the same. */
+function abortar(config: Config, hard: boolean): number {
 	const worktree = rutaDeCheckout(config, config.paths.worktree);
 	const tmps = [worktree, rutaDeCheckout(config, config.paths.mainCheckout)].map((dir) => join(dir, config.paths.tmp));
 
+	let codigo = 0;
 	console.log('\n--- bdd-pipeline abort / reset ---');
 	if (existsSync(worktree)) {
 		const base = commitBase(config, worktree, tmps);
-		if (base) restaurar(worktree, base);
-		else console.log('! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.');
+		if (!base) console.log('! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.');
+		else if (!restaurar(worktree, base)) codigo = 1;
 		quitarParalelos(config, worktree);
 	} else {
 		console.log(`! El worktree en ${worktree} no existe.`);
@@ -78,9 +82,18 @@ function abortar(config: Config, hard: boolean): void {
 			: "✓ paquete-actual preservado. Podés relanzar la implementación desde core con 'bdd-pipeline next'."
 	);
 	console.log('----------------------------------\n');
+	return codigo;
 }
 
+const USO = `uso: bdd-pipeline abort [--hard]
+  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.
+  --hard  además borra paquete-actual: abandona la feature`;
+
 export function main(args: string[]): number {
+	if (args.includes('-h') || args.includes('--help')) {
+		console.log(USO);
+		return 0;
+	}
 	let config: Config;
 	try {
 		config = cargarConfig(encontrarConfig(process.cwd()));
@@ -88,6 +101,5 @@ export function main(args: string[]): number {
 		console.error(`bdd-pipeline abort: ${(error as Error).message}`);
 		return 1;
 	}
-	abortar(config, args.includes('--hard') || args.includes('-h'));
-	return 0;
+	return abortar(config, args.includes('--hard'));
 }
