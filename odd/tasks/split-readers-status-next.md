@@ -9,7 +9,7 @@ Delivery: local commits, one per task; merge and push need the user's OK. Runner
 - [x] T1 S1 inline: measure the mutants of the four functions and cover the survivors.
 - [x] T2 S1 inline: split `enmascararTiposTs` and `mascaraDeCodigo`.
 - [x] T3 S1 inline: split `datosDeStatus`.
-- [ ] T4 S1 inline: split `calcularNext`.
+- [x] T4 S1 inline: split `calcularNext`.
 - [ ] T5 S1 independent verification (the verdicts of `mutate`, and what `next` and `status` give to other projects and to MCP: item 3).
 
 ## Log

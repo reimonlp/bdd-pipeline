@@ -313,10 +313,12 @@ function deEspecificacion(rol: string, paquete: string, preambulo: string | unde
 
 const COMO_EMPEZAR = 'bdd-pipeline start <feature> "<pedido>"';
 
+const sinFeature = (que: string): DatosDeNext => ({ accion: 'sin-feature', salteados: [], roles: [], mensaje: `No hay feature en ${que}: el ${config.roles.specification[0]} arranca una nueva con ${COMO_EMPEZAR}.` });
+
 /** The next specification role of the main checkout's package; once specified, its chain waits for the worktree's feature. */
 function siguienteDelPrincipal(anotado: string, enImplementacion: string | undefined): DatosDeNext {
 	const paquete = leer(join(PRINCIPAL, anotado));
-	if (!paquete) return { accion: 'sin-feature', salteados: [], roles: [], mensaje: `No hay feature en especificación: el ${config.roles.specification[0]} arranca una nueva con ${COMO_EMPEZAR}.` };
+	if (!paquete) return sinFeature('especificación');
 	const pendiente = pendienteDeEspecificacion(paquete, paquete !== enImplementacion);
 	if (pendiente) return deEspecificacion(pendiente.rol, paquete, pendiente.preambulo);
 	const feature = basename(paquete, '.md');
@@ -366,113 +368,183 @@ function saltear(rol: string): string | undefined {
 	return r.status === 0 ? undefined : (r.stderr || r.stdout).trim().split('\n')[0];
 }
 
-/** `next`'s decision for the project of `c` (spec «next»): what it would print, as data. It writes what `next` writes (the estimate, the feature base, the worktree's pointer) and, with `autoSkip`, runs `skip`. */
-export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeNext {
-	iniciar(c);
-	escalado = opciones.opus === true;
-	const { implementation: IMPLEMENTACION } = config.roles;
+/** The specified feature reaches the worktree when its first implementation role is given (spec «next: it starts the implementation»). */
+function anotarEnElWorktree(paquete: string): string {
 	const anotado = join(config.paths.tmp, 'paquete-actual');
-	const enImplementacion = leer(join(WORKTREE, anotado));
-	// --especificacion: the main checkout's feature, specified while the worktree implements another one.
-	if (opciones.especificacion) return siguienteDelPrincipal(anotado, enImplementacion);
-	const paquete = enImplementacion ?? leer(join(PRINCIPAL, anotado));
-	if (!paquete) return { accion: 'sin-feature', salteados: [], roles: [], mensaje: `No hay feature en curso: el ${config.roles.specification[0]} arranca una nueva con ${COMO_EMPEZAR}.` };
-	const feature = basename(paquete, '.md');
-	const deEspec = pendienteDeEspecificacion(paquete, enImplementacion === undefined);
-	if (deEspec) return deEspecificacion(deEspec.rol, paquete, deEspec.preambulo);
-	const datos: DatosDeNext = { accion: 'rol', feature, paquete, salteados: [], roles: [] };
-	// The specified feature reaches the worktree when its first implementation role is given (spec «next: it starts the implementation»).
-	if (enImplementacion === undefined) {
-		mkdirSync(join(WORKTREE, config.paths.tmp), { recursive: true });
-		writeFileSync(join(WORKTREE, anotado), `${paquete}\n`);
-		datos.anotado = `Anoté ${paquete} en ${anotado} del worktree.`;
-	}
+	mkdirSync(join(WORKTREE, config.paths.tmp), { recursive: true });
+	writeFileSync(join(WORKTREE, anotado), `${paquete}\n`);
+	return `Anoté ${paquete} en ${anotado} del worktree.`;
+}
+
+/** The feature in implementation: its chain, and what it changed since its base, which the prompts and the skip rules look at. */
+interface Marcha {
+	feature: string;
+	paquete: string;
+	textoPaquete: string | undefined;
+	cadena: Cadena;
+	lineasCambiadas: number;
+	archivosCambiados: string[];
+	diffStat: string;
+}
+
+function marchaDe(paquete: string): Marcha {
 	const base = baseDeLaFeature(paquete);
-	const textoPaquete = leer(join(PRINCIPAL, paquete));
-	let cadena = cadenaDe(paquete, base);
-	const numstatCrudo = spawnSync('git', ['-C', WORKTREE, 'diff', '--numstat', '-z', base, 'HEAD'], {
+	const numstat = spawnSync('git', ['-C', WORKTREE, 'diff', '--numstat', '-z', base, 'HEAD'], {
 		encoding: 'utf8',
 		maxBuffer: 64 * 1024 * 1024
 	}).stdout ?? '';
-	const { lineas: numstat, archivos: archivosCambiados } = analizarNumstatZ(numstatCrudo);
-	const diffStat = git(WORKTREE, 'diff', '--stat', base, 'HEAD');
+	const { lineas, archivos } = analizarNumstatZ(numstat);
+	return {
+		feature: basename(paquete, '.md'),
+		paquete,
+		textoPaquete: leer(join(PRINCIPAL, paquete)),
+		cadena: cadenaDe(paquete, base),
+		lineasCambiadas: lineas,
+		archivosCambiados: archivos,
+		diffStat: git(WORKTREE, 'diff', '--stat', base, 'HEAD')
+	};
+}
 
-	if (opciones.autoSkip) {
-		while (cadena.siguiente && cadena.pendiente(cadena.siguiente)) {
-			const actual = cadena.siguiente;
-			const grupoActual = grupoParaleloDe(config, actual);
-			const hayRamaParalela = grupoActual ? grupoActual.filter(cadena.pendiente).some((r) => existeRamaParalela(WORKTREE, config, r)) : false;
-			if (hayRamaParalela) break;
-			const salto = evaluarSalto(config, actual, textoPaquete, archivosCambiados, numstat);
-			// A role still pending after its skip did not get skipped: stop rather than skip it again forever.
-			if (!salto.saltear || datos.salteados.some((s) => s.rol === actual)) break;
-			const motivo = saltear(actual);
-			if (motivo !== undefined) {
-				datos.sinSaltear = { rol: actual, motivo };
-				break;
-			}
-			datos.salteados.push({ rol: actual, motivo: salto.motivo });
-			// Skip leaves an empty commit, so diff stats and changed files are unchanged.
-			cadena = cadenaDe(paquete, base);
+const saltoDe = (marcha: Marcha, rol: string) => evaluarSalto(config, rol, marcha.textoPaquete, marcha.archivosCambiados, marcha.lineasCambiadas);
+
+/** The next role when `--auto-skip` can try to skip it: pending, with a rule that lets it, and no branch open in its parallel group. */
+function salteable(marcha: Marcha): { rol: string; motivo: string } | undefined {
+	const { cadena } = marcha;
+	const rol = cadena.siguiente;
+	if (!rol || !cadena.pendiente(rol)) return undefined;
+	const grupo = grupoParaleloDe(config, rol) ?? [];
+	if (grupo.filter(cadena.pendiente).some((r) => existeRamaParalela(WORKTREE, config, r))) return undefined;
+	const salto = saltoDe(marcha, rol);
+	return salto.saltear ? { rol, motivo: salto.motivo } : undefined;
+}
+
+/** `--auto-skip`: skips the next role while it can, leaving in `datos` the skipped ones and the one whose skip failed. */
+function saltearSeguidos(marcha: Marcha, datos: DatosDeNext): void {
+	for (let salto = salteable(marcha); salto; salto = salteable(marcha)) {
+		const { rol } = salto;
+		// A role still pending after its skip did not get skipped: stop rather than skip it again forever.
+		if (datos.salteados.some((s) => s.rol === rol)) return;
+		const motivo = saltear(rol);
+		if (motivo !== undefined) {
+			datos.sinSaltear = { rol, motivo };
+			return;
 		}
+		datos.salteados.push(salto);
+		// Skip leaves an empty commit, so diff stats and changed files are unchanged.
+		marcha.cadena = cadenaDe(marcha.paquete, marcha.cadena.base);
 	}
+}
 
-	const siguiente = cadena.siguiente;
+/** The commit messages of the roles that hand theirs to `rol`. */
+function traspasoDe({ mensajes }: Cadena, rol: string): string[] {
+	return (config.roles.handoff[rol] ?? []).flatMap((r) => (mensajes.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
+}
+
+/** The `SALTEAR:` line of a role whose rule lets it be skipped, unless `--auto-skip` just failed to. */
+function lineaDeSalto(marcha: Marcha, datos: DatosDeNext, rol: string): { saltear?: string } {
+	const salto = saltoDe(marcha, rol);
+	if (!salto.saltear || datos.sinSaltear?.rol === rol) return {};
+	return { saltear: `SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.` };
+}
+
+/** The pending roles of a parallel group, each judged by the commit of its own branch before `merge`. */
+interface EnParalelo {
+	pendientes: string[];
+	/** The ones without a green gate there, done or not. */
+	faltan: string[];
+	commitDe: (rol: string) => string | undefined;
+}
+
+function enParaleloDe({ base, pendiente }: Cadena, grupo: string[]): EnParalelo {
+	const pendientes = grupo.filter(pendiente);
+	const commits = new Map(pendientes.map((r) => [r, commitEnRamaParalela(WORKTREE, config, r, base)?.completo]));
+	const commitDe = (r: string) => commits.get(r);
+	const verde = (r: string) => juicioDelGate(join(worktreeParalelo(WORKTREE, r), config.paths.tmp), r, commitDe(r)).verde;
+	return { pendientes, faltan: pendientes.filter((r) => !verde(r)), commitDe };
+}
+
+/** A role of the group with the prompt that sends it to its own worktree and branch. */
+function rolEnParalelo(marcha: Marcha, datos: DatosDeNext, { commitDe }: EnParalelo, rol: string): RolDeNext {
+	const traspaso = traspasoDe(marcha.cadena, rol);
+	const texto = prompt(rol, marcha.feature, marcha.paquete, traspaso, marcha.diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol));
+	return { rol, prompt: texto, traspaso, ...(commitDe(rol) ? {} : lineaDeSalto(marcha, datos, rol)) };
+}
+
+/** What `next` gives of a parallel group: its merge, its roles that are left, or undefined when only one is left and it has no branch, so it goes as any other. */
+function delGrupo(marcha: Marcha, datos: DatosDeNext, grupo: string[]): DatosDeNext | undefined {
+	const paralelo = enParaleloDe(marcha.cadena, grupo);
+	const { pendientes, faltan } = paralelo;
+	if (faltan.length === 0) {
+		return { ...datos, accion: 'merge', mensaje: `SIGUIENTE: merge — terminaron ${pendientes.join(', ')} en paralelo. Correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE} (${config.branches.worktree}).` };
+	}
+	const { implementation: IMPLEMENTACION } = config.roles;
+	const despues = IMPLEMENTACION.slice(Math.max(...grupo.map((r) => IMPLEMENTACION.indexOf(r))) + 1);
+	const hechos = faltan.filter((r) => paralelo.commitDe(r) !== undefined);
+	// A done role without a green gate goes again, in its own worktree; alone when nobody else is left to start.
+	const [noVerde] = hechos;
+	const preambulo = noVerde && preambuloDelGate(noVerde, paralelo.commitDe(noVerde), worktreeParalelo(WORKTREE, noVerde));
+	if (hechos.length === faltan.length) {
+		return { ...datos, preambulo, estimado: estimacion(noVerde, [...faltan, ...despues], marcha.paquete), roles: [rolEnParalelo(marcha, datos, paralelo, noVerde)] };
+	}
+	if (pendientes.length === 1 && !existeRamaParalela(WORKTREE, config, pendientes[0])) return undefined;
+	return {
+		...datos,
+		accion: 'paralelo',
+		...(preambulo ? { preambulo } : {}),
+		estimado: estimacion(faltan[0], [...faltan.slice(1), ...despues], marcha.paquete),
+		roles: faltan.map((r) => rolEnParalelo(marcha, datos, paralelo, r)),
+		mensaje: `Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`
+	};
+}
+
+/** The next role in the shared worktree, pending or given again because its commit has no green gate. */
+function unRol(marcha: Marcha, datos: DatosDeNext, rol: string): DatosDeNext {
+	const { cadena, feature, paquete, diffStat } = marcha;
+	const { implementation: IMPLEMENTACION } = config.roles;
+	const pendiente = cadena.pendiente(rol);
+	const preambulo = pendiente ? undefined : preambuloDelGate(rol, cadena.commitDe(rol), WORKTREE);
+	const traspaso = traspasoDe(cadena, rol);
+	return {
+		...datos,
+		...(preambulo ? { preambulo } : {}),
+		estimado: estimacion(rol, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(rol) + 1), paquete),
+		roles: [{ rol, prompt: prompt(rol, feature, paquete, traspaso, diffStat), traspaso, ...(pendiente ? lineaDeSalto(marcha, datos, rol) : {}) }]
+	};
+}
+
+/** The next role of the implementation chain, or the sync when it ended. */
+function deImplementacion(marcha: Marcha, datos: DatosDeNext): DatosDeNext {
+	const { cadena, feature } = marcha;
+	const { implementation: IMPLEMENTACION } = config.roles;
+	const { siguiente } = cadena;
 	if (!siguiente) {
 		const { integration, worktree } = config.branches;
 		return { ...datos, accion: 'sync', mensaje: `SIGUIENTE: sync — ${IMPLEMENTACION.at(-1)} terminó ${feature}: merge de ${worktree} en ${integration}, merge de ${integration} en el worktree, ${config.prompts.closing}.` };
 	}
 	if (siguiente === IMPLEMENTACION[0] && !cadena.mensajes.size) datos.aprobacion = `(Si la especificación no se aprobó todavía, mostrarla al usuario antes de lanzar al ${siguiente}.)`;
-	const traspasoDe = (rol: string) =>
-		(config.roles.handoff[rol] ?? [])
-			.filter((r) => cadena.mensajes.has(r))
-			.flatMap((r) => (cadena.mensajes.get(r) ?? []).map((m) => `--- ${r} ---\n${m}`));
-	const lineaDeSalto = (rol: string) => {
-		const salto = evaluarSalto(config, rol, textoPaquete, archivosCambiados, numstat);
-		if (!salto.saltear || datos.sinSaltear?.rol === rol) return {};
-		return { saltear: `SALTEAR: ${rol} — ${salto.motivo}. Correr \`cd ${WORKTREE} && ${comandoDeSalto(config)} ${rol}\`: si da 0, volver a pedir el siguiente; si no, lanzar el rol.` };
-	};
-
 	const grupo = cadena.pendiente(siguiente) ? grupoParaleloDe(config, siguiente) : undefined;
-	if (grupo) {
-		const pendientesDelGrupo = grupo.filter(cadena.pendiente);
-		const enParalelo = new Map(pendientesDelGrupo.map((r) => [r, commitEnRamaParalela(WORKTREE, config, r, base)]));
-		const verdeEnParalelo = (r: string) => juicioDelGate(join(worktreeParalelo(WORKTREE, r), config.paths.tmp), r, enParalelo.get(r)?.completo).verde;
-		const faltanEnParalelo = pendientesDelGrupo.filter((r) => !verdeEnParalelo(r));
-		const hayRama = pendientesDelGrupo.some((r) => existeRamaParalela(WORKTREE, config, r));
-		const indiceUltimo = Math.max(...grupo.map((r) => IMPLEMENTACION.indexOf(r)));
-		const despues = IMPLEMENTACION.slice(indiceUltimo + 1);
-		if (pendientesDelGrupo.length > 0 && faltanEnParalelo.length === 0) {
-			return { ...datos, accion: 'merge', mensaje: `SIGUIENTE: merge — terminaron ${pendientesDelGrupo.join(', ')} en paralelo. Correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE} (${config.branches.worktree}).` };
-		}
-		// The parallel commits are judged before merge: a done role without a green gate goes again, in its own worktree.
-		const noVerde = faltanEnParalelo.find((r) => enParalelo.get(r) !== undefined);
-		const preambulo = noVerde ? preambuloDelGate(noVerde, enParalelo.get(noVerde)?.completo, worktreeParalelo(WORKTREE, noVerde)) : undefined;
-		const rolParalelo = (rol: string): RolDeNext => ({ rol, prompt: prompt(rol, feature, paquete, traspasoDe(rol), diffStat, worktreeParalelo(WORKTREE, rol), ramaParalela(config, rol)), traspaso: traspasoDe(rol), ...(enParalelo.get(rol) ? {} : lineaDeSalto(rol)) });
-		if (noVerde && faltanEnParalelo.every((r) => enParalelo.get(r) !== undefined)) {
-			return { ...datos, preambulo, estimado: estimacion(noVerde, [...faltanEnParalelo, ...despues], paquete), roles: [rolParalelo(noVerde)] };
-		}
-		if (pendientesDelGrupo.length > 1 || hayRama) {
-			const siguen = [...faltanEnParalelo.slice(1), ...despues];
-			return {
-				...datos,
-				accion: 'paralelo',
-				...(preambulo ? { preambulo } : {}),
-				estimado: estimacion(faltanEnParalelo[0], siguen, paquete),
-				roles: faltanEnParalelo.map(rolParalelo),
-				mensaje: `Cuando terminen, correr \`bdd-pipeline merge\` para integrarlos en ${WORKTREE}.`
-			};
-		}
-	}
-
-	const preambulo = cadena.pendiente(siguiente) ? undefined : preambuloDelGate(siguiente, cadena.commitDe(siguiente), WORKTREE);
-	return {
-		...datos,
-		...(preambulo ? { preambulo } : {}),
-		estimado: estimacion(siguiente, IMPLEMENTACION.slice(IMPLEMENTACION.indexOf(siguiente) + 1), paquete),
-		roles: [{ rol: siguiente, prompt: prompt(siguiente, feature, paquete, traspasoDe(siguiente), diffStat), traspaso: traspasoDe(siguiente), ...(cadena.pendiente(siguiente) ? lineaDeSalto(siguiente) : {}) }]
-	};
+	return (grupo && delGrupo(marcha, datos, grupo)) ?? unRol(marcha, datos, siguiente);
 }
+
+/** `next`'s decision for the project of `c` (spec «next»): what it would print, as data. It writes what `next` writes (the estimate, the feature base, the worktree's pointer) and, with `autoSkip`, runs `skip`. */
+export function calcularNext(c: Config, opciones: OpcionesDeNext = {}): DatosDeNext {
+	iniciar(c);
+	escalado = opciones.opus === true;
+	const anotado = join(config.paths.tmp, 'paquete-actual');
+	const enImplementacion = leer(join(WORKTREE, anotado));
+	// --especificacion: the main checkout's feature, specified while the worktree implements another one.
+	if (opciones.especificacion) return siguienteDelPrincipal(anotado, enImplementacion);
+	const paquete = enImplementacion ?? leer(join(PRINCIPAL, anotado));
+	if (!paquete) return sinFeature('curso');
+	const deEspec = pendienteDeEspecificacion(paquete, enImplementacion === undefined);
+	if (deEspec) return deEspecificacion(deEspec.rol, paquete, deEspec.preambulo);
+	const datos: DatosDeNext = { accion: 'rol', feature: basename(paquete, '.md'), paquete, salteados: [], roles: [] };
+	if (enImplementacion === undefined) datos.anotado = anotarEnElWorktree(paquete);
+	const marcha = marchaDe(paquete);
+	if (opciones.autoSkip) saltearSeguidos(marcha, datos);
+	return deImplementacion(marcha, datos);
+}
+
 
 function textoDelEstimado(estimado: EstimadoDeNext): string {
 	return [estimado.estimado, ...(estimado.esperas ? [estimado.esperas] : []), estimado.seguir, estimado.aprendizajes, ''].join('\n');
