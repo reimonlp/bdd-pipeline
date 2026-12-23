@@ -388,39 +388,33 @@ function expandirPaso(rol: string, nombre: string, paquete: string | undefined):
 
 const MAX_PARALELOS_POR_ARCHIVO = 3;
 
+/** The groups of a step named on its own: each of its runs alone or, when the step declares `parallel: true`, a few at a time. */
+function gruposDelPaso(rol: string, nombre: string, paquete: string | undefined): Paso[][] {
+	const pasos = expandirPaso(rol, nombre, paquete);
+	const definicion = config.gate.steps[nombre];
+	const juntos = (definicion.kind === 'perChangedFile' || definicion.kind === 'perPackageFeature') && definicion.parallel ? MAX_PARALELOS_POR_ARCHIVO : 1;
+	const grupos: Paso[][] = [];
+	for (let i = 0; i < pasos.length; i += juntos) grupos.push(pasos.slice(i, i + juntos));
+	return grupos;
+}
+
+/** The steps that have to pass for the role to be skipped, when the commit under gate skips it. */
+function extrasDelSalto(rol: string): string[] {
+	const extras = config.roles.skippable?.[rol]?.whenStepsPass ?? [];
+	return extras.length > 0 && ultimoMensajeCommit().split('\n').includes(MARCA_DE_SALTO) ? extras : [];
+}
+
 /** Step groups in order: a string entry runs sequentially unless the step declares `parallel: true`; an array entry runs concurrently. */
 function gruposDePasos(rol: string): Paso[][] {
 	const paquete = paqueteActual();
-	const grupos: Paso[][] = [];
 	const configurados = config.gate.roles[rol].steps;
-	const yaEnGate = new Set(configurados.flatMap((e) => (Array.isArray(e) ? e : [e])));
-	const agregar = (nombre: string) => {
-		const definicion = config.gate.steps[nombre];
-		const expandidos = expandirPaso(rol, nombre, paquete);
-		const esParalelo = (definicion?.kind === 'perChangedFile' || definicion?.kind === 'perPackageFeature') && definicion.parallel === true;
-		if (esParalelo && expandidos.length > 1) {
-			for (let i = 0; i < expandidos.length; i += MAX_PARALELOS_POR_ARCHIVO) {
-				grupos.push(expandidos.slice(i, i + MAX_PARALELOS_POR_ARCHIVO));
-			}
-		} else {
-			for (const paso of expandidos) grupos.push([paso]);
-		}
-	};
-	const extrasDeSalto = config.roles.skippable?.[rol]?.whenStepsPass ?? [];
-	if (extrasDeSalto.length > 0 && ultimoMensajeCommit().split('\n').includes(MARCA_DE_SALTO)) {
-		for (const nombre of extrasDeSalto) {
-			if (!yaEnGate.has(nombre)) agregar(nombre);
-		}
-	}
-	for (const entrada of configurados) {
-		if (Array.isArray(entrada)) {
-			const paralelo = entrada.flatMap((nombre) => expandirPaso(rol, nombre, paquete));
-			if (paralelo.length > 0) grupos.push(paralelo);
-		} else {
-			agregar(entrada);
-		}
-	}
-	return grupos;
+	const yaEnGate = new Set(configurados.flatMap((entrada) => entrada));
+	const extras = extrasDelSalto(rol).filter((nombre) => !yaEnGate.has(nombre));
+	return [...extras, ...configurados].flatMap((entrada) => {
+		if (!Array.isArray(entrada)) return gruposDelPaso(rol, entrada, paquete);
+		const juntos = entrada.flatMap((nombre) => expandirPaso(rol, nombre, paquete));
+		return juntos.length > 0 ? [juntos] : [];
+	});
 }
 
 export function paqueteActual(): string | undefined {
