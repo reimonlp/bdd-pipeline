@@ -15,14 +15,34 @@ export interface OpcionesVitestWorker {
 	singleWorker?: boolean;
 }
 
+interface PedidoDeCorrida {
+	tipo: 'correr';
+	id: number;
+	archivoAbs: string;
+	filtros?: string[];
+	excluir?: string[];
+	nombreTest?: string;
+}
+
+interface Resultado {
+	tipo: 'resultado';
+	id: number;
+	ok: boolean;
+	/** No test was left to run. */
+	vacio?: boolean;
+	fallidoArchivo?: string;
+	fallidoTest?: string;
+	duracionMs: number;
+}
+
 export type MensajeAlWorker =
 	| { tipo: 'init'; opciones: OpcionesVitestWorker; objetivos: string[] }
-	| { tipo: 'correr'; id: number; archivoAbs: string; filtros?: string[]; excluir?: string[]; nombreTest?: string }
+	| PedidoDeCorrida
 	| { tipo: 'cerrar' };
 
 export type RespuestaDelWorker =
 	| { tipo: 'listo'; relacionados: Record<string, string[]> }
-	| { tipo: 'resultado'; id: number; ok: boolean; vacio?: boolean; fallidoArchivo?: string; fallidoTest?: string; duracionMs: number }
+	| Resultado
 	| { tipo: 'error'; id?: number; mensaje: string };
 
 interface TestCaseLike {
@@ -41,6 +61,11 @@ interface TestSpecificationLike {
 	moduleId: string;
 }
 
+interface CorridaDeVitest {
+	testModules: TestModuleLike[];
+	unhandledErrors: unknown[];
+}
+
 interface VitestLike {
 	config: { related?: string[] };
 	standalone(): Promise<void>;
@@ -50,7 +75,7 @@ interface VitestLike {
 	invalidateFile(filepath: string): void;
 	setGlobalTestNamePattern?(pattern: RegExp): void;
 	resetGlobalTestNamePattern?(): void;
-	runTestSpecifications(specs: TestSpecificationLike[]): Promise<{ testModules: TestModuleLike[]; unhandledErrors: unknown[] }>;
+	runTestSpecifications(specs: TestSpecificationLike[]): Promise<CorridaDeVitest>;
 	close(): Promise<void>;
 }
 
@@ -134,60 +159,53 @@ function primerTestFallido(modulo: TestModuleLike | undefined): string | undefin
 	return undefined;
 }
 
-async function correr(id: number, archivoAbs: string, filtros?: string[], excluir?: string[], nombreTest?: string): Promise<void> {
+/** The file mutated before this one is back to its original on disk, but Vite still has the last mutant. */
+function olvidarMutantes(v: VitestLike, archivoAbs: string): void {
+	if (ultimoArchivo) v.invalidateFile(ultimoArchivo);
+	ultimoArchivo = archivoAbs;
+	v.invalidateFile(archivoAbs);
+}
+
+/** The specs of the files in `filtros`, or of all without them, but the ones in `excluir`. */
+async function elegirSpecs(v: VitestLike, filtros: string[] = [], excluir: string[] = []): Promise<TestSpecificationLike[]> {
+	let specs = filtros.length > 0 ? filtros.flatMap((f) => specsPorRuta.get(f) ?? []) : todosSpecs;
+	if (specs.length === 0 && filtros.length > 0) specs = await v.globTestSpecifications(filtros);
+	const excluidos = new Set(excluir);
+	return specs.filter((s) => !excluidos.has(relative(process.cwd(), s.moduleId)));
+}
+
+/** Runs the specs; with `nombreTest`, only the tests with that name. */
+async function correrSpecs(v: VitestLike, specs: TestSpecificationLike[], nombreTest: string | undefined): Promise<CorridaDeVitest> {
+	// Phase-0 test-case filter: Vitest matches testNamePattern against space-joined task names (without ' > ').
+	if (nombreTest && v.setGlobalTestNamePattern) v.setGlobalTestNamePattern(new RegExp(`${escaparRegex(nombreTest.replace(/ > /g, ' '))}$`));
+	else v.resetGlobalTestNamePattern?.();
+	try {
+		return await v.runTestSpecifications(specs);
+	} finally {
+		if (nombreTest) v.resetGlobalTestNamePattern?.();
+	}
+}
+
+/** Whether the run passed and, if a module failed, which one and its first failed test. It leaves the exit code clean for the next run. */
+function juzgar({ testModules, unhandledErrors }: CorridaDeVitest): Pick<Resultado, 'ok' | 'fallidoArchivo' | 'fallidoTest'> {
+	const corridos = testModules.filter((m) => !deAntes.has(m));
+	for (const m of corridos) deAntes.add(m);
+	const fallido = corridos.find((m) => m.state() === 'failed' || m.errors().length > 0);
+	const ok = fallido === undefined && unhandledErrors.length === 0 && !process.exitCode;
+	process.exitCode = 0;
+	return { ok, fallidoArchivo: fallido && relative(process.cwd(), fallido.moduleId), fallidoTest: primerTestFallido(fallido) };
+}
+
+async function correr({ id, archivoAbs, filtros, excluir, nombreTest }: PedidoDeCorrida): Promise<void> {
 	if (!vitest) {
 		enviar({ tipo: 'error', id, mensaje: 'worker de vitest no inicializado' });
 		return;
 	}
 	const inicio = Date.now();
-	const cwd = process.cwd();
-	// The file mutated before this one is back to its original on disk, but Vite still has the last mutant.
-	if (ultimoArchivo) vitest.invalidateFile(ultimoArchivo);
-	ultimoArchivo = archivoAbs;
-	vitest.invalidateFile(archivoAbs);
-
-	let specs: TestSpecificationLike[];
-	if (filtros && filtros.length > 0) {
-		specs = filtros.flatMap((f) => specsPorRuta.get(f) ?? []);
-		if (specs.length === 0) specs = await vitest.globTestSpecifications(filtros);
-	} else {
-		specs = todosSpecs;
-	}
-	if (excluir && excluir.length > 0) {
-		const excluidos = new Set(excluir);
-		specs = specs.filter((s) => !excluidos.has(relative(cwd, s.moduleId)));
-	}
-	if (specs.length === 0) {
-		enviar({ tipo: 'resultado', id, ok: true, vacio: true, duracionMs: Date.now() - inicio });
-		return;
-	}
-
-	// Phase-0 test-case filter: Vitest matches testNamePattern against space-joined task names (without ' > ').
-	if (nombreTest && vitest.setGlobalTestNamePattern) {
-		vitest.setGlobalTestNamePattern(new RegExp(`${escaparRegex(nombreTest.replace(/ > /g, ' '))}$`));
-	} else {
-		vitest.resetGlobalTestNamePattern?.();
-	}
-
-	let res: { testModules: TestModuleLike[]; unhandledErrors: unknown[] };
-	try {
-		res = await vitest.runTestSpecifications(specs);
-	} finally {
-		if (nombreTest) vitest.resetGlobalTestNamePattern?.();
-	}
-	const corridos = res.testModules.filter((m) => !deAntes.has(m));
-	for (const m of corridos) deAntes.add(m);
-	const fallido = corridos.find((m) => m.state() === 'failed' || m.errors().length > 0);
-	const fallo = fallido !== undefined || res.unhandledErrors.length > 0 || (process.exitCode !== undefined && process.exitCode !== 0);
-	process.exitCode = 0;
-	enviar({
-		tipo: 'resultado',
-		id,
-		ok: !fallo,
-		fallidoArchivo: fallido ? relative(cwd, fallido.moduleId) : undefined,
-		fallidoTest: primerTestFallido(fallido),
-		duracionMs: Date.now() - inicio
-	});
+	olvidarMutantes(vitest, archivoAbs);
+	const specs = await elegirSpecs(vitest, filtros, excluir);
+	const resultado = specs.length === 0 ? { ok: true, vacio: true } : juzgar(await correrSpecs(vitest, specs, nombreTest));
+	enviar({ tipo: 'resultado', id, ...resultado, duracionMs: Date.now() - inicio });
 }
 
 // `mutate` died without closing this worker (a SIGKILL): it ends with every process it started, also one that loops on a mutant.
@@ -196,7 +214,7 @@ process.on('disconnect', () => process.kill(-process.pid, 'SIGKILL'));
 process.on('message', async (msg: MensajeAlWorker) => {
 	try {
 		if (msg.tipo === 'init') await iniciar(msg.opciones, msg.objetivos);
-		else if (msg.tipo === 'correr') await correr(msg.id, msg.archivoAbs, msg.filtros, msg.excluir, msg.nombreTest);
+		else if (msg.tipo === 'correr') await correr(msg);
 		else if (msg.tipo === 'cerrar') {
 			await vitest?.close();
 			process.exit(0);
