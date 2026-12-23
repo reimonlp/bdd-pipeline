@@ -74,64 +74,188 @@ const ANTES_DE_REGEX = new Set('(,=:[!&|?{};+-*%<>~^'.split(''));
 const PALABRAS_ANTES_DE_REGEX = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 const DESPUES_DE_GENERICO = new Set('(),;{}[]|&=?:\.>'.split(''));
 
+/** A line that is only types: an `import`, the start of a `type` or an `interface`, the next member of a union. */
+const LINEAS_DE_TIPOS = [
+	/^\s*import\s+(?!\()/,
+	/^\s*(?:export\s+)?(?:type\s+[A-Za-z_$][\w$]*(?:\s*<[^>]*>)?\s*=|interface\s+[A-Za-z_$][\w$]*\b)/,
+	/^\s*\|(?!\|)/
+];
+/** What each bracket other than `<>` adds to the depth. */
+const PASO_DE_CORCHETE: Partial<Record<string, number>> = { '(': 1, '{': 1, '[': 1, ')': -1, '}': -1, ']': -1 };
+/** What a list of types never has outside its brackets: with it, the `<` was a comparison. */
+const CORTA_GENERICO = /^(?:;|&&|\|\||==|!=)/;
+
+/** Whether the character at `p` is a `<` right after a name, as the one of a generic is. */
+function abreGenerico(codigo: string, p: number, inicioLinea: number): boolean {
+	return codigo[p] === '<' && codigo[p + 1] !== '=' && p > inicioLinea && /[A-Za-z0-9_$]/.test(codigo[p - 1]);
+}
+
+/** What the character at `j` adds to the depth of `<>`; the `>` of an arrow closes nothing. */
+function pasoDeAngulo(codigo: string, j: number): number {
+	if (codigo[j] === '<') return 1;
+	return codigo[j] === '>' && codigo[j - 1] !== '=' ? -1 : 0;
+}
+
+/** The position after the `>` that closes the `<` at `p`; undefined when the line has none, or what is between is not a list of types. */
+function finDeGenerico(codigo: string, esCodigo: boolean[], p: number, finLinea: number): number | undefined {
+	let angulos = 1;
+	let otros = 0;
+	for (let j = p + 1; j < finLinea; j++) {
+		if (!esCodigo[j]) continue;
+		angulos += pasoDeAngulo(codigo, j);
+		if (angulos === 0) return otros === 0 && j > p + 1 ? j + 1 : undefined;
+		otros += PASO_DE_CORCHETE[codigo[j]] ?? 0;
+		if (otros < 0 || (otros === 0 && CORTA_GENERICO.test(codigo.slice(j, j + 2)))) return undefined;
+	}
+	return undefined;
+}
+
+/** Whether what follows a `<...>` that ends at `fin` can follow a generic: the end of the line or one of `DESPUES_DE_GENERICO`. */
+function sigueAGenerico(codigo: string, fin: number, finLinea: number): boolean {
+	let k = fin;
+	while (k < finLinea && (codigo[k] === ' ' || codigo[k] === '\t')) k++;
+	return k === finLinea || DESPUES_DE_GENERICO.has(codigo[k]);
+}
+
+/** Masks the generic `<...>` type lists of a line. */
+function enmascararGenericos(codigo: string, esCodigo: boolean[], inicio: number, finLinea: number): void {
+	for (let p = inicio; p < finLinea; p++) {
+		if (!esCodigo[p] || !abreGenerico(codigo, p, inicio)) continue;
+		const fin = finDeGenerico(codigo, esCodigo, p, finLinea);
+		if (fin === undefined || !sigueAGenerico(codigo, fin, finLinea)) continue;
+		esCodigo.fill(false, p, fin);
+		p = fin - 1;
+	}
+}
+
 /** Masks TypeScript type-only lines (`import`, `type`, `interface`, union continuations) and generic `<...>` type lists. */
 function enmascararTiposTs(codigo: string, esCodigo: boolean[]): void {
-	const lineas = codigo.split('\n');
 	let inicio = 0;
-	for (let li = 0; li < lineas.length; li++, inicio += lineas[li - 1].length + 1) {
-		const linea = lineas[li];
+	for (const linea of codigo.split('\n')) {
 		const finLinea = inicio + linea.length;
-		if (
-			/^\s*import\s+(?!\()/.test(linea) ||
-			/^\s*(?:export\s+)?(?:type\s+[A-Za-z_$][\w$]*(?:\s*<[^>]*>)?\s*=|interface\s+[A-Za-z_$][\w$]*\b)/.test(linea) ||
-			/^\s*\|(?!\|)/.test(linea)
-		) {
-			esCodigo.fill(false, inicio, finLinea);
-			continue;
+		if (LINEAS_DE_TIPOS.some((tipo) => tipo.test(linea))) esCodigo.fill(false, inicio, finLinea);
+		else enmascararGenericos(codigo, esCodigo, inicio, finLinea);
+		inicio = finLinea + 1;
+	}
+}
+
+/** Reads a JavaScript or TypeScript source token by token and marks which characters are code (see `mascaraDeCodigo`). */
+class LectorDeCodigo {
+	readonly esCodigo: boolean[];
+	private readonly codigo: string;
+	private i = 0;
+	private llaves = 0;
+	/** Each open template remembers the brace depth of its current `${` hole. */
+	private readonly plantillas: number[] = [];
+	/** The last character that is not space, and the word it ends if it ends one: they tell a regex from a division. */
+	private anterior = '';
+	private ultimaPalabra = '';
+
+	constructor(codigo: string) {
+		this.codigo = codigo;
+		this.esCodigo = new Array<boolean>(codigo.length).fill(true);
+	}
+
+	leer(): boolean[] {
+		while (this.i < this.codigo.length) this.leerToken(this.codigo[this.i]);
+		return this.esCodigo;
+	}
+
+	private leerToken(c: string): void {
+		if (c === '/') this.leerBarra();
+		else if (c === "'" || c === '"') this.leerCadena(c);
+		else if (c === '`') this.leerPlantilla();
+		else if (c === '}' && this.plantillas.at(-1) === this.llaves) {
+			this.plantillas.pop();
+			this.leerPlantilla();
+		} else if (/[A-Za-z_$]/.test(c)) this.leerPalabra();
+		else this.leerSigno(c);
+	}
+
+	/** What is from the current position to `hasta` is not code. */
+	private saltar(hasta: number): void {
+		this.esCodigo.fill(false, this.i, Math.min(hasta, this.codigo.length));
+		this.i = hasta;
+	}
+
+	/** As `saltar`, for a literal: a value, after which a `/` divides. */
+	private saltarLiteral(hasta: number, anterior: string): void {
+		this.saltar(hasta);
+		this.anterior = anterior;
+		this.ultimaPalabra = '';
+	}
+
+	/** A `/` opens a comment or a regex, or divides. */
+	private leerBarra(): void {
+		const siguiente = this.codigo[this.i + 1];
+		if (siguiente === '/') this.saltar(this.finDe('\n', this.i, 0));
+		else if (siguiente === '*') this.saltar(this.finDe('*/', this.i + 2, 2));
+		else if (this.abreRegex()) this.saltarLiteral(this.finDeRegex(), '/re');
+		else this.leerSigno('/');
+	}
+
+	/** The position `extra` characters after the start of the next `cierre`, or the end of the source. */
+	private finDe(cierre: string, desde: number, extra: number): number {
+		const fin = this.codigo.indexOf(cierre, desde);
+		return fin === -1 ? this.codigo.length : fin + extra;
+	}
+
+	private abreRegex(): boolean {
+		return this.anterior === '' || ANTES_DE_REGEX.has(this.anterior) || PALABRAS_ANTES_DE_REGEX.has(this.ultimaPalabra);
+	}
+
+	/** The position after the regex literal that starts here, flags included. */
+	private finDeRegex(): number {
+		const { codigo } = this;
+		let j = this.i + 1;
+		let clase = false;
+		while (j < codigo.length && codigo[j] !== '\n' && (clase || codigo[j] !== '/')) {
+			if (codigo[j] === '[') clase = true;
+			else if (codigo[j] === ']') clase = false;
+			j += codigo[j] === '\\' ? 2 : 1;
 		}
-		for (let p = inicio; p < finLinea; p++) {
-			if (!esCodigo[p] || codigo[p] !== '<' || codigo[p + 1] === '=' || (p > inicio && codigo[p - 1] === '<')) continue;
-			if (p === inicio || !/[A-Za-z0-9_$]/.test(codigo[p - 1])) continue;
-			let profAng = 1;
-			let profOtro = 0;
-			let invalido = false;
-			let j = p + 1;
-			while (j < finLinea && profAng > 0) {
-				if (esCodigo[j]) {
-					const ch = codigo[j];
-					const sig = codigo[j + 1];
-					if (ch === '<') profAng++;
-					else if (ch === '>') {
-						if (codigo[j - 1] !== '=') profAng--;
-					} else if (ch === '(' || ch === '{' || ch === '[') profOtro++;
-					else if (ch === ')' || ch === '}' || ch === ']') {
-						profOtro--;
-						if (profOtro < 0) {
-							invalido = true;
-							break;
-						}
-					} else if (
-						profOtro === 0 &&
-						(ch === ';' ||
-							(ch === '&' && sig === '&') ||
-							(ch === '|' && sig === '|') ||
-							(ch === '=' && sig === '=') ||
-							(ch === '!' && sig === '='))
-					) {
-						invalido = true;
-						break;
-					}
-				}
-				j++;
-			}
-			if (invalido || profAng !== 0 || profOtro !== 0 || j === p + 2) continue;
-			let k = j;
-			while (k < finLinea && (codigo[k] === ' ' || codigo[k] === '\t')) k++;
-			if (k === finLinea || DESPUES_DE_GENERICO.has(codigo[k])) {
-				esCodigo.fill(false, p, j);
-				p = j - 1;
-			}
+		return this.finDeLetras(j + 1, /[a-z]/i);
+	}
+
+	/** The first position from `desde` whose character is not one of `letras`. */
+	private finDeLetras(desde: number, letras: RegExp): number {
+		let j = desde;
+		while (j < this.codigo.length && letras.test(this.codigo[j])) j++;
+		return j;
+	}
+
+	private leerCadena(cierre: string): void {
+		const { codigo } = this;
+		let j = this.i + 1;
+		while (j < codigo.length && codigo[j] !== cierre && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
+		this.saltarLiteral(j + 1, cierre);
+	}
+
+	/** The text of a template, from the backtick or the `}` before it to its end or to its next `${` hole. */
+	private leerPlantilla(): void {
+		const { codigo } = this;
+		let j = this.i + 1;
+		while (j < codigo.length && codigo[j] !== '`' && !codigo.startsWith('${', j)) j += codigo[j] === '\\' ? 2 : 1;
+		const termina = codigo[j] === '`';
+		if (!termina) this.plantillas.push(this.llaves);
+		this.saltarLiteral(termina ? j + 1 : j + 2, '`');
+	}
+
+	private leerPalabra(): void {
+		const fin = this.finDeLetras(this.i + 1, /[A-Za-z0-9_$]/);
+		this.ultimaPalabra = this.codigo.slice(this.i, fin);
+		this.anterior = this.codigo[fin - 1];
+		this.i = fin;
+	}
+
+	private leerSigno(c: string): void {
+		if (c === '{') this.llaves++;
+		else if (c === '}') this.llaves--;
+		if (!/\s/.test(c)) {
+			this.anterior = c;
+			this.ultimaPalabra = '';
 		}
+		this.i++;
 	}
 }
 
@@ -140,90 +264,7 @@ function enmascararTiposTs(codigo: string, esCodigo: boolean[]): void {
  * constructs are not, so their contents are never mutated. The `${…}` holes of a template are code again.
  */
 export function mascaraDeCodigo(codigo: string): boolean[] {
-	const esCodigo = new Array<boolean>(codigo.length).fill(true);
-	// Each open template remembers the brace depth of its current `${` hole.
-	const plantillas: number[] = [];
-	let llaves = 0;
-	let anterior = '';
-	let ultimaPalabra = '';
-	const literal = (desde: number, hasta: number) => esCodigo.fill(false, desde, Math.min(hasta, codigo.length));
-	let i = 0;
-	const cerrarCadena = (cierre: string) => {
-		let j = i + 1;
-		while (j < codigo.length && codigo[j] !== cierre && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
-		return j + 1;
-	};
-	// The text of a template from `desde` to its end or to its next `${` hole.
-	const recorrerPlantilla = (desde: number) => {
-		let j = desde;
-		while (j < codigo.length && codigo[j] !== '`' && !(codigo[j] === '$' && codigo[j + 1] === '{')) j += codigo[j] === '\\' ? 2 : 1;
-		if (codigo[j] === '`') {
-			literal(desde, j + 1);
-			return j + 1;
-		}
-		literal(desde, j + 2);
-		plantillas.push(llaves);
-		return j + 2;
-	};
-	while (i < codigo.length) {
-		const c = codigo[i];
-		if (c === '/' && codigo[i + 1] === '/') {
-			const fin = codigo.indexOf('\n', i);
-			literal(i, fin === -1 ? codigo.length : fin);
-			i = fin === -1 ? codigo.length : fin;
-		} else if (c === '/' && codigo[i + 1] === '*') {
-			const fin = codigo.indexOf('*/', i + 2);
-			const hasta = fin === -1 ? codigo.length : fin + 2;
-			literal(i, hasta);
-			i = hasta;
-		} else if (c === "'" || c === '"') {
-			const hasta = cerrarCadena(c);
-			literal(i, hasta);
-			i = hasta;
-			anterior = c;
-			ultimaPalabra = '';
-		} else if (c === '`') {
-			literal(i, i + 1);
-			i = recorrerPlantilla(i + 1);
-			anterior = '`';
-			ultimaPalabra = '';
-		} else if (c === '/' && (anterior === '' || ANTES_DE_REGEX.has(anterior) || PALABRAS_ANTES_DE_REGEX.has(ultimaPalabra))) {
-			let j = i + 1;
-			let clase = false;
-			while (j < codigo.length && codigo[j] !== '\n' && (clase || codigo[j] !== '/')) {
-				if (codigo[j] === '\\') j++;
-				else if (codigo[j] === '[') clase = true;
-				else if (codigo[j] === ']') clase = false;
-				j++;
-			}
-			j++;
-			while (j < codigo.length && /[a-z]/i.test(codigo[j])) j++;
-			literal(i, j);
-			i = j;
-			anterior = '/re';
-			ultimaPalabra = '';
-		} else if (c === '}' && plantillas.length > 0 && plantillas[plantillas.length - 1] === llaves) {
-			plantillas.pop();
-			literal(i, i + 1);
-			i = recorrerPlantilla(i + 1);
-			anterior = '`';
-			ultimaPalabra = '';
-		} else if (/[A-Za-z_$]/.test(c)) {
-			let j = i + 1;
-			while (j < codigo.length && /[A-Za-z0-9_$]/.test(codigo[j])) j++;
-			ultimaPalabra = codigo.slice(i, j);
-			anterior = codigo[j - 1];
-			i = j;
-		} else {
-			if (c === '{') llaves++;
-			else if (c === '}') llaves--;
-			if (!/\s/.test(c)) {
-				anterior = c;
-				ultimaPalabra = '';
-			}
-			i++;
-		}
-	}
+	const esCodigo = new LectorDeCodigo(codigo).leer();
 	enmascararTiposTs(codigo, esCodigo);
 	return esCodigo;
 }
