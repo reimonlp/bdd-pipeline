@@ -143,7 +143,8 @@ export function main(): number {
 	for (const rol of roles) {
 		const wtRol = worktreeParalelo(worktree, rol);
 		consolidar(join(wtRol, config.paths.tmp), join(worktree, config.paths.tmp), rol);
-		if (existsSync(wtRol)) git(worktree, 'worktree', 'remove', '--force', wtRol);
+		// Also without its folder: until git forgets that worktree, it does not delete the branch checked out there.
+		git(worktree, 'worktree', 'remove', '--force', wtRol);
 		git(worktree, 'branch', '-d', ramaParalela(config, rol));
 	}
 	console.log(`MERGE: OK — integrados ${roles.join(', ')} en ${config.branches.worktree}`);

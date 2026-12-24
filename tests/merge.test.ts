@@ -342,6 +342,17 @@ describe('merge: what it says, and what it leaves', () => {
 		expect(existsSync(join(worktree, 'tmp'))).toBe(dejados.length > 0);
 	});
 
+	it('a role whose worktree folder was deleted by hand leaves neither its branch nor its worktree in git', () => {
+		const dirs = [listo('acceptance'), listo('ui')];
+		rmSync(dirs[0], { recursive: true });
+		expect(checkouts()).toEqual([principal, worktree, ...dirs]);
+		expect(merge()).toEqual(bien('acceptance, ui'));
+		expect(ramas()).toEqual(['v2', 'wt']);
+		expect(checkouts()).toEqual([principal, worktree]);
+		expect(readFileSync(join(worktree, 'src/acceptance.ts'), 'utf8')).toBe('acceptance\n');
+		expect(merge()).toEqual(no('no hay ramas paralelas para integrar'));
+	});
+
 	it('takes the first group that has something to merge, and leaves the others', () => {
 		configurar([['acceptance', 'ui'], ['cleaner', 'architect'], ['hardener', 'qa']]);
 		listo('architect');

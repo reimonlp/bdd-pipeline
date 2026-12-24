@@ -76,7 +76,7 @@ Skips a role with nothing to do, without launching a model: if its `roles.skippa
 <details id="cmd-merge">
 <summary><code>merge</code></summary>
 
-Integrates completed parallel role branches (`<branches.worktree>-<rol>`, configured in `roles.parallel`) into the shared worktree branch, consolidates each parallel worktree's `<tmp>/tiempos.jsonl` and green gate stamp, and removes the temporary worktrees and branches. On a merge conflict, aborts the merge, restores the shared worktree to its pre-merge commit, leaves the parallel worktrees intact and exits 1.
+Integrates completed parallel role branches (`<branches.worktree>-<rol>`, configured in `roles.parallel`) into the shared worktree branch, consolidates each parallel worktree's `<tmp>/tiempos.jsonl` and green gate stamp, and removes the temporary worktrees and branches, also when the folder of a worktree was deleted by hand. On a merge conflict, aborts the merge, restores the shared worktree to its pre-merge commit, leaves the parallel worktrees intact and exits 1.
 
 </details>
 
