@@ -97,7 +97,7 @@ The final sync of a feature (the mid-chain sync of a spec rework stays manual). 
 <details id="cmd-abort">
 <summary><code>abort [--hard] / reset</code></summary>
 
-Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
+Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). It also removes the worktrees and branches of the parallel roles (`roles.parallel`), with the commits they had not merged, also when the folder of a worktree was deleted by hand or moved without `git worktree move`, which git does not tell apart. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
 
 </details>
 

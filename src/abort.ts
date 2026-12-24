@@ -52,8 +52,8 @@ function restaurar(worktree: string, base: string): boolean {
 /** Removes the worktrees and the branches of the parallel roles that were left. */
 function quitarParalelos(config: Config, worktree: string): void {
 	for (const rol of (config.roles.parallel ?? []).flat()) {
-		const wtRol = worktreeParalelo(worktree, rol);
-		if (existsSync(wtRol)) git(worktree, 'worktree', 'remove', '--force', wtRol);
+		// Also without its folder: until git forgets that worktree, it does not delete the branch checked out there.
+		git(worktree, 'worktree', 'remove', '--force', worktreeParalelo(worktree, rol));
 		if (existeRamaParalela(worktree, config, rol)) git(worktree, 'branch', '-D', ramaParalela(config, rol));
 	}
 }
