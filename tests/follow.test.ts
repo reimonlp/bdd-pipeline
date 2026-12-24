@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, EJEMPLO, escribirConfig } from './apoyo.ts';
 
 const MINUTO_MS = 60_000;
@@ -123,14 +123,16 @@ describe('un seguimiento nuevo', () => {
 		expect(salida).toContain('qa: lleva 0 min');
 	});
 
-	it('borra el temporal de un seguimiento muerto y respeta el de uno vivo', async () => {
+	it.each([[[]], [['--continuar']]])('borra el temporal de un seguimiento muerto y respeta el de uno vivo %j', async (opciones) => {
 		const muerto = join(tmp, `seguimiento-qa.json.${spawnSync('true').pid}`);
 		const vivo = join(tmp, `seguimiento-qa.json.${process.pid}`);
 		const deOtroRol = join(tmp, `seguimiento-hardener.json.${spawnSync('true').pid}`);
 		for (const temporal of [muerto, vivo, deOtroRol]) writeFileSync(temporal, '{}');
-		// The follower writes its state before it cleans, and with --continuar it speaks after both.
-		expect(await seguir(['qa', '27', '--continuar'], (s) => s.includes('lleva'))).toContain('qa: lleva 0 min');
-		expect(existsSync(muerto)).toBe(false);
+		const proceso = spawn(process.execPath, [CLI, 'follow', 'qa', '27', ...opciones], { env: { ...process.env, HOME: home, BDD_PIPELINE_CONFIG: config } });
+		const cierre = new Promise((resolver) => proceso.on('close', resolver));
+		// It cleans after it writes its state: that the state is there does not say that it cleaned.
+		await vi.waitFor(() => expect(existsSync(muerto)).toBe(false), { timeout: 15_000, interval: 20 }).finally(() => proceso.kill());
+		await cierre;
 		expect(existsSync(vivo)).toBe(true);
 		expect(existsSync(deOtroRol)).toBe(true);
 	});
