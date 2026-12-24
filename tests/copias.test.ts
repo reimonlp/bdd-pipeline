@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -86,6 +87,36 @@ describe('copiasDelProyecto', () => {
 		expect(r.contenidos[2]).toEqual(r.contenidos[0]);
 		expect(Object.keys(r.contenidos[0])).toHaveLength(8);
 		expect(copiar(2).compartidos).toHaveLength(8);
+	});
+
+	it('where the file system does not link, each copy has its own files', () => {
+		poner('src/b.ts');
+		const { linkSync } = fs;
+		const pedidos: string[] = [];
+		fs.linkSync = (origen) => {
+			pedidos.push(String(origen));
+			throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+		};
+		syncBuiltinESMExports();
+		try {
+			const r = copiar(2);
+			expect(pedidos).toHaveLength(2);
+			expect(r.contenidos).toEqual([{ 'a.txt': 'a', 'src/b.ts': 'src/b.ts' }, { 'a.txt': 'a', 'src/b.ts': 'src/b.ts' }]);
+			expect(r.compartidos).toEqual([]);
+		} finally {
+			fs.linkSync = linkSync;
+			syncBuiltinESMExports();
+		}
+	});
+
+	it('has every file of a project whose list is long', () => {
+		const rutas = Array.from({ length: 60 }, (_, i) => `src/carpeta-${i % 7}/archivo-${i}.ts`);
+		writeFileSync(join(proyecto, '.gitignore'), 'ignorada-*\n');
+		poner(...rutas);
+		const ignoradas = Array.from({ length: 60 }, (_, i) => `ignorada-${i}`);
+		poner(...ignoradas);
+		const [copia] = copiar(1).contenidos;
+		expect(Object.keys(copia).sort()).toEqual(['.gitignore', 'a.txt', ...ignoradas, ...rutas].sort());
 	});
 
 	it('a file stays executable in every copy, shared or not', () => {

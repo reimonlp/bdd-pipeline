@@ -50,7 +50,7 @@ function entradasDe(raiz: string, excluida: string | undefined): { candidatos: s
 
 /** Creates `dir`, and gives a function that creates the folder of a file in it, once each. */
 function asegurarDirs(dir: string): (rutaArchivo: string) => void {
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir);
 	const creados = new Set([dir]);
 	return (rutaArchivo) => {
 		const padre = dirname(rutaArchivo);

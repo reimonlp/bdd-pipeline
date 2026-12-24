@@ -322,6 +322,15 @@ describe('merge: what it says, and what it leaves', () => {
 		expect(readFileSync(join(worktree, 'src/ui.ts'), 'utf8')).toBe('ui\n');
 	});
 
+	it.each([[['gate-verde-acceptance']], [[]]])('a shared worktree without its tmp gets one only for what the role leaves: %j', (dejados) => {
+		const dir = listo('acceptance');
+		rmSync(join(worktree, 'tmp'), { recursive: true });
+		if (dejados.length > 0) sello(dir, 'acceptance');
+		expect(merge()).toEqual(bien('acceptance'));
+		expect(existsSync(join(worktree, 'tmp')) ? readdirSync(join(worktree, 'tmp')) : []).toEqual(dejados);
+		expect(existsSync(join(worktree, 'tmp'))).toBe(dejados.length > 0);
+	});
+
 	it('takes the first group that has something to merge, and leaves the others', () => {
 		configurar([['acceptance', 'ui'], ['cleaner', 'architect'], ['hardener', 'qa']]);
 		listo('architect');
