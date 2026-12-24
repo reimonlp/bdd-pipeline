@@ -38,64 +38,77 @@ function copiar(origen: string, destino: string): void {
 	else copyFileSync(origen, destino, fsConstants.COPYFILE_FICLONE);
 }
 
-function llenarCopias(raiz: string, base: string, n: number, excluida: string | undefined, noCompartir: Set<string>): string[] {
+/** What git sees in the working tree, and the top-level ignored entries that the copies link. */
+function entradasDe(raiz: string, excluida: string | undefined): { candidatos: string[]; ignoradas: string[] } {
 	const git = (...args: string[]) => spawnSync('git', args, { cwd: raiz, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean);
 	const candidatos = git('ls-files', '-z', '--cached', '--others', '--exclude-standard');
 	const ignoradas = [...new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory').map((r) => r.split('/')[0]))].filter(
 		(r) => resolve(raiz, r) !== excluida && r !== '__pycache__'
 	);
-	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
+	return { candidatos, ignoradas };
+}
+
+/** Creates `dir`, and gives a function that creates the folder of a file in it, once each. */
+function asegurarDirs(dir: string): (rutaArchivo: string) => void {
+	mkdirSync(dir, { recursive: true });
+	const creados = new Set([dir]);
+	return (rutaArchivo) => {
+		const padre = dirname(rutaArchivo);
+		if (creados.has(padre)) return;
+		mkdirSync(padre, { recursive: true });
+		creados.add(padre);
+	};
+}
+
+/** Clones the files from the project and gives the ones it copied: git also lists a tracked file that is deleted. */
+function clonar(raiz: string, dir: string, archivos: string[]): string[] {
+	const asegurar = asegurarDirs(dir);
+	return archivos.filter((archivo) => {
+		const dst = join(dir, archivo);
+		try {
+			asegurar(dst);
+			copiar(join(raiz, archivo), dst);
+			return true;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+			return false;
+		}
+	});
+}
+
+/** The same file in both copies, without its bytes twice; a copy of it where the file system does not link. */
+function compartir(origen: string, destino: string): void {
+	try {
+		linkSync(origen, destino);
+	} catch {
+		copiar(origen, destino);
+	}
+}
+
+/** Fills one more copy from the first one. */
+function repetir(primero: string, dir: string, archivos: string[], noCompartir: Set<string>): void {
+	const asegurar = asegurarDirs(dir);
 	const prefijos = [...noCompartir].filter((p) => p.endsWith('/'));
 	const esMutable = (archivo: string) => noCompartir.has(archivo) || prefijos.some((p) => archivo.startsWith(p));
-
-	const asegurarDirs = (dir: string) => {
-		const creados = new Set<string>();
-		mkdirSync(dir, { recursive: true });
-		creados.add(dir);
-		return (rutaArchivo: string) => {
-			const padre = dirname(rutaArchivo);
-			if (!creados.has(padre)) {
-				mkdirSync(padre, { recursive: true });
-				creados.add(padre);
-			}
-		};
-	};
-
-	const copiados: string[] = [];
-	const primero = dirs[0];
-	if (primero) {
-		const asegurar = asegurarDirs(primero);
-		for (const archivo of candidatos) {
-			const dst = join(primero, archivo);
-			try {
-				asegurar(dst);
-				copiar(join(raiz, archivo), dst);
-				copiados.push(archivo);
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-			}
-		}
-		for (const ignorada of ignoradas) if (!existsSync(join(primero, ignorada))) symlinkSync(join(raiz, ignorada), join(primero, ignorada));
+	for (const archivo of archivos) {
+		const dst = join(dir, archivo);
+		asegurar(dst);
+		(esMutable(archivo) ? copiar : compartir)(join(primero, archivo), dst);
 	}
+}
 
-	for (let i = 1; i < dirs.length; i++) {
-		const dir = dirs[i];
-		const asegurar = asegurarDirs(dir);
-		for (const archivo of copiados) {
-			const src = join(primero, archivo);
-			const dst = join(dir, archivo);
-			asegurar(dst);
-			if (esMutable(archivo)) {
-				copiar(src, dst);
-			} else {
-				try {
-					linkSync(src, dst);
-				} catch {
-					copiar(src, dst);
-				}
-			}
-		}
-		for (const ignorada of ignoradas) if (!existsSync(join(dir, ignorada))) symlinkSync(join(raiz, ignorada), join(dir, ignorada));
+function enlazar(raiz: string, dir: string, ignoradas: string[]): void {
+	for (const ignorada of ignoradas) if (!existsSync(join(dir, ignorada))) symlinkSync(join(raiz, ignorada), join(dir, ignorada));
+}
+
+function llenarCopias(raiz: string, base: string, n: number, excluida: string | undefined, noCompartir: Set<string>): string[] {
+	const { candidatos, ignoradas } = entradasDe(raiz, excluida);
+	const dirs = Array.from({ length: n }, (_, i) => join(base, String(i + 1)));
+	let copiados: string[] = [];
+	for (const [i, dir] of dirs.entries()) {
+		if (i === 0) copiados = clonar(raiz, dir, candidatos);
+		else repetir(dirs[0], dir, copiados, noCompartir);
+		enlazar(raiz, dir, ignoradas);
 	}
 	return dirs;
 }

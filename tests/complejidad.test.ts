@@ -15,9 +15,6 @@ const TOPE = 10;
  * less: the test does not ask for it, since failing for a lower complexity would count as a kill in `mutate`.
  */
 const EXCEPCIONES: Record<string, number> = {
-	'copias llenarCopias': 16,
-	'hook registrarParada': 16,
-	'merge main': 16,
 	'acceptance-mutate empaquetarSiCambio': 15,
 	'acceptance.runtime crearRuntime': 15,
 	'config validarSkippable': 15,

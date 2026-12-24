@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, duenoVivo } from './bloqueo.ts';
 import { cargarConfig, type Config, encontrarConfig, expandir, rutaDeCheckout } from './config.ts';
-import { anotarEvento, corridas, datosDeGate, type Estado, inicioDelTranscript, leerMediciones, leerRegistro, minutos, type Parada } from './eta.ts';
+import { anotarEvento, corridas, datosDeGate, type Estado, type Evento as EventoDelRegistro, inicioDelTranscript, leerMediciones, leerRegistro, minutos, type Parada } from './eta.ts';
 import { grupoParaleloDe, worktreeParalelo } from './paralelo.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
@@ -89,25 +89,34 @@ function estadoDelMensaje(mensaje: string | undefined): Estado | undefined {
 	return estado as Estado | undefined;
 }
 
-/** Appends the stop to the timing record; a DONE stop also carries its run's active minutes, waits, estimate and gate data. Never fails the hook. */
+function paqueteActual(tmp: string): string {
+	const ruta = join(tmp, 'paquete-actual');
+	return existsSync(ruta) ? readFileSync(ruta, 'utf8').trim() : '';
+}
+
+/** What a DONE stop says of the run it ends: its commit, active minutes, waits, estimate and, when every interval has a start, gate data. */
+function datosDeLaCorrida(tmp: string, worktree: string, eventos: EventoDelRegistro[], parada: Parada): Partial<Parada> {
+	const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).stdout.trim();
+	const corrida = corridas([...eventos, parada]).filter((c) => c.rol === parada.rol && c.paquete === parada.paquete).at(-1)!;
+	return {
+		commit,
+		minutos: corrida.completa ? redondo(minutos(corrida.activoMs)) : null,
+		esperas: redondo(minutos(corrida.esperas.reduce((suma, e) => suma + (e.hasta === undefined ? 0 : e.hasta - e.desde), 0))),
+		estimado: corrida.estimado ?? null,
+		...(corrida.completa ? { gate: datosDeGate(corrida, leerMediciones(tmp)) } : {})
+	};
+}
+
+/** Appends the stop to the timing record; a DONE stop also carries the data of its run. Never fails the hook. */
 function registrarParada(tmp: string, worktree: string, datos: Record<string, unknown>, rol: string, agente: string, estado: Estado): void {
 	try {
 		const eventos = leerRegistro(tmp);
 		const previa = eventos.filter((e): e is Parada => e.tipo === 'parada' && e.agente === agente && e.rol === rol).at(-1);
-		const paquete = existsSync(join(tmp, 'paquete-actual')) ? readFileSync(join(tmp, 'paquete-actual'), 'utf8').trim() : '';
 		const transcript = campo(datos, 'agent_transcript_path');
 		// Without a transcript (OpenCode, Antigravity) the interval starts where the previous one ended; the first one has no known start.
 		const inicio = transcript ? inicioDelTranscript(transcript, previa?.fin ?? 0) : (previa?.fin ?? null);
-		const parada: Parada = { tipo: 'parada', rol, paquete, agente, inicio, fin: Date.now(), estado };
-		if (estado === 'DONE') {
-			parada.commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).stdout.trim();
-			const corrida = corridas([...eventos, parada]).filter((c) => c.rol === rol && c.paquete === paquete).at(-1)!;
-			parada.minutos = corrida.completa ? redondo(minutos(corrida.activoMs)) : null;
-			parada.esperas = redondo(minutos(corrida.esperas.reduce((suma, e) => suma + (e.hasta === undefined ? 0 : e.hasta - e.desde), 0)));
-			parada.estimado = corrida.estimado ?? null;
-			if (corrida.completa) parada.gate = datosDeGate(corrida, leerMediciones(tmp));
-		}
-		anotarEvento(tmp, parada);
+		const parada: Parada = { tipo: 'parada', rol, paquete: paqueteActual(tmp), agente, inicio, fin: Date.now(), estado };
+		anotarEvento(tmp, estado === 'DONE' ? { ...parada, ...datosDeLaCorrida(tmp, worktree, eventos, parada) } : parada);
 	} catch {
 		// The record is for the estimates: a role is never kept from stopping by it.
 	}

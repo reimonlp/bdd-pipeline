@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargarConfig, rutaDeCheckout } from './config.ts';
+import { cargarConfig, type Config, rutaDeCheckout } from './config.ts';
 import { REGISTRO } from './eta.ts';
 import { commitEnRamaParalela, existeRamaParalela, ramaParalela, worktreeParalelo } from './paralelo.ts';
 
@@ -79,72 +79,73 @@ function baseDeFeature(worktree: string, tmpRel: string, integracion: string): s
 	return git(worktree, 'merge-base', integracion, 'HEAD').salida || integracion;
 }
 
+function exigirLimpio(dir: string, nombre = dir): void {
+	if (git(dir, 'status', '--porcelain').salida !== '') throw new Error(`MERGE: hay cambios sin commitear en ${nombre}`);
+}
+
+/** The roles with a branch of the first group that has something to merge. */
+function rolesAIntegrar(config: Config, worktree: string): string[] {
+	const sinRamas = 'MERGE: no hay ramas paralelas para integrar';
+	const grupos = config.roles.parallel ?? [];
+	if (grupos.length === 0) throw new Error('MERGE: no hay grupos paralelos configurados en roles.parallel');
+	const grupo = grupos.find((g) => g.some((r) => existeRamaParalela(worktree, config, r) || existsSync(worktreeParalelo(worktree, r))));
+	if (!grupo) throw new Error(sinRamas);
+	exigirLimpio(worktree);
+	const roles = grupo.filter((r) => existeRamaParalela(worktree, config, r));
+	if (roles.length === 0) throw new Error(sinRamas);
+	return roles;
+}
+
+/** Each role has everything committed, and its commit since the feature's base. */
+function exigirCommits(config: Config, worktree: string, roles: string[]): void {
+	const base = baseDeFeature(worktree, config.paths.tmp, config.branches.integration);
+	for (const rol of roles) {
+		const wtRol = worktreeParalelo(worktree, rol);
+		if (existsSync(wtRol)) exigirLimpio(wtRol, `${wtRol} (${rol})`);
+		if (!commitEnRamaParalela(worktree, config, rol, base)) {
+			throw new Error(`MERGE: la rama ${ramaParalela(config, rol)} no tiene ningún commit firmado "By ${rol}."`);
+		}
+	}
+}
+
+/** Merges each parallel branch into the shared worktree; on any conflict it goes back to where it was. */
+function integrar(config: Config, worktree: string, roles: string[]): void {
+	const headInicial = git(worktree, 'rev-parse', 'HEAD').salida;
+	for (const rol of roles) {
+		const rama = ramaParalela(config, rol);
+		const m = git(worktree, 'merge', '--no-edit', rama);
+		if (m.ok) continue;
+		git(worktree, 'merge', '--abort');
+		git(worktree, 'reset', '--hard', headInicial);
+		throw new Error(`MERGE: CONFLICTO al integrar ${rol} (${rama}):\n${m.salida}`);
+	}
+}
+
+/** The role's timing record, caches and green stamp, which would go with its worktree. */
+function consolidar(tmpRol: string, tmpDestino: string, rol: string): void {
+	consolidarTiempos(tmpRol, tmpDestino);
+	consolidarJsonObjeto(tmpRol, tmpDestino, 'gate-pasos-comunes.json');
+	consolidarJsonObjeto(tmpRol, tmpDestino, 'mutantes-asesinos.json');
+	consolidarMutantesMuertos(tmpRol, tmpDestino);
+	const sello = join(tmpRol, `gate-verde-${rol}`);
+	if (!existsSync(sello)) return;
+	mkdirSync(tmpDestino, { recursive: true });
+	copyFileSync(sello, join(tmpDestino, `gate-verde-${rol}`));
+}
+
+/** What throws here goes to stderr as it is, with exit 1 (see cli.ts). */
 export function main(): number {
 	const config = cargarConfig();
 	const worktree = rutaDeCheckout(config, config.paths.worktree);
-	const grupos = config.roles.parallel ?? [];
-	if (grupos.length === 0) {
-		console.error('MERGE: no hay grupos paralelos configurados en roles.parallel');
-		return 1;
-	}
-	const grupo = grupos.find((g) => g.some((r) => existeRamaParalela(worktree, config, r) || existsSync(worktreeParalelo(worktree, r))));
-	if (!grupo) {
-		console.error('MERGE: no hay ramas paralelas para integrar');
-		return 1;
-	}
-	if (git(worktree, 'status', '--porcelain').salida !== '') {
-		console.error(`MERGE: hay cambios sin commitear en ${worktree}`);
-		return 1;
-	}
-	const activos = grupo.filter((r) => existeRamaParalela(worktree, config, r));
-	if (activos.length === 0) {
-		console.error('MERGE: no hay ramas paralelas para integrar');
-		return 1;
-	}
-	const base = baseDeFeature(worktree, config.paths.tmp, config.branches.integration);
-	for (const rol of activos) {
+	const roles = rolesAIntegrar(config, worktree);
+	exigirCommits(config, worktree, roles);
+	integrar(config, worktree, roles);
+	for (const rol of roles) {
 		const wtRol = worktreeParalelo(worktree, rol);
-		if (existsSync(wtRol) && git(wtRol, 'status', '--porcelain').salida !== '') {
-			console.error(`MERGE: hay cambios sin commitear en ${wtRol} (${rol})`);
-			return 1;
-		}
-		if (!commitEnRamaParalela(worktree, config, rol, base)) {
-			console.error(`MERGE: la rama ${ramaParalela(config, rol)} no tiene ningún commit firmado "By ${rol}."`);
-			return 1;
-		}
-	}
-
-	// Merge each parallel branch into the shared worktree; abort cleanly on any conflict.
-	const headInicial = git(worktree, 'rev-parse', 'HEAD').salida;
-	for (const rol of activos) {
-		const rama = ramaParalela(config, rol);
-		const m = git(worktree, 'merge', '--no-edit', rama);
-		if (!m.ok) {
-			git(worktree, 'merge', '--abort');
-			git(worktree, 'reset', '--hard', headInicial);
-			console.error(`MERGE: CONFLICTO al integrar ${rol} (${rama}):\n${m.salida}`);
-			return 1;
-		}
-	}
-
-	// Consolidate timing records, caches and green stamps before removing the temporary worktrees.
-	const tmpDestino = join(worktree, config.paths.tmp);
-	for (const rol of activos) {
-		const wtRol = worktreeParalelo(worktree, rol);
-		const tmpRol = join(wtRol, config.paths.tmp);
-		consolidarTiempos(tmpRol, tmpDestino);
-		consolidarJsonObjeto(tmpRol, tmpDestino, 'gate-pasos-comunes.json');
-		consolidarJsonObjeto(tmpRol, tmpDestino, 'mutantes-asesinos.json');
-		consolidarMutantesMuertos(tmpRol, tmpDestino);
-		const sello = join(tmpRol, `gate-verde-${rol}`);
-		if (existsSync(sello)) {
-			mkdirSync(tmpDestino, { recursive: true });
-			copyFileSync(sello, join(tmpDestino, `gate-verde-${rol}`));
-		}
+		consolidar(join(wtRol, config.paths.tmp), join(worktree, config.paths.tmp), rol);
 		if (existsSync(wtRol)) git(worktree, 'worktree', 'remove', '--force', wtRol);
 		git(worktree, 'branch', '-d', ramaParalela(config, rol));
 	}
-
-	console.log(`MERGE: OK — integrados ${activos.join(', ')} en ${config.branches.worktree}`);
+	console.log(`MERGE: OK — integrados ${roles.join(', ')} en ${config.branches.worktree}`);
 	return 0;
 }
