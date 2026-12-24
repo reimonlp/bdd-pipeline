@@ -488,6 +488,7 @@ describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
 			estimado: null
 		});
 		expect(gate).toEqual({ ejecuciones: [expect.objectContaining({ resultado: 'paso' })], esperas: [] });
+		expect(Object.keys(registro().at(-1)!)).toEqual(['tipo', 'rol', 'paquete', 'agente', 'inicio', 'fin', 'estado', 'commit', 'minutos', 'esperas', 'estimado', 'gate']);
 	});
 
 	it('a stop that is not DONE has only who, when and why', () => {

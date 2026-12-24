@@ -81,11 +81,13 @@ describe('copiasDelProyecto', () => {
 
 	it('the copies share between them the files no worker writes, and none with the project', () => {
 		poner('src/a.ts', 'src/a.ts.map', 'src/b.ts', 'gen/x/1.ts', 'gen/2.ts', 'gen2/3.ts', 'otro/gen/4.ts');
+		symlinkSync('2.ts', join(proyecto, 'gen/enlace.ts'));
 		const r = copiar(3, undefined, new Set(['src/a.ts', 'gen/']));
 		expect(r.compartidos).toEqual(['a.txt', 'gen2/3.ts', 'otro/gen/4.ts', 'src/a.ts.map', 'src/b.ts']);
 		expect(r.delProyecto).toEqual([]);
 		expect(r.contenidos[2]).toEqual(r.contenidos[0]);
-		expect(Object.keys(r.contenidos[0])).toHaveLength(8);
+		expect(r.contenidos[0]['gen/enlace.ts']).toBe('→ 2.ts');
+		expect(Object.keys(r.contenidos[0])).toHaveLength(9);
 		expect(copiar(2).compartidos).toHaveLength(8);
 	});
 

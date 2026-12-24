@@ -226,7 +226,7 @@ describe('abort: the whole output, and what it leaves', () => {
 			git(deRol, 'commit', '-q', '--allow-empty', '-m', 'sin fusionar');
 			expect(runAbort()).toEqual({ codigo: 0, stdout: informe('! No se pudo determinar el commit base en worktree. Solo se limpiarán temporales.', 0), stderr: '' });
 			expect(existsSync(deRol)).toBe(false);
-			expect(git(worktree, 'branch', '--format=%(refname:short)')).toBe('otra');
+			expect(git(worktree, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).toBe('otra');
 		} finally {
 			rmSync(deRol, { recursive: true, force: true });
 		}
@@ -245,7 +245,7 @@ describe('abort: the whole output, and what it leaves', () => {
 		try {
 			expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(base), 0), stderr: '' });
 			expect(['acceptance', 'ui', 'cleaner', 'architect'].map((r) => existsSync(`${worktree}-${r}`))).toEqual([false, false, false, true]);
-			expect(git(worktree, 'branch', '--format=%(refname:short)').split('\n')).toEqual(['otra', 'v2', 'wt/pipeline-qa']);
+			expect(git(worktree, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n')).toEqual(['otra', 'v2', 'wt/pipeline-qa']);
 		} finally {
 			for (const rol of ['acceptance', 'cleaner', 'architect']) rmSync(`${worktree}-${rol}`, { recursive: true, force: true });
 		}

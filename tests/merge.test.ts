@@ -229,7 +229,7 @@ describe('merge: what it says, and what it leaves', () => {
 	}
 	const no = (mensaje: string) => ({ codigo: 1, stdout: '', stderr: `MERGE: ${mensaje}\n` });
 	const bien = (roles: string) => ({ codigo: 0, stdout: `MERGE: OK — integrados ${roles} en wt\n`, stderr: '' });
-	const ramas = () => git(principal, 'branch', '--format=%(refname:short)').split('\n');
+	const ramas = () => git(principal, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
 	const checkouts = () => git(principal, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
 	/** Everything a refused merge must leave as it was. */
 	const estado = () => ({
@@ -289,6 +289,17 @@ describe('merge: what it says, and what it leaves', () => {
 		rechaza('la rama wt-ui no tiene ningún commit firmado "By ui."');
 	});
 
+	it('looks at each role in the order of the group: first its changes, then its commit', () => {
+		const acceptance = crearParalelo('acceptance');
+		const ui = listo('ui');
+		for (const dir of [acceptance, ui]) writeFileSync(join(dir, 'suelto.txt'), 'x');
+		rechaza(`hay cambios sin commitear en ${acceptance} (acceptance)`);
+		rmSync(join(acceptance, 'suelto.txt'));
+		rechaza('la rama wt-acceptance no tiene ningún commit firmado "By acceptance."');
+		commitEn(acceptance, 'src/acceptance.ts', 'x\n', 'acceptance');
+		rechaza(`hay cambios sin commitear en ${ui} (ui)`);
+	});
+
 	it('a commit of the role before the base of the feature does not count, with the base noted or not', () => {
 		commitEn(worktree, 'src/viejo.ts', 'x\n', 'acceptance');
 		git(worktree, 'branch', 'wt-acceptance');
@@ -341,15 +352,29 @@ describe('merge: what it says, and what it leaves', () => {
 		expect(merge()).toEqual(bien('qa'));
 	});
 
-	it('with a conflict in the second role neither is merged, and it says what git said', () => {
-		listo('acceptance', 'src/igual.ts');
-		listo('ui', 'src/igual.ts');
+	it('a role whose records it cannot read keeps its worktree and its branch', () => {
+		const dir = listo('acceptance');
+		mkdirSync(join(dir, 'tmp/tiempos.jsonl'));
+		expect(merge()).toEqual({ codigo: 1, stdout: '', stderr: 'EISDIR: illegal operation on a directory, read\n' });
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-acceptance']);
+		expect(checkouts()).toEqual([principal, worktree, dir]);
+		expect(existsSync(join(dir, 'tmp/tiempos.jsonl'))).toBe(true);
+	});
+
+	it.each([['acceptance'], ['ui']])('with a conflict in the role %s none is merged, and it says what git said', (rol) => {
+		if (rol === 'ui') listo('acceptance', 'src/igual.ts');
+		listo(rol, 'src/igual.ts');
+		if (rol === 'acceptance') {
+			listo('ui');
+			commitEn(worktree, 'src/igual.ts', 'core\n', 'core');
+		}
 		const antes = estado();
+		const igual = () => (existsSync(join(worktree, 'src/igual.ts')) ? readFileSync(join(worktree, 'src/igual.ts'), 'utf8') : undefined);
 		const r = merge();
 		expect(estado()).toEqual(antes);
 		expect({ ...r, stderr: '' }).toEqual({ codigo: 1, stdout: '', stderr: '' });
-		expect(r.stderr).toMatch(/^MERGE: CONFLICTO al integrar ui \(wt-ui\):\n.*src\/igual\.ts.*\n(.*\n)*$/);
-		expect(existsSync(join(worktree, 'src/igual.ts'))).toBe(false);
+		expect(r.stderr).toMatch(new RegExp(`^MERGE: CONFLICTO al integrar ${rol} \\(wt-${rol}\\):\\n.*src/igual\\.ts.*\\n(.*\\n)*$`));
+		expect(igual()).toBe(rol === 'ui' ? undefined : 'core\n');
 		expect(existsSync(git(worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'))).toBe(false);
 	});
 });
