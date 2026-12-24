@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { copiasDelProyecto } from '../src/copias.ts';
 import { directorioTemporal, git } from './apoyo.ts';
@@ -17,7 +17,112 @@ beforeEach(() => {
 	writeFileSync(join(proyecto, 'a.txt'), 'a');
 });
 
+/** Writes a file of the project with its path as text, and the folders it needs. */
+function poner(...rutas: string[]): void {
+	for (const ruta of rutas) {
+		mkdirSync(dirname(join(proyecto, ruta)), { recursive: true });
+		writeFileSync(join(proyecto, ruta), ruta);
+	}
+}
+
+/** What a copy has, by path: the text of each file and `→ target` for a link, which is not followed. */
+function contenido(dir: string, desde = ''): Record<string, string> {
+	return Object.assign(
+		{},
+		...readdirSync(join(dir, desde), { withFileTypes: true })
+			.sort((a, b) => (a.name < b.name ? -1 : 1))
+			.map((e) => {
+				const ruta = join(desde, e.name);
+				if (e.isDirectory()) return contenido(dir, ruta);
+				return { [ruta]: e.isSymbolicLink() ? `→ ${readlinkSync(join(dir, ruta))}` : readFileSync(join(dir, ruta), 'utf8') };
+			})
+	) as Record<string, string>;
+}
+
+/** The copies' contents, and whether each file of the first is the same one (the same inode) in every other. */
+function copiar(n: number, excluida?: string, noCompartir?: Set<string>) {
+	const { dirs, borrar } = copiasDelProyecto(proyecto, n, excluida, noCompartir, 'bdd-pipeline-prueba-');
+	try {
+		const inodo = (dir: string, ruta: string) => lstatSync(join(dir, ruta)).ino;
+		const contenidos = dirs.map((dir) => contenido(dir));
+		const compartidos = Object.keys(contenidos[0] ?? {}).filter((ruta) => !contenidos[0][ruta].startsWith('→') && dirs.slice(1).every((dir) => inodo(dir, ruta) === inodo(dirs[0], ruta)));
+		const delProyecto = dirs.flatMap((dir, i) => Object.keys(contenidos[i]).filter((ruta) => inodo(dir, ruta) === inodo(proyecto, ruta)));
+		return { nombres: dirs.map((dir) => dir.slice(dirname(dir).length + 1)), contenidos, compartidos, delProyecto };
+	} finally {
+		borrar();
+		expect(dirs.filter((dir) => existsSync(dirname(dir)))).toEqual([]);
+	}
+}
+
 describe('copiasDelProyecto', () => {
+	it('each copy has what git sees, committed or not, and a link to each ignored entry of the top level', () => {
+		writeFileSync(join(proyecto, '.gitignore'), 'node_modules/\ntmp/\n__pycache__/\n*.log\n');
+		poner('src/lib/a.ts', 'src/b.ts', 'src/borrado.ts', 'solo/borrado.ts');
+		git(proyecto, 'add', '-A');
+		git(proyecto, 'commit', '-q', '-m', 'base');
+		for (const ruta of ['src/borrado.ts', 'solo/borrado.ts']) rmSync(join(proyecto, ruta));
+		poner('src/b.ts', 'src/nuevo sin agregar.ts', 'src/ignorado.log', 'suelto.log', 'node_modules/x/i.js', 'tmp/t.json', '__pycache__/a.pyc', 'src/__pycache__/b.pyc');
+		writeFileSync(join(proyecto, 'src/b.ts'), 'cambiado');
+		const esperado = {
+			'.gitignore': 'node_modules/\ntmp/\n__pycache__/\n*.log\n',
+			'a.txt': 'a',
+			node_modules: `→ ${join(proyecto, 'node_modules')}`,
+			'src/b.ts': 'cambiado',
+			'src/lib/a.ts': 'src/lib/a.ts',
+			'src/nuevo sin agregar.ts': 'src/nuevo sin agregar.ts',
+			'suelto.log': `→ ${join(proyecto, 'suelto.log')}`
+		};
+		const sinTmp = copiar(3, join(proyecto, 'tmp'));
+		expect(sinTmp.nombres).toEqual(['1', '2', '3']);
+		expect(sinTmp.contenidos).toEqual([esperado, esperado, esperado]);
+		expect(copiar(1).contenidos).toEqual([{ ...esperado, tmp: `→ ${join(proyecto, 'tmp')}` }]);
+	});
+
+	it('the copies share between them the files no worker writes, and none with the project', () => {
+		poner('src/a.ts', 'src/a.ts.map', 'src/b.ts', 'gen/x/1.ts', 'gen/2.ts', 'gen2/3.ts', 'otro/gen/4.ts');
+		const r = copiar(3, undefined, new Set(['src/a.ts', 'gen/']));
+		expect(r.compartidos).toEqual(['a.txt', 'gen2/3.ts', 'otro/gen/4.ts', 'src/a.ts.map', 'src/b.ts']);
+		expect(r.delProyecto).toEqual([]);
+		expect(r.contenidos[2]).toEqual(r.contenidos[0]);
+		expect(Object.keys(r.contenidos[0])).toHaveLength(8);
+		expect(copiar(2).compartidos).toHaveLength(8);
+	});
+
+	it('a file stays executable in every copy, shared or not', () => {
+		for (const ruta of ['uno.sh', 'dos.sh']) {
+			poner(ruta);
+			chmodSync(join(proyecto, ruta), 0o755);
+		}
+		const { dirs, borrar } = copiasDelProyecto(proyecto, 2, undefined, new Set(['uno.sh']));
+		for (const dir of dirs) for (const ruta of ['uno.sh', 'dos.sh']) expect(statSync(join(dir, ruta)).mode & 0o777).toBe(0o755);
+		borrar();
+	});
+
+	it('a file with a conflict, which git lists once per side, is in every copy', () => {
+		const lado = (rama: string) => {
+			git(proyecto, 'checkout', '-q', '-B', rama, 'base');
+			writeFileSync(join(proyecto, 'a.txt'), rama);
+			git(proyecto, 'commit', '-qam', rama);
+		};
+		git(proyecto, 'add', '-A');
+		git(proyecto, 'commit', '-q', '-m', 'base');
+		git(proyecto, 'branch', 'base');
+		lado('uno');
+		lado('dos');
+		expect(() => git(proyecto, 'merge', 'uno')).toThrow();
+		expect(git(proyecto, 'ls-files', '--cached').split('\n')).toEqual(['a.txt', 'a.txt', 'a.txt']);
+		const texto = readFileSync(join(proyecto, 'a.txt'), 'utf8');
+		expect(texto).toContain('<<<<<<<');
+		expect(copiar(2).contenidos).toEqual([{ 'a.txt': texto }, { 'a.txt': texto }]);
+	});
+
+	it('without anything ignored nor committed, only the files', () => {
+		expect(copiar(2).contenidos).toEqual([{ 'a.txt': 'a' }, { 'a.txt': 'a' }]);
+		rmSync(join(proyecto, 'a.txt'));
+		expect(copiar(2).contenidos).toEqual([{}, {}]);
+		expect(copiar(0).contenidos).toEqual([]);
+	});
+
 	it('un enlace que git ve como archivo (a una carpeta, o versionado) se copia como enlace', () => {
 		// `node_modules/` in .gitignore matches directories only: a link named node_modules is an untracked file to git.
 		writeFileSync(join(proyecto, '.gitignore'), 'node_modules/\n');

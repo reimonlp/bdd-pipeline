@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
@@ -218,5 +218,129 @@ describe('roles.parallel: next, hook, merge and status', () => {
 		// max(10, 20) + 5 + 5 + 5 + 5 = 40 min (sum would be 50 min)
 		const r = correr(['next']);
 		expect(r.salida).toContain('unos 40 min');
+	});
+});
+
+describe('merge: what it says, and what it leaves', () => {
+	/** `merge` with its two outputs apart. */
+	function merge() {
+		const r = spawnSync(process.execPath, [CLI, 'merge'], { cwd: worktree, encoding: 'utf8', env: { ...process.env, BDD_PIPELINE_CONFIG: config } });
+		return { codigo: r.status, stdout: r.stdout, stderr: r.stderr };
+	}
+	const no = (mensaje: string) => ({ codigo: 1, stdout: '', stderr: `MERGE: ${mensaje}\n` });
+	const bien = (roles: string) => ({ codigo: 0, stdout: `MERGE: OK — integrados ${roles} en wt\n`, stderr: '' });
+	const ramas = () => git(principal, 'branch', '--format=%(refname:short)').split('\n');
+	const checkouts = () => git(principal, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
+	/** Everything a refused merge must leave as it was. */
+	const estado = () => ({
+		head: git(worktree, 'rev-parse', 'HEAD'),
+		pendiente: git(worktree, 'status', '--porcelain'),
+		ramas: ramas(),
+		checkouts: checkouts(),
+		tmp: readdirSync(join(worktree, 'tmp')).sort()
+	});
+
+	/** The role's worktree with its commit, which writes `archivo`. */
+	function listo(rol: string, archivo = `src/${rol}.ts`): string {
+		const dir = crearParalelo(rol);
+		commitEn(dir, archivo, `${rol}\n`, rol);
+		return dir;
+	}
+
+	function rechaza(mensaje: string): void {
+		const antes = estado();
+		expect(merge()).toEqual(no(mensaje));
+		expect(estado()).toEqual(antes);
+	}
+
+	it.each([[{}], [{ parallel: [] }]])('without groups (%j) there is nothing to merge', (grupos) => {
+		const { parallel: _parallel, ...roles } = configEjemplo().roles;
+		escribirConfig(config, { ...JSON.parse(readFileSync(config, 'utf8')), roles: { ...roles, ...grupos } });
+		listo('acceptance');
+		rechaza('no hay grupos paralelos configurados en roles.parallel');
+	});
+
+	it('without branches there is nothing to merge, also with the worktree dirty', () => {
+		writeFileSync(join(worktree, 'suelto.txt'), 'x');
+		rechaza('no hay ramas paralelas para integrar');
+	});
+
+	it('a worktree without its branch is not something to merge', () => {
+		git(worktree, 'worktree', 'add', '-q', '--detach', `${worktree}-ui`, 'HEAD');
+		rechaza('no hay ramas paralelas para integrar');
+		writeFileSync(join(worktree, 'suelto.txt'), 'x');
+		rechaza(`hay cambios sin commitear en ${worktree}`);
+	});
+
+	it('nothing is merged with something to commit in the shared worktree or in the one of a role', () => {
+		listo('acceptance');
+		const ui = listo('ui');
+		writeFileSync(join(ui, 'suelto.txt'), 'x');
+		rechaza(`hay cambios sin commitear en ${ui} (ui)`);
+		writeFileSync(join(worktree, 'suelto.txt'), 'x');
+		rechaza(`hay cambios sin commitear en ${worktree}`);
+	});
+
+	it('nothing is merged until every role has its commit', () => {
+		listo('acceptance');
+		const ui = crearParalelo('ui');
+		rechaza('la rama wt-ui no tiene ningún commit firmado "By ui."');
+		commitEn(ui, 'src/ui.ts', 'x\n', 'acceptance');
+		rechaza('la rama wt-ui no tiene ningún commit firmado "By ui."');
+	});
+
+	it('a commit of the role before the base of the feature does not count, with the base noted or not', () => {
+		commitEn(worktree, 'src/viejo.ts', 'x\n', 'acceptance');
+		git(worktree, 'branch', 'wt-acceptance');
+		writeFileSync(join(worktree, 'tmp/base-de-feature'), `${PAQUETE}\n${git(worktree, 'rev-parse', 'HEAD')}\n`);
+		rechaza('la rama wt-acceptance no tiene ningún commit firmado "By acceptance."');
+		git(principal, 'merge', '-q', '--ff-only', 'wt');
+		rmSync(join(worktree, 'tmp/base-de-feature'));
+		rechaza('la rama wt-acceptance no tiene ningún commit firmado "By acceptance."');
+	});
+
+	it('merges every role in the order of the group, and removes their worktrees and branches', () => {
+		const dirs = [listo('ui'), listo('acceptance')];
+		for (const [dir, rol] of [[dirs[0], 'ui'], [dirs[1], 'acceptance']]) sello(dir, rol);
+		const sellos = dirs.map((dir, i) => readFileSync(join(dir, 'tmp', ['gate-verde-ui', 'gate-verde-acceptance'][i]), 'utf8'));
+		expect(merge()).toEqual(bien('acceptance, ui'));
+		expect(ramas()).toEqual(['v2', 'wt']);
+		expect(checkouts()).toEqual([principal, worktree]);
+		expect(dirs.filter((dir) => existsSync(dir))).toEqual([]);
+		expect(git(worktree, 'log', '--first-parent', '--format=%s').split('\n').slice(0, 2)).toEqual(["Merge branch 'wt-ui' into wt", 'cambio de acceptance']);
+		expect(['gate-verde-ui', 'gate-verde-acceptance'].map((f) => readFileSync(join(worktree, 'tmp', f), 'utf8'))).toEqual(sellos);
+		expect(readdirSync(join(worktree, 'tmp')).sort()).toEqual(['base-de-feature', 'gate-verde-acceptance', 'gate-verde-core', 'gate-verde-ui', 'paquete-actual']);
+		expect(git(worktree, 'status', '--porcelain')).toBe('');
+		expect(merge()).toEqual(no('no hay ramas paralelas para integrar'));
+	});
+
+	it('merges the roles that have a branch, with or without a worktree, and only those', () => {
+		const ui = listo('ui');
+		git(principal, 'worktree', 'remove', '--force', ui);
+		expect(merge()).toEqual(bien('ui'));
+		expect(ramas()).toEqual(['v2', 'wt']);
+		expect(readFileSync(join(worktree, 'src/ui.ts'), 'utf8')).toBe('ui\n');
+	});
+
+	it('takes the first group that has something to merge, and leaves the others', () => {
+		configurar([['acceptance', 'ui'], ['cleaner', 'architect'], ['hardener', 'qa']]);
+		listo('architect');
+		const qa = listo('qa');
+		expect(merge()).toEqual(bien('architect'));
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-qa']);
+		expect(checkouts()).toEqual([principal, worktree, qa]);
+		expect(merge()).toEqual(bien('qa'));
+	});
+
+	it('with a conflict in the second role neither is merged, and it says what git said', () => {
+		listo('acceptance', 'src/igual.ts');
+		listo('ui', 'src/igual.ts');
+		const antes = estado();
+		const r = merge();
+		expect(estado()).toEqual(antes);
+		expect({ ...r, stderr: '' }).toEqual({ codigo: 1, stdout: '', stderr: '' });
+		expect(r.stderr).toMatch(/^MERGE: CONFLICTO al integrar ui \(wt-ui\):\n.*src\/igual\.ts.*\n(.*\n)*$/);
+		expect(existsSync(join(worktree, 'src/igual.ts'))).toBe(false);
+		expect(existsSync(git(worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'))).toBe(false);
 	});
 });

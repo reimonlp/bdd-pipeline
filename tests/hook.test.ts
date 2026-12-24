@@ -460,6 +460,80 @@ describe('el hook anota cada parada del rol en tmp/tiempos.jsonl', () => {
 		expect(registro().at(-1)).toMatchObject({ tipo: 'parada', estado: 'DONE', inicio: null, minutos: null });
 	});
 
+	const redondo = (ms: number) => Math.round((ms / MINUTO) * 10) / 10;
+
+	it('a DONE stop, whole: its minutes and waits of all the stops of the run, with one decimal, and an estimate of null without one', () => {
+		const ahora = Date.now();
+		const parada = (rol: string, agente: string, paquete: string, desde: number, hasta: number, estado: string) =>
+			anotado({ tipo: 'parada', rol, paquete, agente, inicio: ahora - desde * MINUTO, fin: ahora - hasta * MINUTO, estado });
+		parada('core', 'a1', PAQUETE, 90, 80, 'DONE');
+		parada('core', 'a1', PAQUETE, 60, 50.25, 'QUESTION');
+		parada('core', 'a1', PAQUETE, 40.13, 30.5, 'BLOCKED');
+		parada('core', 'a2', 'docs/pipeline/paquetes/otra.md', 29, 28, 'QUESTION');
+		parada('acceptance', 'a1', PAQUETE, 27, 2, 'QUESTION');
+		anotado({ tipo: 'estimado', rol: 'acceptance', paquete: PAQUETE, momento: ahora - 95 * MINUTO, minutos: 8, hasta: 12 });
+		const [, , inicio] = conversacion(ahora, 60, 35, 20.33);
+		expect(hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() }).codigo).toBe(0);
+		const { fin, gate, ...resto } = registro().at(-1) as { fin: number; gate: { ejecuciones: unknown[]; esperas: unknown[] } } & Record<string, unknown>;
+		expect(resto).toEqual({
+			tipo: 'parada',
+			rol: 'core',
+			paquete: PAQUETE,
+			agente: 'a1',
+			inicio,
+			estado: 'DONE',
+			commit: git(worktree, 'rev-parse', '--short', 'HEAD'),
+			minutos: redondo(9.75 * MINUTO + 9.63 * MINUTO + (fin - inicio)),
+			esperas: redondo((50.25 - 40.13 + (30.5 - 20.33)) * MINUTO),
+			estimado: null
+		});
+		expect(gate).toEqual({ ejecuciones: [expect.objectContaining({ resultado: 'paso' })], esperas: [] });
+	});
+
+	it('a stop that is not DONE has only who, when and why', () => {
+		const [inicio] = conversacion(Date.now(), 3);
+		hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript(), last_assistant_message: 'STATUS: BLOCKED' });
+		expect(registro().at(-1)).toEqual({ tipo: 'parada', rol: 'core', paquete: PAQUETE, agente: 'a1', inicio, fin: expect.any(Number), estado: 'BLOCKED' });
+	});
+
+	it('without the package noted, or with a stop that never had a start, the run says so', () => {
+		rmSync(join(worktree, 'tmp/paquete-actual'));
+		anotado({ tipo: 'parada', rol: 'core', paquete: '', agente: 'a1', inicio: null, fin: Date.now() - 9 * MINUTO, estado: 'QUESTION' });
+		const [, inicio] = conversacion(Date.now(), 12, 5);
+		hook({ agent_type: 'core', agent_id: 'a1', agent_transcript_path: transcript() });
+		expect(registro().at(-1)).toEqual({
+			tipo: 'parada',
+			rol: 'core',
+			paquete: '',
+			agente: 'a1',
+			inicio,
+			fin: expect.any(Number),
+			estado: 'DONE',
+			commit: git(worktree, 'rev-parse', '--short', 'HEAD'),
+			minutos: null,
+			esperas: 4,
+			estimado: null
+		});
+	});
+
+	it('without a transcript the interval starts where the last stop of that agent in that role ended', () => {
+		const fin = Date.now() - 7 * MINUTO;
+		for (const [rol, agente, cuando] of [['core', 'a1', fin - MINUTO], ['core', 'a1', fin], ['core', 'a2', fin + MINUTO], ['acceptance', 'a1', fin + 2 * MINUTO]]) {
+			anotado({ tipo: 'parada', rol, paquete: PAQUETE, agente, inicio: null, fin: cuando, estado: 'DONE' });
+		}
+		hook({ agent_type: 'core', agent_id: 'a1' });
+		expect(registro().at(-1)).toMatchObject({ agente: 'a1', inicio: fin, estado: 'DONE' });
+	});
+
+	it('a record it cannot write does not keep the role from stopping', () => {
+		mkdirSync(join(worktree, 'tmp/tiempos.jsonl'));
+		writeFileSync(join(worktree, 'tmp/reporte-core.txt'), 'STATUS: QUESTION\n');
+		const reciente = new Date(Date.now() + MINUTO);
+		utimesSync(join(worktree, 'tmp/reporte-core.txt'), reciente, reciente);
+		expect(hook({ agent_type: 'core', agent_id: 'a1' })).toEqual({ codigo: 0, stdout: '', stderr: '' });
+		expect(readFileSync(join(worktree, 'tmp/progreso.log'), 'utf8')).toContain('el rol reportó STATUS: QUESTION; no corro el gate');
+	});
+
 	it('un rol de especificación anota en el tmp del checkout principal', () => {
 		conversacion(Date.now(), 2);
 		expect(hook({ agent_type: 'spec-writer', agent_id: 's1', agent_transcript_path: transcript() }).codigo).toBe(0);
