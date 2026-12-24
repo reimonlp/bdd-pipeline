@@ -289,10 +289,11 @@ function validarRutas(paso: string, clave: string, rutas: unknown): void {
 	}
 }
 
-/** Each step's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` and `parallel` are booleans. */
+/** No step is null. Each one's `when.paths` and `inputs` are non-empty lists of non-empty strings; `batch` and `parallel` are booleans. */
 function validarWhen(gate: Record<string, unknown>): void {
-	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown } | null; inputs?: unknown; batch?: unknown; parallel?: unknown }>;
+	const pasos = (gate.steps ?? {}) as Record<string, { when?: { paths?: unknown } | null; inputs?: unknown; batch?: unknown; parallel?: unknown } | null>;
 	for (const [nombre, paso] of Object.entries(pasos)) {
+		if (paso === null) throw new Error(`bdd-pipeline: el paso ${nombre} tiene que ser un objeto, no null`);
 		if (paso.when !== undefined) validarRutas(nombre, 'when.paths', paso.when?.paths);
 		if (paso.inputs !== undefined) validarRutas(nombre, 'inputs', paso.inputs);
 		for (const clave of ['batch', 'parallel'] as const) {

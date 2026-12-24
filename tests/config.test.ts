@@ -220,6 +220,13 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		expect(errorDe(con('roles.skippable', { qa: { untouched: valor } }))).toBe('bdd-pipeline: roles.skippable.qa.untouched tiene que ser una lista de rutas');
 	});
 
+	it('a step that is null is refused, in its place among the others', () => {
+		const deLosPasos = (steps: object) => errorDe(con('gate.steps', steps));
+		expect(deLosPasos({ a: { command: 'x' }, b: null, c: { command: 'x', inputs: [] } })).toBe('bdd-pipeline: el paso b tiene que ser un objeto, no null');
+		expect(deLosPasos({ a: { command: 'x', inputs: [] }, b: null })).toBe(`bdd-pipeline: el paso a: inputs ${LISTA}`);
+		expect(deLosPasos({ '//': 'a comment', a: { command: 'x' } })).toBeUndefined();
+	});
+
 	it('looks at the untouched of every role', () => {
 		expect(errorDe(con('roles.skippable', { core: { untouched: ['src/'] }, qa: { untouched: 'src/' } }))).toBe('bdd-pipeline: roles.skippable.qa.untouched tiene que ser una lista de rutas');
 	});
