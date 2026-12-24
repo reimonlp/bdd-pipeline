@@ -6,7 +6,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writ
 import { join } from 'node:path';
 import { cargarConfig, type Config, rutaDeCheckout } from './config.ts';
 import { REGISTRO } from './eta.ts';
-import { commitEnRamaParalela, existeRamaParalela, ramaParalela, worktreeParalelo } from './paralelo.ts';
+import { commitEnRamaParalela, existeRamaParalela, quitarParalelo, ramaParalela, worktreeParalelo } from './paralelo.ts';
 
 function git(dir: string, ...args: string[]): { ok: boolean; salida: string } {
 	const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -141,11 +141,9 @@ export function main(): number {
 	exigirCommits(config, worktree, roles);
 	integrar(config, worktree, roles);
 	for (const rol of roles) {
-		const wtRol = worktreeParalelo(worktree, rol);
-		consolidar(join(wtRol, config.paths.tmp), join(worktree, config.paths.tmp), rol);
-		// Also without its folder: until git forgets that worktree, it does not delete the branch checked out there.
-		git(worktree, 'worktree', 'remove', '--force', wtRol);
-		git(worktree, 'branch', '-d', ramaParalela(config, rol));
+		consolidar(join(worktreeParalelo(worktree, rol), config.paths.tmp), join(worktree, config.paths.tmp), rol);
+		const aviso = quitarParalelo(worktree, config, rol, '-d');
+		if (aviso) console.log(`⚠ ${aviso}`);
 	}
 	console.log(`MERGE: OK — integrados ${roles.join(', ')} en ${config.branches.worktree}`);
 	return 0;

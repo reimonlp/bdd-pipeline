@@ -76,7 +76,7 @@ Skips a role with nothing to do, without launching a model: if its `roles.skippa
 <details id="cmd-merge">
 <summary><code>merge</code></summary>
 
-Integrates completed parallel role branches (`<branches.worktree>-<rol>`, configured in `roles.parallel`) into the shared worktree branch, consolidates each parallel worktree's `<tmp>/tiempos.jsonl` and green gate stamp, and removes the temporary worktrees and branches, also when the folder of a worktree was deleted by hand. On a merge conflict, aborts the merge, restores the shared worktree to its pre-merge commit, leaves the parallel worktrees intact and exits 1.
+Integrates completed parallel role branches (`<branches.worktree>-<rol>`, configured in `roles.parallel`) into the shared worktree branch, consolidates each parallel worktree's `<tmp>/tiempos.jsonl` and green gate stamp, and removes the temporary worktrees and branches, also when the folder of a worktree was deleted by hand. When git refuses to delete a branch (its worktree is locked, it is checked out in another one, its upstream lacks its commits), it stays, `⚠ Quedó la rama <branch>, que git no borró:` and what git said go before `MERGE: OK`, and the exit is still 0. On a merge conflict, aborts the merge, restores the shared worktree to its pre-merge commit, leaves the parallel worktrees intact and exits 1.
 
 </details>
 
@@ -97,7 +97,7 @@ The final sync of a feature (the mid-chain sync of a spec rework stays manual). 
 <details id="cmd-abort">
 <summary><code>abort [--hard] / reset</code></summary>
 
-Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). It also removes the worktrees and branches of the parallel roles (`roles.parallel`), with the commits they had not merged, also when the folder of a worktree was deleted by hand or moved without `git worktree move`, which git does not tell apart. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
+Resets the shared worktree back to the integration base commit and cleans ephemeral gate files (`--hard` clears active package). It also removes the worktrees and branches of the parallel roles (`roles.parallel`), with the commits they had not merged, also when the folder of a worktree was deleted by hand or moved without `git worktree move`, which git does not tell apart. A branch git refuses to delete (its worktree is locked, it is checked out in another one) stays, with `! Quedó la rama <branch>, que git no borró:` and what git said, and does not change the exit code. Exits 1 when git could not restore the worktree, with what it said on stderr; the ephemeral files are cleaned all the same.
 
 </details>
 

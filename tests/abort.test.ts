@@ -271,6 +271,58 @@ describe('abort: the whole output, and what it leaves', () => {
 		}
 	});
 
+	/** What git says when it refuses that command: the notice carries it whole, in the language git has. */
+	function queja(...args: string[]): string {
+		const r = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8' });
+		expect(r.status).not.toBe(0);
+		return r.stderr.trim();
+	}
+	const ramas = () => git(worktree, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+	const quedo = (rama: string, motivo: string) => `! Quedó la rama ${rama}, que git no borró:\n${motivo}`;
+
+	it.each([[true], [false]])('a locked worktree of a role (with its folder: %j) stays with its branch, and it says so with what git said', (conCarpeta) => {
+		conParalelos(['acceptance', 'ui']);
+		const base = cabeza();
+		const [bloqueada, libre] = ['acceptance', 'ui'].map((rol) => `${worktree}-${rol}`);
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-acceptance', bloqueada);
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-ui', libre);
+		try {
+			git(bloqueada, 'commit', '-q', '--allow-empty', '-m', 'sin fusionar');
+			const sinFusionar = git(bloqueada, 'rev-parse', 'HEAD');
+			git(worktree, 'worktree', 'lock', '--reason', 'disco externo', bloqueada);
+			if (!conCarpeta) rmSync(bloqueada, { recursive: true });
+			const r = runAbort();
+			const motivos = [queja('worktree', 'remove', '--force', bloqueada), queja('branch', '-D', 'wt/pipeline-acceptance')];
+			expect(motivos[0]).toContain('disco externo');
+			expect(r).toEqual({ codigo: 0, stdout: informe(`${restaurado(base)}\n${quedo('wt/pipeline-acceptance', motivos.join('\n'))}`, 0), stderr: '' });
+			expect(ramas()).toEqual(['v2', 'wt/pipeline-acceptance']);
+			expect(git(worktree, 'rev-parse', 'wt/pipeline-acceptance')).toBe(sinFusionar);
+			expect([bloqueada, libre].map((dir) => existsSync(dir))).toEqual([conCarpeta, false]);
+			git(worktree, 'worktree', 'unlock', bloqueada);
+			expect(runAbort()).toEqual({ codigo: 0, stdout: informe(restaurado(base), 0), stderr: '' });
+			expect(ramas()).toEqual(['v2']);
+		} finally {
+			for (const dir of [bloqueada, libre]) rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('a branch of a role open in another worktree stays there, and it says which one', () => {
+		conParalelos(['acceptance', 'ui']);
+		const base = cabeza();
+		const otro = `${worktree}-otro`;
+		git(worktree, 'worktree', 'add', '-q', '-b', 'wt/pipeline-ui', otro);
+		try {
+			const r = runAbort();
+			const motivo = queja('branch', '-D', 'wt/pipeline-ui');
+			expect(motivo).toContain(otro);
+			expect(r).toEqual({ codigo: 0, stdout: informe(`${restaurado(base)}\n${quedo('wt/pipeline-ui', motivo)}`, 0), stderr: '' });
+			expect(ramas()).toEqual(['v2', 'wt/pipeline-ui']);
+			expect(existsSync(otro)).toBe(true);
+		} finally {
+			rmSync(otro, { recursive: true, force: true });
+		}
+	});
+
 	const USO = 'uso: bdd-pipeline abort [--hard]\n  Descarta los commits y cambios del worktree compartido y borra los temporales de la feature.\n  --hard  además borra paquete-actual: abandona la feature\n';
 	it.each([[['-h']], [['--help']], [['--hard', '--help']]])('%j shows the usage and touches nothing, also without a config', (args) => {
 		const antes = commit('uno');

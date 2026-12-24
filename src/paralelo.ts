@@ -4,8 +4,9 @@
 // them back into the shared worktree and cleans up.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Config } from './config.ts';
+import { git } from './sistema.ts';
 
 /** The parallel group containing `rol`, if any. */
 export function grupoParaleloDe(config: Config, rol: string): string[] | undefined {
@@ -53,6 +54,24 @@ export function tmpsParalelos(config: Config, worktree: string): string[] {
 export function existeRamaParalela(worktree: string, config: Config, rol: string): boolean {
 	const r = spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${ramaParalela(config, rol)}`], { cwd: worktree });
 	return r.status === 0;
+}
+
+/**
+ * Removes the role's temporary worktree and its branch (`-d` only a merged one, `-D` with the commits it did not merge).
+ * When git refuses to delete the branch, gives the notice that names it and says why; undefined when no branch is left.
+ */
+export function quitarParalelo(worktree: string, config: Config, rol: string, borrado: '-d' | '-D'): string | undefined {
+	const wtRol = worktreeParalelo(worktree, rol);
+	const rama = ramaParalela(config, rol);
+	// Also without its folder: until git forgets that worktree, it does not delete the branch checked out there.
+	const delWorktree = git(worktree, 'worktree', 'remove', '--force', wtRol);
+	if (!existeRamaParalela(worktree, config, rol)) return undefined;
+	const deLaRama = git(worktree, 'branch', borrado, rama);
+	if (deLaRama.ok) return undefined;
+	// What git said of the role's worktree is a reason only when the branch is checked out there (a locked one).
+	const abiertaEn = git(worktree, 'for-each-ref', '--format=%(worktreepath)', `refs/heads/${rama}`).salida;
+	const motivos = !delWorktree.ok && basename(abiertaEn) === basename(wtRol) ? [delWorktree, deLaRama] : [deLaRama];
+	return `Quedó la rama ${rama}, que git no borró:\n${motivos.map((m) => m.salida).join('\n')}`;
 }
 
 /** The last commit signed `By <rol>.` on the role's parallel branch since `base`, if any: abbreviated (`sha`) and whole (`completo`). */

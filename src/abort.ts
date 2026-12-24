@@ -4,7 +4,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout } from './config.ts';
 import { git, leerPrimero } from './sistema.ts';
-import { existeRamaParalela, ramaParalela, worktreeParalelo } from './paralelo.ts';
+import { quitarParalelo } from './paralelo.ts';
 
 function limpiarTemporales(dir: string, hard: boolean): string[] {
 	if (!existsSync(dir)) return [];
@@ -49,12 +49,11 @@ function restaurar(worktree: string, base: string): boolean {
 	return ok;
 }
 
-/** Removes the worktrees and the branches of the parallel roles that were left. */
+/** Removes the worktrees and the branches of the parallel roles that were left, and says which branch git did not delete. */
 function quitarParalelos(config: Config, worktree: string): void {
 	for (const rol of (config.roles.parallel ?? []).flat()) {
-		// Also without its folder: until git forgets that worktree, it does not delete the branch checked out there.
-		git(worktree, 'worktree', 'remove', '--force', worktreeParalelo(worktree, rol));
-		if (existeRamaParalela(worktree, config, rol)) git(worktree, 'branch', '-D', ramaParalela(config, rol));
+		const aviso = quitarParalelo(worktree, config, rol, '-D');
+		if (aviso) console.log(`! ${aviso}`);
 	}
 }
 

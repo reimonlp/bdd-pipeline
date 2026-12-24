@@ -353,6 +353,57 @@ describe('merge: what it says, and what it leaves', () => {
 		expect(merge()).toEqual(no('no hay ramas paralelas para integrar'));
 	});
 
+	/** What git says when it refuses that command: the notice carries it whole, in the language git has. */
+	function queja(...args: string[]): string {
+		const r = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8' });
+		expect(r.status).not.toBe(0);
+		return r.stderr.trim();
+	}
+	const conAviso = (rama: string, motivo: string, roles: string) => ({ ...bien(roles), stdout: `⚠ Quedó la rama ${rama}, que git no borró:\n${motivo}\n${bien(roles).stdout}` });
+
+	it.each([[true], [false]])('a locked worktree of a role (with its folder: %j) stays with its branch, and it says so with what git said', (conCarpeta) => {
+		const dirs = [listo('acceptance'), listo('ui')];
+		git(worktree, 'worktree', 'lock', '--reason', 'disco externo', dirs[0]);
+		if (!conCarpeta) rmSync(dirs[0], { recursive: true });
+		const r = merge();
+		const motivos = [queja('worktree', 'remove', '--force', dirs[0]), queja('branch', '-d', 'wt-acceptance')];
+		expect(motivos[0]).toContain('disco externo');
+		expect(r).toEqual(conAviso('wt-acceptance', motivos.join('\n'), 'acceptance, ui'));
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-acceptance']);
+		expect(checkouts()).toEqual([principal, worktree, dirs[0]]);
+		expect(existsSync(dirs[0])).toBe(conCarpeta);
+		expect(['acceptance', 'ui'].map((rol) => readFileSync(join(worktree, `src/${rol}.ts`), 'utf8'))).toEqual(['acceptance\n', 'ui\n']);
+		git(worktree, 'worktree', 'unlock', dirs[0]);
+		expect(merge()).toEqual(bien('acceptance'));
+		expect(ramas()).toEqual(['v2', 'wt']);
+	});
+
+	it('a branch open in another worktree stays there, and it says which one', () => {
+		const otro = join(raiz, 'otro');
+		git(principal, 'worktree', 'remove', '--force', listo('ui'));
+		git(principal, 'worktree', 'add', '-q', otro, 'wt-ui');
+		const r = merge();
+		const motivo = queja('branch', '-d', 'wt-ui');
+		expect(motivo).toContain(otro);
+		expect(r).toEqual(conAviso('wt-ui', motivo, 'ui'));
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-ui']);
+		expect(checkouts().sort()).toEqual([principal, worktree, otro].sort());
+	});
+
+	it('a branch with commits its upstream lacks is not forced: it stays without its worktree, and it says why', () => {
+		const dir = listo('ui');
+		git(worktree, 'update-ref', 'refs/remotes/origen/ui', 'wt-ui~1');
+		git(worktree, 'config', 'remote.origen.url', 'no-existe');
+		git(worktree, 'config', 'remote.origen.fetch', '+refs/heads/*:refs/remotes/origen/*');
+		git(worktree, 'config', 'branch.wt-ui.remote', 'origen');
+		git(worktree, 'config', 'branch.wt-ui.merge', 'refs/heads/ui');
+		const r = merge();
+		expect(r).toEqual(conAviso('wt-ui', queja('branch', '-d', 'wt-ui'), 'ui'));
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-ui']);
+		expect(existsSync(dir)).toBe(false);
+		expect(checkouts()).toEqual([principal, worktree]);
+	});
+
 	it('takes the first group that has something to merge, and leaves the others', () => {
 		configurar([['acceptance', 'ui'], ['cleaner', 'architect'], ['hardener', 'qa']]);
 		listo('architect');
