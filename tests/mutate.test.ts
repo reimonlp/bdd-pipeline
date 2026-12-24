@@ -227,7 +227,8 @@ describe('generarMutantes: what it says of each mutant', () => {
 		["a\nb\nc\n'+' + b\n", 'python'],
 		['\treturn a;\n\treturn b\n\treturn null;\n\treturn undefined\n\treturn a; b\n', 'js'],
 		['  return a\n  return None\n  return a + \\\n    b\n  return a  # b\n', 'python'],
-		["x = 'a \\\nb - c';\ny = d - e;\n", 'js']
+		["x = 'a \\\nb - c';\ny = d - e;\n", 'js'],
+		['# a - b\n\treturn a - b;\n', 'otro']
 	] as const)('gives for %j with CRLF the same as without it, in %s', (codigo, lenguaje) => {
 		const esperados = generarMutantes(codigo, lenguaje);
 		expect(esperados).not.toEqual([]);
@@ -237,6 +238,17 @@ describe('generarMutantes: what it says of each mutant', () => {
 	it('names the return without the spaces around it', () => {
 		expect(generarMutantes('\treturn a  ')).toEqual([m(1, 1, 'return a', 'return undefined;', 'retorno')]);
 		expect(generarMutantes('\treturn a  ', 'python')).toEqual([m(1, 1, 'return a', 'return None', 'retorno')]);
+	});
+
+	it('a \\r that does not end a line is one more character of it', () => {
+		const codigo = 'a;\r\nb;\rc + d;\r\n';
+		const suma = m(2, 5, '+', '-', 'aritmética');
+		expect(generarMutantes(codigo)).toEqual([suma]);
+		expect(aplicarMutante(codigo, suma)).toBe('a;\r\nb;\rc - d;\r\n');
+	});
+
+	it('the first line of a script says what runs it also after a BOM', () => {
+		expect(generarMutantes('\uFEFF#!/usr/bin/env node --a - b\r\na - b')).toEqual([m(2, 2, '-', '+', 'aritmética')]);
 	});
 
 	it.each(['', '\n\n', 'a'])('%j has none', (codigo) => {

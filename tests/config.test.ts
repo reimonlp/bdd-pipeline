@@ -220,7 +220,11 @@ describe('cargarConfig: what it accepts and the whole message of what it does no
 		expect(errorDe(con('roles.skippable', { qa: { untouched: valor } }))).toBe('bdd-pipeline: roles.skippable.qa.untouched tiene que ser una lista de rutas');
 	});
 
-	it.each([[['src/']], [['src/', 'package.json']], [[]], [undefined]])('accepts the untouched %j of a role', (valor) => {
+	it('looks at the untouched of every role', () => {
+		expect(errorDe(con('roles.skippable', { core: { untouched: ['src/'] }, qa: { untouched: 'src/' } }))).toBe('bdd-pipeline: roles.skippable.qa.untouched tiene que ser una lista de rutas');
+	});
+
+	it.each([[['src/']], [['src/', 'package.json']], [[]], [['']], [undefined]])('accepts the untouched %j of a role', (valor) => {
 		expect(errorDe(con('roles.skippable', { qa: { untouched: valor } }))).toBeUndefined();
 	});
 
