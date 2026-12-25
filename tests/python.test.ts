@@ -180,13 +180,15 @@ describe.skipIf(!existsSync(APS) || !hayPytest)('python acceptance', () => {
 	});
 
 	it.each([
-		['a failing test', 'assert saludo == esperado', 'assert False', 'test_failure'],
+		['a failing test', 'import re', 'import re', 'test_failure'],
+		['a suite that fails without the mutant too', 'assert saludo == esperado', 'assert False', 'infrastructure_error'],
 		['a passing test', 'assert saludo == esperado', 'pass', 'test_success'],
 		['a steps module that does not load', 'import re', 'import modulo_que_no_existe', 'infrastructure_error']
 	])('the mutation runner reports %s', (_caso, viejo, nuevo, outcome) => {
 		cli(['generate']);
 		escribir('tests/acceptance/steps/__init__.py', PASOS.replace(viejo, nuevo));
-		const job = { id: 'm1', feature_json: `${GENERADO}/ir/saludo.json`, generated_dir: GENERADO };
+		escribir('mutado.json', leer(`${GENERADO}/ir/saludo.json`).replace('Hola Ana', 'Chau Ana'));
+		const job = { id: 'm1', feature_json: 'mutado.json', generated_dir: GENERADO };
 		const r = spawnSync(process.execPath, [WORKER], {
 			cwd: proyecto,
 			encoding: 'utf8',

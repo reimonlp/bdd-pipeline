@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 import { ejecutarPaso } from '../src/acceptance/dispatch.ts';
@@ -367,16 +368,27 @@ exit 0
 });
 
 describe('el runner worker', () => {
-	function job(linea: object): Promise<Record<string, unknown>> {
+	const job = async (linea: object) => (await enOrden([linea]))[0];
+
+	/** Sends each job once the one before was answered, as the mutator does. */
+	function enOrden(lineas: object[]): Promise<Record<string, unknown>[]> {
 		return new Promise((resolver) => {
 			const proceso = spawn(process.execPath, [WORKER], {
 				cwd: proyecto,
 				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'una' }
 			});
-			let salida = '';
-			proceso.stdout.on('data', (t) => (salida += String(t)));
-			proceso.on('close', () => resolver(JSON.parse(salida.trim())));
-			proceso.stdin.end(`${JSON.stringify(linea)}\n`);
+			const respuestas: Record<string, unknown>[] = [];
+			const mandar = () => {
+				const linea = lineas[respuestas.length];
+				if (linea) proceso.stdin.write(`${JSON.stringify(linea)}\n`);
+				else proceso.stdin.end();
+			};
+			createInterface({ input: proceso.stdout }).on('line', (linea) => {
+				respuestas.push(JSON.parse(linea) as Record<string, unknown>);
+				mandar();
+			});
+			proceso.on('close', () => resolver(respuestas));
+			mandar();
 		});
 	}
 
@@ -387,9 +399,60 @@ describe('el runner worker', () => {
 		expect(registro('npx')).toEqual(['vitest', 'run', '--project', 'acceptance', 'acceptance/generated/una.acceptance.test.ts', `ACCEPTANCE_IR=${join(proyecto, 'tmp/m1.json')}`]);
 	});
 
-	it('un test que falla es test_failure', async () => {
-		falso('npx', 1);
-		expect(await job({ id: 'm2', feature_json: 'x.json', generated_dir: 'g' })).toMatchObject({ outcome: 'test_failure' });
+	/** A test command that fails with a mutated IR, and without one exits with `sinMutar`. */
+	function fallaMutado(sinMutar: number): void {
+		falso('npx');
+		writeFileSync(join(raiz, 'bin/npx'), `#!/bin/bash\necho "ir=$ACCEPTANCE_IR" | tee -a "${raiz}/npx.log"\n[ -n "$ACCEPTANCE_IR" ] && exit 1\nexit ${sinMutar}\n`);
+	}
+
+	it('un test que falla es test_failure si sin mutar pasa, también con un ACCEPTANCE_IR en el entorno', async () => {
+		fallaMutado(0);
+		process.env.ACCEPTANCE_IR = 'ajeno.json';
+		try {
+			expect(await job({ id: 'm2', feature_json: 'x.json', generated_dir: 'g' })).toMatchObject({ id: 'm2', outcome: 'test_failure', error: '' });
+		} finally {
+			delete process.env.ACCEPTANCE_IR;
+		}
+		expect(registro('npx')).toEqual([`ir=${join(proyecto, 'x.json')}`, 'ir=']);
+	});
+
+	it('un test que falla también sin mutar es infrastructure_error, con lo que dijo la suite', async () => {
+		fallaMutado(1);
+		expect(await job({ id: 'm2', feature_json: 'x.json', generated_dir: 'g' })).toMatchObject({
+			id: 'm2',
+			outcome: 'infrastructure_error',
+			output: 'ir=\n',
+			error: 'la suite sin mutar falla en el proyecto: no hay nada que medir'
+		});
+	});
+
+	const TRES = ['m1', 'm2', 'm3'].map((id) => ({ id, feature_json: `${id}.json`, generated_dir: 'g' }));
+
+	it('la suite sin mutar corre una sola vez: en verde vale para los mutantes que siguen, en rojo ya no se corre ninguno', async () => {
+		fallaMutado(0);
+		expect((await enOrden(TRES)).map((r) => r.outcome)).toEqual(['test_failure', 'test_failure', 'test_failure']);
+		expect(registro('npx').filter((l) => l === 'ir=')).toHaveLength(1);
+		rmSync(join(raiz, 'npx.log'));
+		fallaMutado(1);
+		expect((await enOrden(TRES)).map((r) => [r.id, r.outcome])).toEqual([['m1', 'infrastructure_error'], ['m2', 'infrastructure_error'], ['m3', 'infrastructure_error']]);
+		expect(registro('npx')).toEqual([`ir=${join(proyecto, 'm1.json')}`, 'ir=']);
+	});
+
+	it('si la suite sin mutar no llega a terminar no hay nada medido: tampoco se vuelve a correr', async () => {
+		fallaMutado(0);
+		const ruta = join(raiz, 'bin/npx');
+		writeFileSync(ruta, readFileSync(ruta, 'utf8').replace('exit 0', () => 'kill -9 $$'));
+		const r = await enOrden(TRES);
+		expect(r.map((x) => x.outcome)).toEqual(['infrastructure_error', 'infrastructure_error', 'infrastructure_error']);
+		expect(r[2].error).toBe('la suite sin mutar falla en el proyecto: no hay nada que medir (señal SIGKILL)');
+		expect(registro('npx')).toHaveLength(2);
+	});
+
+	it('la suite sin mutar no tiene el límite de un mutante: corre todo el feature', async () => {
+		fallaMutado(0);
+		const ruta = join(raiz, 'bin/npx');
+		writeFileSync(ruta, readFileSync(ruta, 'utf8').replace('exit 0', 'exec sleep 3'));
+		expect(await job({ id: 'm1', feature_json: 'x.json', generated_dir: 'g', timeout: '1500ms' })).toMatchObject({ outcome: 'test_failure' });
 	});
 
 	it('la config decide el comando de los tests y el sufijo del test generado', async () => {
@@ -517,7 +580,7 @@ export const steps = [
 	function conBuild(acceptance: Record<string, unknown> = {}) {
 		preparar(acceptance);
 		pasos(BUILD);
-		writeFileSync(join(proyecto, '.gitignore'), 'salida/\ntmp/\nnode_modules\n');
+		writeFileSync(join(proyecto, '.gitignore'), 'salida/\ntmp/\nnode_modules\nacceptance/generated/\n');
 		mkdirSync(join(proyecto, 'salida'));
 		writeFileSync(join(proyecto, 'salida/original'), 'intacto');
 		git(proyecto, 'init', '-q');
@@ -532,6 +595,75 @@ export const steps = [
 		expect(existsSync(join(proyecto, 'salida/saludo'))).toBe(false);
 		const repetida = mutar('--survivors', '--workers', '4');
 		expect(repetida.stdout).toContain('total=4 killed=0 survived=4 errors=0');
+	});
+
+	it.each(['generados', 'generados/', './generados'])('una carpeta de tests generados ignorada en el primer nivel (%s) también es propia de cada copia', (generatedDir) => {
+		conBuild({ mutationRunner: 'process', generatedDir });
+		const vitest = leer('vitest.config.ts');
+		writeFileSync(join(proyecto, 'vitest.config.ts'), vitest.replace('acceptance/generated/', 'generados/'));
+		writeFileSync(join(proyecto, '.gitignore'), `${leer('.gitignore')}generados/\n`);
+		// The steps are the copy's: a link to the folder would load the project's.
+		pasos(PASOS("if (!import.meta.url.includes('bdd-pipeline-mutacion-gherkin-')) throw new Error(import.meta.url);"));
+		expect(mutar('--level', 'full', '--workers', '2').stdout).toContain('total=4 killed=0 survived=4 errors=0');
+		expect(leer('generados/saludo.acceptance.test.ts')).toContain('Generado');
+	});
+
+	it('los tests generados dentro de una carpeta ignorada enlazada corren desde el proyecto', () => {
+		conBuild({ mutationRunner: 'process', generatedDir: 'gen/aceptacion' });
+		writeFileSync(join(proyecto, 'vitest.config.ts'), leer('vitest.config.ts').replace('acceptance/generated/', 'gen/aceptacion/'));
+		writeFileSync(join(proyecto, '.gitignore'), `${leer('.gitignore')}gen/\n`);
+		pasos(DEBIL);
+		expect(mutar('--level', 'full', '--workers', '2').stdout).toContain('total=4 killed=2 survived=2 errors=0');
+	});
+
+	it('una carpeta de tests generados fuera del proyecto no se copia a ningún lado, y el error lo dice', () => {
+		// One level deeper than a copy is: from there the same path is another folder.
+		proyecto = join(raiz, 'hondo/proyecto');
+		mkdirSync(proyecto, { recursive: true });
+		conBuild({ mutationRunner: 'process', generatedDir: '../../generados-afuera' });
+		const copiada = join(tmpdir(), 'generados-afuera');
+		try {
+			expect(mutar('--level', 'full', '--workers', '2').stdout).toContain('la suite sin mutar falla en la copia');
+			expect(existsSync(join(raiz, 'generados-afuera'))).toBe(true);
+			expect(existsSync(copiada)).toBe(false);
+		} finally {
+			rmSync(copiada, { recursive: true, force: true });
+		}
+	});
+
+	it('sin git no hay copias: el error dice que la suite falla en el proyecto', () => {
+		preparar();
+		pasos(ROTO);
+		expect(mutar('--level', 'full', '--workers', '2').stdout).toContain('la suite sin mutar falla en el proyecto: no hay nada que medir');
+	});
+
+	it.each([
+		['in-process', '1'],
+		['process', '1'],
+		['in-process', '2'],
+		['process', '2']
+	])('con %s y %s workers, si la suite falla sin mutar ningún mutante cuenta como muerto', (mutationRunner, workers) => {
+		conBuild({ mutationRunner });
+		pasos(ROTO);
+		const r = mutar('--level', 'full', '--workers', workers);
+		expect(r.codigo).toBe(1);
+		expect(r.stdout).toContain('total=4 killed=0 survived=0 errors=4');
+		expect(r.stdout).toContain('la suite sin mutar falla');
+		expect(r.stdout).toContain('paso roto');
+		expect(leer(FEATURE_SALUDO)).not.toContain('mutation-stamp');
+	});
+
+	it('una suite verde en el proyecto que falla en la copia, por algo ignorado que la copia no tiene, es un error y lo dice', () => {
+		conBuild({ mutationRunner: 'process' });
+		pasos(PASOS("readFileSync('datos/cache/x');").replace('export const', "import { readFileSync } from 'node:fs';\nexport const"));
+		mkdirSync(join(proyecto, 'datos/cache'), { recursive: true });
+		writeFileSync(join(proyecto, 'datos/cache/x'), '');
+		writeFileSync(join(proyecto, 'datos/leer.txt'), '');
+		writeFileSync(join(proyecto, '.gitignore'), `${leer('.gitignore')}datos/cache/\n`);
+		expect(mutar('--level', 'full', '--workers', '1').stdout).toContain('total=4 killed=0 survived=4 errors=0');
+		const r = mutar('--level', 'full', '--workers', '2');
+		expect(r.stdout).toContain('total=4 killed=0 survived=0 errors=4');
+		expect(r.stdout).toContain('la suite sin mutar falla en la copia del proyecto donde trabaja el worker');
 	});
 
 	it('las copias de los workers se borran al terminar', () => {
@@ -628,7 +760,7 @@ export const steps = [
 		});
 	}
 
-	it('corre cada IR mutado sin Vitest y con los pasos cargados una sola vez: el original pasa y un valor que el handler verifica falla', async () => {
+	it('corre cada IR mutado sin Vitest y sin volver a cargar los pasos en cada uno: el original pasa y un valor que el handler verifica falla', async () => {
 		const chau = (f: typeof IR) => void (f.scenarios[0].examples[1].saludo = 'Chau Luis');
 		const r = await jobs([mutante('m1', chau), mutante('m2', chau), mutante('m3')]);
 		for (const id of ['m1', 'm2']) {
@@ -637,13 +769,34 @@ export const steps = [
 		}
 		expect(r.m3).toMatchObject({ outcome: 'test_success', error: '' });
 		expect(registro('npx')).toEqual([]);
-		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n');
+		// The unmutated run that the first failure asks for gets a thread of its own; m2 and m3 share the next.
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(3));
+	});
+
+	it('la suite sin mutar corre en un hilo nuevo: lo que dejó a medias el mutante no la pone en rojo', async () => {
+		const sucios = PASOS.replace('export function createWorld', 'let ocupado = false;\n\nexport function createWorld')
+			.replace("console.log('el handler imprime');", "if (ocupado) throw new Error('ocupado');\n\t\t\tocupado = true;")
+			.replace(/(throw new Error\(`saludo.*\n)/, '$1\t\t\tocupado = false;\n');
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), sucios);
+		const r = await jobs([mutante('m1', (f) => void (f.scenarios[0].examples[0].saludo = 'Chau'))]);
+		expect(r.m1).toMatchObject({ outcome: 'test_failure', error: '' });
+	});
+
+	it('la suite sin mutar corre cuando el hilo del mutante ya terminó: lo que dejó tomado queda libre', async () => {
+		const conLock = PASOS.replace("import { appendFileSync } from 'node:fs';", "import { appendFileSync } from 'node:fs';\nimport { DatabaseSync } from 'node:sqlite';\n\nconst db = new DatabaseSync('lock.db');")
+			.replace("console.log('el handler imprime');", "db.exec('BEGIN EXCLUSIVE');")
+			.replace(/(throw new Error\(`saludo.*\n)/, "$1\t\t\tdb.exec('ROLLBACK');\n");
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), conLock);
+		const chau = (f: typeof IR) => void (f.scenarios[0].examples[0].saludo = 'Chau');
+		const r = await jobs([mutante('m1', chau), mutante('m2', chau)]);
+		expect([r.m1, r.m2].map((x) => [x.outcome, x.error])).toEqual([['test_failure', ''], ['test_failure', '']]);
 	});
 
 	it('un mutante que sobrevive descarta el hilo: corrió toda la suite y lo que retuvo no llega al siguiente', async () => {
 		const r = await jobs([mutante('m1'), mutante('m2'), mutante('m3', (f) => void (f.scenarios[0].examples[0].saludo = 'Chau'))]);
 		expect([r.m1.outcome, r.m2.outcome, r.m3.outcome]).toEqual(['test_success', 'test_success', 'test_failure']);
-		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(3));
+		// The fourth is the unmutated run that m3's failure asks for.
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(4));
 	});
 
 	// Every execution retains about 40 MB in the module: several jobs exhaust a thread that one job fits in.
@@ -667,7 +820,7 @@ export const steps = [
 		expect(r.m1).toMatchObject({ outcome: 'infrastructure_error' });
 		expect(r.m1.error).toContain('ERR_WORKER_OUT_OF_MEMORY');
 		expect(r.m2).toMatchObject({ outcome: 'test_failure' });
-		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(3));
+		expect(readFileSync(join(proyecto, 'cargas.log'), 'utf8')).toBe('carga\n'.repeat(4));
 	});
 
 	it('un escenario que el IR mutado ya no tiene con ese nombre es test_failure, como en el test generado', async () => {

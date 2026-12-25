@@ -53,6 +53,12 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   the whole suite and the steps may retain memory from it; a mutant that finds the
   thread out of memory runs once more on a new one before it counts as an error.
 
+A failure kills a mutant only when the same suite passes without it. The first
+time a mutant fails, each runner worker also runs the feature unmutated, once (in
+a new thread with `in-process`, and with up to 30 minutes): if that is red or does
+not finish, every mutant from there on is an error (`la suite sin mutar falla
+…: no hay nada que medir`, with the suite's output), and the feature is not stamped.
+
 With more than one worker, each runner worker works in its own copy of the project (see [`acceptance-mutate`](commands.md#cmd-acceptance-mutate)), with either runner.
 
 ## Python
