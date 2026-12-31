@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=04348afa11fb0e57aaf35c724ff590bb63f0b17124a3891dbb059f42c10af631
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-31T20:44:35.584828593Z","feature_name":"generate-blood","feature_path":"features/generate-blood.feature","background_hash":"f56d964ebc3ca24f127c863703527ca1078a4da7453cc4df7a963e480a282850","implementation_hash":"sha256:d3ceb18cb77336f21f9dfb89f29d4b9ba1a1acdfb8c66cbf47276c3da23435cc","scenarios":[{"index":0,"name":"generate-blood 1","scenario_hash":"97f09dda67dd00820a52f741d6d835b256a0951690919ce8defd9ad4a016ee86","mutation_count":12,"result":{"Total":12,"Killed":12,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:44:35.584828593Z"},{"index":1,"name":"generate-blood 2","scenario_hash":"db3376b99f4f7e84b2eaa0a22c6edb3075882eb7ead31e49a061501a22cfb8ec","mutation_count":4,"result":{"Total":4,"Killed":4,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:44:35.584828593Z"},{"index":2,"name":"generate-blood 3","scenario_hash":"fa7392a31a052a3cda4bea61dc6666a22f8c76732917056e1173452f44242ba1","mutation_count":1,"result":{"Total":1,"Killed":1,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:44:35.584828593Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: generate-blood
   generate with a generatedSuffix that ends in .blood writes, per feature, the IR
   and a Blood entrypoint with one test per scenario and per Examples row, plus one

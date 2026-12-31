@@ -60,7 +60,7 @@ pub fn unsupported(text: str) needs { std.test.Asserts } {
 
 /// A capture that is a whole `<placeholder>` is the row's value.
 fn resolve(capture: str, example: Map<str, str>) -> str needs { std.test.Asserts } {
-    let placeholder = regex.Matcher.compile(r"^<([A-Za-z0-9_]+)>$", regex.CompileOptions {}) catch { _ => return capture.clone() }
+    let placeholder = regex.Matcher.compile(r"^<([A-Za-z0-9_]+)>$", regex.CompileOptions {}) catch { regex.Refused { .. } => return capture.clone() }
     let .Some(found) = placeholder.captures(capture) else { return capture.clone() }
     match example.get_cloned(found.text(capture, 1) ?? "") {
         .Some(value) => value

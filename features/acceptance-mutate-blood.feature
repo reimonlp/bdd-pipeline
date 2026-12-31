@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=10e8ea6d46193cf99826740d7eb019cb1eba5fe6660d26614a988081e7006c75
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-31T20:44:51.682962314Z","feature_name":"acceptance-mutate-blood","feature_path":"features/acceptance-mutate-blood.feature","background_hash":"efd1eb4f5076f276944ba6ebf7b4dbe5ce7e75058ff43e96dfdfa90cb476cfc9","implementation_hash":"sha256:3d2a1611261adf380a83c7a159cdb9631b0c996119fe83887c465d383135cba3","scenarios":[{"index":0,"name":"acceptance-mutate-blood 1","scenario_hash":"88a70606493050db5f79286d63e6fe639d51379ad361fb085f3c2297f8d514f3","mutation_count":10,"result":{"Total":10,"Killed":10,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:44:51.682962314Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: acceptance-mutate-blood
   acceptance-mutate on a Blood project: only exit 1 of blood test kills a mutant;
   exit 2 and any other exit are infrastructure errors of the run. The equivalence

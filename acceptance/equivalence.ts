@@ -1,9 +1,11 @@
 // Project filter for equivalent mutations (mutator-spec.md, "Equivalent Mutation Filters").
 // A mutation is equivalent when the scenario's Then steps cannot tell it from the original because the CLI, the
 // hook or the MCP server treats both values alike: every rule names the steps it relies on and the class of values it covers.
+import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { esObjeto } from '../src/config.ts';
 import { configInicial } from '../src/init.ts';
+import { generarMutantes } from '../src/mutate.ts';
 import type { Example, Feature, Scenario } from '../src/acceptance/ir.ts';
 
 /** The tools the server lists (spec «mcp: the server», mcp-acciones 1 asserts the list). */
@@ -210,14 +212,39 @@ function claseDeAcceptanceMutate(codigo: string): string | undefined {
 	return estado === 1 ? 'muerto' : estado === 0 ? 'vivo' : 'error';
 }
 
+/**
+ * The path that `mutate` is run on and the file is written to: where nothing prints it, the program tells a path from
+ * another only by its test files (named by the stem, in the same directory) and, when the fake blood answers by the
+ * language, by whether it is a .blood file.
+ */
+function equivaleUnaRutaDeMutate(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
+	const original = fila[key];
+	if (!tiene(escenario, `I run "bdd-pipeline mutate" with the options "<${key}>"`) || !textos(escenario).some((t) => t.startsWith(`the file "<${key}>" contains`))) return false;
+	if (textos(escenario).some((t) => t.includes(`<${key}>`) && t.startsWith('the output'))) return false;
+	if (listaDeRutas(mutada)?.length !== 1) return false;
+	const eligePruebas = textos(escenario).some((t) => t.startsWith('blood was run with the arguments'));
+	const segunElLenguaje = textos(escenario).some((t) => new RegExp(`^the fake blood exits with <[^>]+> when "<${key}>" contains`).test(t));
+	if (eligePruebas && (posix.dirname(original) !== posix.dirname(mutada) || posix.parse(original).name !== posix.parse(mutada).name)) return false;
+	return !segunElLenguaje || original.endsWith('.blood') === mutada.endsWith('.blood');
+}
+
 /** The runs of the Blood features whose Then steps cannot tell `mutada` from `original`. */
 function equivaleEnBlood(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
 	const original = fila[key];
 	// init picks the preset by the root's manifests: another list of files that picks the same preset prints the same line.
-	if (tiene(escenario, `the project has the empty files "<${key}>"`) && textos(escenario).some((t) => t.startsWith('the output has the line "escrito bdd-pipeline.config.json (preset: '))) {
+	// What the Then steps see of the preset: the line init prints, or the paths of the acceptance it writes.
+	const veElPreset = textos(escenario).some((t) => t.startsWith('the output has the line "escrito bdd-pipeline.config.json (preset: ') || /^the JSON of "bdd-pipeline.config.json" has "<[^>]+>" at "acceptance"$/.test(t));
+	if (tiene(escenario, `the project has the empty files "<${key}>"`) && veElPreset) {
 		const [a, b] = [listaDeRutas(original), listaDeRutas(mutada)];
-		return a !== undefined && b !== undefined && presetDeArchivos(a) === presetDeArchivos(b);
+		if (a === undefined || b === undefined) return false;
+		// A --preset in the same row names the preset: the files do not pick it.
+		const elige = textos(escenario).some((t) => /^I run "bdd-pipeline init" with the options "<([^>]+)>"$/.exec(t)?.[1] !== undefined && /--preset\b/.test(fila[/<([^>]+)>/.exec(t)![1]] ?? ''));
+		return elige || presetDeArchivos(a) === presetDeArchivos(b);
 	}
+	// mutate prints the sites it finds (their line, kind and operator): a mutated source that has the same sites reads the same.
+	const sitios = (codigo: string) => generarMutantes(codigo, 'blood').map((m) => `${m.linea} ${m.etiqueta} ${m.original} ${m.reemplazo}`);
+	if (textos(escenario).some((t) => new RegExp(`^the file "[^"]+\\.blood" contains "<${key}>"$`).test(t))) return isDeepStrictEqual(sitios(original), sitios(mutada));
+	if (equivaleUnaRutaDeMutate(escenario, fila, key, mutada)) return true;
 	// Only exit 1 of blood test kills a mutated IR and only 0 lets it survive: any other exit is an error of the run.
 	if (tiene(escenario, `the fake blood exits with <${key}> when it runs a mutated IR`)) {
 		const [a, b] = [claseDeAcceptanceMutate(original), claseDeAcceptanceMutate(mutada)];

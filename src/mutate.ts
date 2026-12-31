@@ -294,7 +294,7 @@ class LectorDeBlood extends LectorDeMascara {
 	private readonly huecos: { llaves: number; cierre: string }[] = [];
 
 	leer(): boolean[] {
-		while (this.i < this.codigo.length) this.leerToken();
+		while (this.codigo[this.i] !== undefined) this.leerToken();
 		return this.esCodigo;
 	}
 
@@ -331,7 +331,7 @@ class LectorDeBlood extends LectorDeMascara {
 	private leerCadena(cierre: string, desde: number): void {
 		const { codigo } = this;
 		let j = desde;
-		while (j < codigo.length && !codigo.startsWith(cierre, j) && !codigo.startsWith('${', j)) j += codigo[j] === '\\' || codigo.startsWith('$$', j) ? 2 : 1;
+		while (codigo[j] !== undefined && !codigo.startsWith(cierre, j) && !codigo.startsWith('${', j)) j += codigo[j] === '\\' || codigo.startsWith('$$', j) ? 2 : 1;
 		const hueco = codigo.startsWith('${', j);
 		if (hueco) this.huecos.push({ llaves: this.llaves, cierre });
 		this.saltar(j + (hueco ? 2 : cierre.length));
@@ -340,7 +340,7 @@ class LectorDeBlood extends LectorDeMascara {
 	private leerCaracter(): void {
 		const { codigo } = this;
 		let j = this.i + 1;
-		while (j < codigo.length && codigo[j] !== "'" && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
+		while (codigo[j] !== undefined && codigo[j] !== "'" && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
 		this.saltar(j + 1);
 	}
 

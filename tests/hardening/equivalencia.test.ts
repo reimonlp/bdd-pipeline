@@ -104,4 +104,78 @@ describe('oráculo de mutantes equivalentes del Gherkin', () => {
 		expect(equivale(feature(['the result\'s "texto" does not contain "<fuera>"'], [{ fuera: 'Texto' }]), 'fuera', 'TExto')).toBe(false);
 		expect(isEquivalent(feature([], [{ a: 'b' }]), { scenario: 3, example: 0, key: 'a', mutated: 'c' })).toBe(false);
 	});
+
+	describe('Blood', () => {
+		const PRESET = 'the output has the line "escrito bdd-pipeline.config.json (preset: <preset>)"';
+		const init = (...mas: string[]) => feature(['the project has the empty files "<archivos>"', 'I run "bdd-pipeline init" with the options "<opciones>"', ...mas], [{ archivos: 'package.blood, requirements.txt', opciones: '' }]);
+
+		it('init: otra lista de archivos que elige el mismo preset equivale, y una que elige otro no', () => {
+			for (const f of [init(PRESET), init('the JSON of "bdd-pipeline.config.json" has "<acceptance>" at "acceptance"')]) {
+				expect(equivale(f, 'archivos', 'package.blood, requirements.txt')).toBe(true);
+				expect(equivale(f, 'archivos', 'workspace.blood')).toBe(true);
+				expect(equivale(f, 'archivos', 'package.blood, pubspec.yaml')).toBe(false);
+				expect(equivale(f, 'archivos', 'requirements.txt')).toBe(false);
+				expect(equivale(f, 'archivos', 'package.blood, ../requirements.txt')).toBe(false);
+			}
+			expect(equivale(init('the command exits with code 0'), 'archivos', 'workspace.blood')).toBe(false);
+		});
+
+		it('init: con --preset en la fila los archivos no eligen nada', () => {
+			const f = feature(['the project has the empty files "<archivos>"', 'I run "bdd-pipeline init" with the options "<opciones>"', PRESET], [{ archivos: 'requirements.txt', opciones: '--preset blood' }, { archivos: 'requirements.txt', opciones: '' }]);
+			expect(equivale(f, 'archivos', 'rEquirements.txt')).toBe(true);
+			expect(equivale(f, 'archivos', 'rEquirements.txt', 1)).toBe(false);
+			expect(equivale(f, 'archivos', 'a b')).toBe(false);
+		});
+
+		it('acceptance-mutate: solo la salida 1 mata un IR mutado, 0 lo deja vivo y cualquier otra es un error', () => {
+			const f = feature(['the fake blood exits with <salida> when it runs a mutated IR'], [{ salida: '1' }]);
+			expect(equivale(f, 'salida', '257')).toBe(true);
+			expect(equivale(f, 'salida', '0')).toBe(false);
+			expect(equivale(f, 'salida', '2')).toBe(false);
+			expect(equivale(feature(['the fake blood exits with <salida> when it runs a mutated IR'], [{ salida: '3' }]), 'salida', '4')).toBe(true);
+			expect(equivale(feature(['the fake blood exits with <salida> when it runs a mutated IR'], [{ salida: '0' }]), 'salida', '256')).toBe(true);
+			expect(equivale(f, 'salida', 'x')).toBe(false);
+		});
+
+		it('mutate: 0 sobrevive, 2 lo rechaza el compilador de un .blood y cualquier otra salida mata', () => {
+			const regla = (archivo: string) => feature(['the fake blood exits with <salida> when "<archivo>" contains "a - b"'], [{ salida: '1', archivo }]);
+			expect(equivale(regla('src/calc.blood'), 'salida', '3')).toBe(true);
+			expect(equivale(regla('src/calc.blood'), 'salida', '2')).toBe(false);
+			expect(equivale(regla('src/calc.blood'), 'salida', '0')).toBe(false);
+			expect(equivale(regla('src/calc.py'), 'salida', '2')).toBe(true);
+			expect(equivale(regla('src/calc.py'), 'salida', '0')).toBe(false);
+			expect(equivale(feature(['the fake blood exits with <salida> when "<archivo>" contains "a - b"'], [{ salida: '2', archivo: 'src/calc.blood' }]), 'salida', '258')).toBe(true);
+		});
+
+		it('mutate: un código mutado que deja los mismos sitios se lee igual, y otro no', () => {
+			const f = feature(['the file "src/calc.blood" contains "<codigo>"', 'the output has a line containing "src/calc.blood:1  <mutante>"'], [{ codigo: 'fn f(x: Vec<int>) -> bool { x.len() > 0 }', mutante: "x" }]);
+			expect(equivale(f, 'codigo', 'fN f(x: Vec<int>) -> bool { x.len() > 0 }')).toBe(true);
+			expect(equivale(f, 'codigo', 'fn f(x: Vec<int>) -> bool { x.len() >= 0 }')).toBe(false);
+			expect(equivale(f, 'codigo', 'fn f(x: Vec<int>) -> bool { x.len() > 0 } + 1')).toBe(false);
+			expect(equivale(feature(['the file "src/calc.py" contains "<codigo>"'], [{ codigo: 'a > b' }]), 'codigo', 'a >= b')).toBe(false);
+		});
+
+		it('mutate: una ruta que ninguna salida imprime solo importa por el stem de sus pruebas y, según el lenguaje, por ser .blood', () => {
+			const pruebas = feature(['the file "<archivo>" contains "let c = a + b"', 'I run "bdd-pipeline mutate" with the options "<archivo>"', 'blood was run with the arguments "test --fail-fast <prueba>"'], [{ archivo: 'src/pago.blood', prueba: 'src/pago_tests.blood' }]);
+			expect(equivale(pruebas, 'archivo', 'src/pago.blooD')).toBe(true);
+			expect(equivale(pruebas, 'archivo', 'src/pagO.blood')).toBe(false);
+			expect(equivale(pruebas, 'archivo', 'srC/pago.blood')).toBe(false);
+			const lenguaje = feature(['the file "<archivo>" contains "x"', 'the fake blood exits with <codigo> when "<archivo>" contains "a - b"', 'I run "bdd-pipeline mutate" with the options "<archivo>"', 'the output does not contain "Rechazados"'], [{ archivo: 'src/calc.blood', codigo: '2' }]);
+			expect(equivale(lenguaje, 'archivo', 'src/calC.blood')).toBe(true);
+			expect(equivale(lenguaje, 'archivo', 'src/calc.bLood')).toBe(false);
+			expect(equivale(lenguaje, 'archivo', 'src/calc.ts')).toBe(false);
+			expect(equivale(lenguaje, 'archivo', 'src calc.blood')).toBe(false);
+			const sinSalida = feature(['the file "<archivo>" contains "x"', 'I run "bdd-pipeline mutate" with the options "<archivo>"', 'the output has the line "falla"'], [{ archivo: 'src/calc.blood' }]);
+			expect(equivale(sinSalida, 'archivo', 'src/calc.bLood')).toBe(true);
+			expect(equivale(sinSalida, 'archivo', 'src/calcxts')).toBe(true);
+			const impresa = feature(['the file "<archivo>" contains "x"', 'I run "bdd-pipeline mutate" with the options "<archivo>"', 'the output has the line "<archivo>:1"'], [{ archivo: 'src/calc.blood' }]);
+			expect(equivale(impresa, 'archivo', 'src/calC.blood')).toBe(false);
+		});
+
+		it('mutate --timeout: de 1 a 59 segundos mata a un blood que se cuelga 60', () => {
+			const f = feature(['I run "bdd-pipeline mutate" with the options "src/calc.blood --timeout <timeout>"', 'the fake blood hangs when "src/calc.blood" contains "a - b"'], [{ timeout: '2s' }]);
+			for (const ok of ['1s', '59s', '30s']) expect(equivale(f, 'timeout', ok)).toBe(true);
+			for (const no of ['0s', '60s', '2m', '500ms', 'x']) expect(equivale(f, 'timeout', no)).toBe(false);
+		});
+	});
 });

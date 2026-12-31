@@ -1,3 +1,8 @@
+# mutation-stamp: sha256=67901c0cb14040945ae13c3366c9505e9f8fb45d9efc7397fe6651cd8d87a1e1
+# acceptance-mutation-manifest-begin
+# {"version":1,"tested_at":"2026-12-31T20:45:07.804175032Z","feature_name":"mutate-blood","feature_path":"features/mutate-blood.feature","background_hash":"f122538616b9671c3e1d745e9a3da4af98ab494501f3b0913b0a83e8c0e5771b","implementation_hash":"sha256:414bf90ace58208b7ef1564e0a04fb05ada8d014e2153f5c2e812ebfc64d926d","scenarios":[{"index":0,"name":"mutate-blood 1","scenario_hash":"d51ca23d2846548a1c524040076614dd648aa6991a27b801d689f1716b0cb89c","mutation_count":17,"result":{"Total":17,"Killed":17,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:45:07.804175032Z"},{"index":1,"name":"mutate-blood 2","scenario_hash":"5dea3230a88b3a7151416ea2cde38780973bf7b4177bdf24d07bac87d6e53e9d","mutation_count":8,"result":{"Total":8,"Killed":8,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:45:07.804175032Z"},{"index":2,"name":"mutate-blood 3","scenario_hash":"36e80cb00fbcded1af3c90173591df8569fbf218d12f4eb2e3fde9ded247ba8e","mutation_count":3,"result":{"Total":3,"Killed":3,"Survived":0,"Errors":0},"tested_at":"2026-12-31T20:45:07.804175032Z"}]}
+# acceptance-mutation-manifest-end
+
 Feature: mutate-blood
   mutate reads a .blood file as Blood: // and /// comments, strings ("...",
   """...""", r"...", r#"..."#) and chars are not code, while the ${...} holes of a

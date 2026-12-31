@@ -225,6 +225,15 @@ describe.skipIf(!hayBlood || !existsSync(APS))('the generated Blood suite under 
 		expect(blood(['test', ENTRADA], { ACCEPTANCE_IR: join(proyecto, 'mutado.json') }).codigo).toBe(0);
 	});
 
+	it('the generated runtime and entrypoint pass blood lint', () => {
+		expect(cli(['generate']).codigo).toBe(0);
+		for (const archivo of [`${GENERADO}/runtime_tests.blood`, ENTRADA]) {
+			const r = blood(['lint', archivo]);
+			expect(r.salida).not.toMatch(/warning|error/);
+			expect(r.codigo).toBe(0);
+		}
+	});
+
 	it('a scenario missing from the IR fails asking to regenerate the entrypoints', () => {
 		expect(cli(['generate']).codigo).toBe(0);
 		const ir = JSON.parse(leer(`${GENERADO}/ir/suma.json`));
