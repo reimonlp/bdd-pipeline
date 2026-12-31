@@ -1,0 +1,52 @@
+# lenguaje-blood
+
+## Specs
+
+## Decisions
+
+Facts the orchestrator verified with the official binary, `blood 0.0.28` (not to be investigated again):
+
+- Blood is Anomaly's general-purpose language (https://github.com/anomalyco/blood, MIT), compiled to native (Clang 16+) and WebAssembly. First public release 2026-12-22; v0.0.28 on 2026-12-30. Pre-alpha: «no backward compatibility before 1.0». Other projects share the name and are unrelated (jkindrix/blood, NielsTilch/Compiler).
+- A project is recognized by `package.blood` (or `workspace.blood`) at its root. Sources are `.blood`. `blood test` discovers tests in `*_tests.blood` (also `*_spec.blood`, `tests.blood`, inline `test "name" { }`). `blood test [TARGET...]` takes files and directories; `-x`/`--fail-fast` stops at the first failure.
+- No imports: each file declares `namespace a.b`, and everything is named by its full path. Every `.blood` file under the package is compiled together: one file that does not compile makes every `blood test` fail, even of another file.
+- Exit codes of `blood test`: 0 green; 1 a test failed (assert, trap or uncaught error); 2 does not compile, unknown target, or no test matches. The same split as pytest's: only 1 kills a Gherkin mutant.
+- `blood test` caches verdicts; a change of the `ACCEPTANCE_IR` variable or of the file it reads invalidates the cache (tested).
+- A test reads the environment and files with `provide { std.sys.Host } { std.sys.Env.var("X") ?? "..."; std.sys.Fs.read_text(path)? }`, and the JSON IR decodes with `@derive(std.Json)`: the runtime can read the IR at run time, as the TypeScript and Python runtimes do.
+- The language is static: no dynamic loading of the steps module, no stored closures that capture. Two steps-module shapes work: (A) a table `steps() -> Vec<Step>` of `{ pattern, run: fn(mut World, [str]) -> () }`, whose handlers cannot declare `fails` or `needs` (no `?`, no services such as files or the clock) and whose failing `assert` traps without showing the values; (B) one `run(pattern, mut World, args) needs {...} fails {...}` with a `match` on the pattern plus a `patterns()` list: `?`, services, and `0 != 4` on failure, but each pattern is written twice.
+- The standard library has no regular expressions; the official `regex` package is added with `blood pkg add regex` and downloaded from GitHub. Without dependencies: patterns with holes, e.g. `sumo {}`.
+- Lexical facts for `mutate`: comments are only `//` and `///`; strings `"..."` with interpolation `$x` / `${expr}`, `"""`, `r"..."`, `r#"..."#`; chars `'x'`; operators `&& || ! == != < <= > >= + - * / %`; also `->`, `=>`, `??`, `?`, ranges `..` and `..=`, generics `Vec<T>`. No `undefined`/`null` and no implicit conversion: `return undefined;` does not compile. A mutant that does not compile exits 2.
+- Verified by the analyst (2026-12-31): a steps module named `*_tests.blood` can be called from another test file (and test files stay out of `blood build`); `blood test <dir>` runs the tests under that directory.
+- Where the code treats Python specially today: `src/init.ts` (`Preset`, `detectarPreset`, `configInicial`, `presetPedido`), `src/argumentos.ts:81` (init's usage), `src/acceptance/python.ts`, `src/acceptance/build.ts`, `src/acceptance/generator.ts`, `src/acceptance-mutate.ts` (equivalence bridge), `src/acceptance-runner-worker.ts` (exit code 1), `src/mutate.ts` (`lenguajeDe`, the mask, the operators, `CORTES`, the exit codes); docs `acceptance.md`, `commands.md`, `config.md`, `tuning.md`, `README.md`, `README.es.md`. Precedent: `odd/tasks/python-acceptance.md`. The flutter preset has known defects: it is not a model.
+
+Analyst decisions:
+
+- D1 (2026-12-31, analyst): scope: Blood gets what Python got: `init --preset blood` and its detection, `generate`, `acceptance-mutate` and `mutate`, with their docs (`acceptance.md` gets a `## Blood` section next to `## Python`; `commands.md`, `tuning.md`, `README.md` and `README.es.md` name Blood where they list the stacks and runners). The output and behavior for TypeScript, Python and Flutter projects do not change. Why: «compatibility» for a language already has a meaning here, the Python precedent.
+- D2 (2026-12-31, analyst): the preset is `blood`: `init [--preset ts|flutter|python|blood]`, and the unknown-preset error lists it. Detection order: `pubspec.yaml` → flutter; `package.blood` or `workspace.blood` → blood; the Python markers → python; else ts. Why: the Blood manifests only exist in Blood projects, while a `requirements.txt` can sit in any project for its scripts.
+- D3 (2026-12-31, analyst): the preset's values mirror Python's: `generatedDir` `tests/acceptance/generated`, `generatedSuffix` `_acceptance_tests.blood` (Blood discovers tests only in `*_tests.blood`), `stepsModule` `tests/acceptance/steps_tests.blood` (a test file, so it stays out of `blood build` and may use `provide`), `runCommand` `["blood", "test"]` (the runner appends the feature's file; a directory there would run every feature against one feature's mutated IR, Python's S3), no `mutationRunner` (so `process`), `gate.vars.testCommand` and `gate.steps.test` `blood test`, `agents.vars` like Python's (`src/core`, `src/ui`, `src/routes`, `src/adapters`, `tests/hardening`) with `acceptanceCommand` `blood test tests/acceptance`. The `equivalenceModule` follows P3. Why: same layout and the same reasons as the Python preset; they are starting values that `tuning.md` already tells each project to review.
+- D4 (2026-12-31, analyst): with a `workspace.blood` root, `init` writes the same paths; the `## Blood` docs say that every `.blood` file belongs to one package, so the acceptance paths must point inside a member. Why: `init` never inspects the project's layout for any preset; its paths are starting values.
+- D5 (2026-12-31, analyst): `generate` with a `generatedSuffix` that ends in `.blood` writes, per feature, `ir/<stem>.json` as today and a Blood entrypoint with one `test` per scenario and Examples row (its name carries the scenario's number and name, and the row's number), plus a full copy of the Blood runtime in `generatedDir`, named as a test file, so the generated suite runs without bdd-pipeline installed. Same semantics as the TypeScript and Python runtimes: Background, Examples, `<placeholder>` replaced by the row's value, each step matches exactly one pattern (`Paso no soportado: "…"`, `Paso ambiguo (N handlers): "…"`), `ACCEPTANCE_IR` overrides the IR at run time, and a scenario missing from the IR fails asking to regenerate the entrypoints. The namespaces of the generated files are derived (from the steps module and the package); no new config key. Captured values reach the handler as text; the handler converts them. Why: parity with Python's S1; a new key would be config the user must learn for something the files already say.
+- D6 (2026-12-31, analyst): `acceptance-mutate` on a Blood project: only exit 1 of `blood test` kills a mutant; 2 (does not compile, unknown target, no test matches) and any other exit are infrastructure errors. `in-process` is not supported for Blood: the docs say to keep `process`, as for Python. Why: the same rule as pytest (Python's S2); in-process needs a steps module Node can load.
+- D7 (2026-12-31, analyst): `mutate` reads a `.blood` file as Blood: `//` and `///` comments, strings (`"..."`, `"""…"""`, `r"..."`, `r#"..."#`) and chars are not code, while the `${…}` holes of a string are, as in JavaScript templates. It mutates the same kinds as JavaScript (comparison, equality, arithmetic, `true`/`false`, `&&`/`||`); it never mutates `->`, `=>`, `?`, `??`, `..`, `..=` or the angle brackets of a type (`Vec<T>`), and it has no `return` mutation. Why: no new mutation kinds beyond the existing set; those tokens only give programs that do not compile, and `return undefined;` does not exist in Blood.
+- D8 (2026-12-31, analyst): `blood test` is a known runner for `mutate`: it adds `--fail-fast` unless `-x` or `--fail-fast` is already written, and it accepts test files for the killer-first runs (the test files matching the target's stem are `<stem>_tests.blood`). Why: like pytest, `flutter test`, `dart test`.
+- D9 (2026-12-31, analyst): for a `.blood` target, a mutant whose run exits 2 (the compiler rejects it) is neither killed nor a survivor: it is left out of the score, counted on its own line of the summary, not recorded in `mutantes-muertos.json`, and runs again next time. A timeout still kills. Other languages are unchanged, and a suite that exits 2 without mutants still exits 1 with `la suite falla sin mutantes (exit 2): no hay nada que medir`. Why: a program the compiler rejects is not one the tests could judge; counting it killed inflates the score and counting it as a survivor is noise (the usual convention of mutation tools, e.g. Stryker's «compile error»).
+- D10 (2026-12-31, analyst): a cached verdict of `blood test` never hides a mutant: neither a mutated source in `mutate` nor a mutated IR in `acceptance-mutate`, also with `--workers` copies. Why: the twin of Python's «a stale `.pyc` never hides a mutant» (S4); the orchestrator verified it for the IR only, the roles verify it for the sources.
+- D11 (2026-12-31, analyst): no check of Blood's version in `init` or `doctor`; the `## Blood` docs name the version it was tested with (0.0.28) and warn that Blood is pre-alpha, with no backward compatibility before 1.0. Why: Python's pytest version is not checked either, and a check would block projects on a newer Blood that still works.
+- D12 (2026-12-31, analyst): `doctor`, `install` and the agent templates are unchanged: they have nothing stack-specific beyond `agents.vars`, which the preset sets. Why: nothing in them names a language.
+- D13 (2026-12-31, analyst): this repo's tests never require `blood`: they use a fake `blood` (in `tests/apoyo.ts` style), and any test against the real binary skips when `blood` is not on the PATH, as `crapper`'s does (`tests/complejidad.test.ts`). CI does not install Blood. No new dependency of bdd-pipeline. Why: the orchestrator's limits; Blood is pre-alpha and downloaded by hand.
+
+## Artifacts
+
+### Traceability (@s ↔ test)
+
+## core
+Allowed edits:
+
+## acceptance
+Allowed edits:
+
+## ui
+Allowed edits:
+
+## Log
+
+- L1 (2026-12-31): quiero q investigues sobre un nuevo lenguaje de programacion q se llama blood e implementemos la compatibilidad en el proyecto bdd utilizando el mismo bdd
