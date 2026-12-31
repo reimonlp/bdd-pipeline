@@ -65,16 +65,97 @@ Analyst decisions:
 
 ## Artifacts
 
+- Gherkin: `features/init-blood.feature` (S1, S2, S3, S4), `features/generate-blood.feature` (S5, S6, S8, S9, S10, S11, S17), `features/acceptance-mutate-blood.feature` (S7, S12, S13), `features/mutate-blood.feature` (S14, S15), `features/mutate-blood-rechazados.feature` (S7, S16)
+- What the scenarios cover:
+  - `init-blood`: detection (root manifests, order against flutter and the Python markers, a manifest below the root is not one), the unknown-preset error (case-sensitive), the `-h` usage, the `acceptance` section with `package.blood`, with `workspace.blood` and a member, and with `--preset blood` over a Python marker (exactly the paths, no `mutationRunner`), `gate.vars`, `gate.steps` and `agents.vars`, `package.blood` untouched, no `package.lock`, `blood` never run.
+  - `generate-blood`: the files under `generatedDir` (IR, metadata, entrypoint, one runtime for every feature), the tests each entrypoint declares and their names, another suffix that ends in `.blood`, no generated file naming the bdd-pipeline checkout (a full copy, not an import), no `blood` run, `package.blood` without `regex` untouched.
+  - `acceptance-mutate-blood`: exit 1 kills, 0 survives, 2 and 3 are errors (with a `.py` equivalence module, so only the exit is under test); a `.blood` equivalence module goes through a bridge that `blood test` runs with `BLOOD_NO_VERDICT_CACHE=1`, a failing bridge stops the run before any mutant, the bridge is not left in the project, and a missing module stops it naming the module.
+  - `mutate-blood`: one mutation site per line, with every non-code form of S14 beside it; `blood test` with `--fail-fast` added or kept, the flag right after the runner's words; the killer-first run of `<stem>_tests.blood` (in `tests/` and beside the source).
+  - `mutate-blood-rechazados`: exit 2 of a `.blood` mutant out of the score and on its own line, not reported as a survivor, run again next time; another exit and another language kill as before; every mutant rejected; a timeout kills; a suite that exits 2 without mutants.
+- Real compiler only. The scenarios run without Blood (D13): a fake `blood` first in the PATH records its calls and exits as each scenario says. What only the real compiler shows has no scenario and is not to be faked: it goes to core's tests against the real binary, which skip when `blood` is not on the PATH (as `tests/complejidad.test.ts` does with crapper):
+  - S6: the generated entrypoint and runtime compile and run: Background before each scenario, each Examples row, a whole `<placeholder>` capture replaced and `Falta el valor de <x> en el ejemplo`, `Paso no soportado: "<texto>"`, `Paso ambiguo (N handlers): "<texto>"`, `ACCEPTANCE_IR` read at run time, a scenario missing from the IR asking to regenerate, the namespaces derived with no new key, captured values as text.
+  - S7: a cached verdict never hides a mutated IR (`acceptance-mutate`) nor a mutated source (`mutate`, in place and with `--workers` copies sharing the cache): a fake has no cache.
+  - S8: without `regex` the generated suite does not compile, exit 2 with `regex.… is not bound`.
+  - S9, S10, S11: the steps-module contract: `create_world`, `patterns`, `run` with `needs` and `fails`, search not anchored, groups 1 to n in order, `""` for a group that did not take part, a listed pattern `run` does not handle fails with `Paso no soportado`, an invalid regex names the pattern.
+  - S13: a `.blood` equivalence module that compiles answers through the bridge (its candidates dropped), an `is_equivalent` that fails is an infrastructure error, and after a successful run the bridge is not in the project either.
+  - A scenario name with `"`, `\`, `$` or `{` gives a test that compiles and carries the name.
+- The real binary (`blood 0.0.28`, not installed in the system): core, acceptance and hardener run their tests with `S=/tmp/claude-1000/-home-reimon-Work-bdd-pipeline/f17bc010-41c8-43d9-9b8c-0d3973d38918/scratchpad; export BLOOD_CACHE_DIR="$S/blood-cache" PATH="$S/blood-dist/x:$PATH"`, so the real-binary tests do not skip. A prototype with `regex`, `patterns()` and `run` with `match` is in `$S/toy/rx` (its `package.blood` has the `regex` test dependency, already in the cache). CI does not install Blood and the acceptance never needs it.
+- Readings the scenarios fix (no decision covers them):
+  - The Blood runtime is `runtime_tests.blood` in `generatedDir`, one for every feature.
+  - A scenario's test is named `<n> <name>`, a row's `<n> <name> [example_<r>]`, `<n>` the scenario's place in the feature from 1 and `<r>` the row's from 1 (the `example_<r>` of the other runtimes).
+  - The summary line of the rejected mutants is `Rechazados por el compilador (exit 2): <n>`, printed only when some mutant was rejected. The score is killed over killed plus survivors (4 of 5 is `80%`); a rejected mutant is not in the survivors' list; with every mutant rejected there is no `NaN` and `mutate` exits 0 (nothing survived). `Total mutantes` is not fixed by the scenarios.
+  - A `.blood` equivalence module that does not exist stops `acceptance-mutate` with exit 1 and a message that names its path, before any mutant; a bridge run that fails ends with the filter's message `el filtro de equivalentes falló` and exit 1, before any mutant. Either way no bridge is left.
+  - Detection looks only at the project root: `lib/package.blood` is not a Blood project. `--preset` is case-sensitive.
+  - The killer-first run is `blood test --fail-fast <files>`.
+- QA: no `qa/` procedure. This repository is a CLI with no UI and `qa` is not in its chain; the scenarios drive the CLI end to end.
+
 ### Traceability (@s ↔ test)
 
+- S1: init-blood «init-blood 1»
+- S2: init-blood «init-blood 2, init-blood 3»
+- S3: init-blood «init-blood 4, init-blood 5»
+- S4: init-blood «init-blood 4, init-blood 6»; `doctor`, `install` and the agent templates unchanged: no scenario, the existing doctor and install features and tests and `tests/fixtures/tareas-hogar-agents/`, which do not change
+- S5: generate-blood «generate-blood 1, generate-blood 2, generate-blood 3»
+- S6: generate-blood «generate-blood 1» (one test per scenario and per row, their names); the run semantics: no scenario, core's tests against the real blood (skip without it)
+- S7: acceptance-mutate-blood «no scenario: a fake blood has no verdict cache»; mutate-blood-rechazados «no scenario»; core's tests against the real blood, for `acceptance-mutate` and for `mutate` with and without `--workers` (skip without it)
+- S8: generate-blood «generate-blood 1, generate-blood 2, generate-blood 3» (no check of the package, no blood run); the suite that does not compile without `regex`: core's test against the real blood (skip without it); the docs: core, same commit
+- S9: generate-blood «no scenario: the steps module runs only under the real compiler»; core's tests against the real blood (skip without it)
+- S10: generate-blood «no scenario: the regex package runs only under the real compiler»; core's tests against the real blood (skip without it)
+- S11: generate-blood «no scenario: the step's failure comes from the generated runtime»; core's tests against the real blood (skip without it)
+- S12: acceptance-mutate-blood «acceptance-mutate-blood 1»; `in-process` not supported: the docs, core, same commit
+- S13: acceptance-mutate-blood «acceptance-mutate-blood 2, acceptance-mutate-blood 3»; a bridge that compiles and answers, and leaves nothing after a successful run: core's tests against the real blood (skip without it)
+- S14: mutate-blood «mutate-blood 1»; strings and comments that span lines (`"""…"""` over several lines): core's unit tests of `generarMutantes`
+- S15: mutate-blood «mutate-blood 1, mutate-blood 2, mutate-blood 3»
+- S16: mutate-blood-rechazados «mutate-blood-rechazados 1, mutate-blood-rechazados 2, mutate-blood-rechazados 3, mutate-blood-rechazados 4, mutate-blood-rechazados 5, mutate-blood-rechazados 6»
+- S17: generate-blood «no scenario: the docs, written by core in the same commit (CLAUDE.md)»; the rule on the tests holds for the five features (fake blood) and for core's real-binary tests (they skip without blood)
+
 ## core
-Allowed edits:
+**Allowed edits**: `src/init.ts`, `src/argumentos.ts`, `src/acceptance/build.ts`, `src/acceptance/generator.ts`, `src/acceptance/python.ts`, `src/acceptance/blood.ts`, `src/acceptance/*.blood`, `src/acceptance-mutate.ts`, `src/acceptance-runner-worker.ts`, `src/mutate.ts`, `tests/init.test.ts`, `tests/argumentos.test.ts`, `tests/hardening/init.test.ts`, `tests/generate.test.ts`, `tests/acceptance-mutate.test.ts`, `tests/mutate.test.ts`, `tests/blood.test.ts`, `tests/apoyo.ts`, `docs/acceptance.md`, `docs/commands.md`, `docs/tuning.md`, `README.md`, `README.es.md`
+
+**Visible behavior** (the readings the scenarios fix are in `## Artifacts`):
+- `init`: the `blood` preset of S3 (exactly those `acceptance` keys, no `mutationRunner`), detected from `package.blood` or `workspace.blood` at the root after `pubspec.yaml` and before the Python markers; `Opciones válidas: ts, flutter, python, blood`; the usage line of `-h` says `[--preset ts|flutter|python|blood]` (`src/argumentos.ts`).
+- `generate` with a suffix that ends in `.blood`: per feature `ir/<stem>.json`, its metadata and `<stem><suffix>` with one `test "<n> <name>"` per scenario without Examples and one `test "<n> <name> [example_<r>]"` per row, plus `runtime_tests.blood`, a full copy of the Blood runtime: no generated file names bdd-pipeline's checkout. No `blood` run, no check of `package.blood`.
+- `acceptance-mutate` (runner worker): for a `.blood` suffix only exit 1 is `test_failure`; 2 and any other exit are `infrastructure_error`, as pytest's. A `.blood` `equivalenceModule` (by extension; `.ts` and `.py` as today): it must exist (else exit 1 naming it, before the mutator runs a mutant); the bridge is a Blood test run with `blood test` and `BLOOD_NO_VERDICT_CACHE=1`, reading its input path and writing its output path from environment variables, written where it compiles with the generated runtime and removed when the run ends, whatever the result. A bridge run that fails, or gives no answer, fails the filter.
+- `mutate` on a `.blood` file: the Blood mask (S14) and no `retorno` mutation; `blood test` is a known runner (`--fail-fast`, already written as `-x` or `--fail-fast`, accepts files; the stem's test files are `<stem>_tests.blood`); for a `.blood` target exit 2 of a mutant's run is neither killed nor survivor (S16), with the summary line `Rechazados por el compilador (exit 2): <n>`. Every other language and exit as today.
+
+**Rules**:
+- Tests against the real binary in `tests/blood.test.ts`, skipped when `blood` is not on the PATH, for each item of «Real compiler only» in `## Artifacts`; run them with the PATH given there, so they do not skip on your machine. They build a Blood project in a temporary directory (the `regex` test dependency as in `$S/toy/rx`), run `generate` and `blood test` on it, and check the exit code and the output (the step messages of S6 and S11). The rest of the tests use a fake `blood` (in `tests/apoyo.ts` style) and never need the binary (D13).
+- Unit tests of `generarMutantes` for Blood: what does not fit one line in a scenario (`"""…"""` and `r#"…"#` over several lines, a `///` line, `${…}` holes with nested strings).
+- The output and behavior of TypeScript, Python and Flutter projects do not change (D1): the existing tests stay as they are, except the ones that pin the preset list (`tests/argumentos.test.ts`, `tests/hardening/init.test.ts`).
+- Docs (S17, CLAUDE.md): `## Blood` in `docs/acceptance.md` next to `## Python` with everything S17 lists (the tested version 0.0.28 and the pre-alpha warning included), `docs/commands.md` (`init`, `generate`, `acceptance-mutate`, `mutate`), `docs/tuning.md` (`blood pkg add regex --test`, `test_caps` with `.Env` and `.Fs`, `workspace.blood` and the acceptance paths inside a member, `process` only), `README.md` and `README.es.md` where they list the stacks and runners.
 
 ## acceptance
-Allowed edits:
+**Allowed edits**: `acceptance/steps/`, `acceptance/equivalence.ts`
+
+**Features to connect**: `features/init-blood.feature`, `features/generate-blood.feature`, `features/acceptance-mutate-blood.feature`, `features/mutate-blood.feature`, `features/mutate-blood-rechazados.feature`
+
+**Environment**: the scenarios never need Blood; they need `bb` with the APS checkout (as `generate` already does) and `python3` (acceptance-mutate-blood 1, as the Python preset's tests do). Run the suite also with the PATH of the real binary given in `## Artifacts`: the fake must come first in the scenarios' PATH, so the real one is never called.
+
+**Changes to existing steps**: `Then the command exits with code <n>` must also take a `<placeholder>` (acceptance-mutate-blood 1); a new step's number capture too (`with <filas> Examples rows`, `exits with <codigo>`). The pattern is matched against the step's text before its placeholders are replaced.
+
+**New steps** (quoted values are captures; lists are comma-separated, any order unless the step says «in order»; paths are relative to the scenario's project):
+- `Given the project has the empty files "<archivos>"`: each file empty, its directories created.
+- `Given a Blood package "<nombre>" without dependencies`: `package.blood` at the root, `Package {` / `    name: "<nombre>"` / `    version: "0.1.0"` / `}`, no `test_deps`.
+- `Given the project's tools.apsBbEdn is the one of the bdd-pipeline under test`: sets `tools.apsBbEdn` in the scenario's config to the absolute path of the `bb.edn` the checkout under test names in its own `bdd-pipeline.config.json`, `~` expanded with the real HOME (the runs get the scenario's HOME).
+- `Given the feature "<ruta>" with a Background, the scenario "<uno>" and the Scenario Outline "<dos>" with <filas> Examples rows`: writes that feature, named after its file: a Background with one step, `Scenario: <uno>` with two steps, `Scenario Outline: <dos>` whose steps use `<a>`, `<b>` and `<total>` and whose Examples have `<filas>` rows of different numbers.
+- The fake blood. `Given a fake blood on the PATH that exits with <n>`: an executable `blood` in a directory of the scenario outside the project, first in the PATH of every later CLI run of the scenario (also the ones `mutate` and `acceptance-mutate` start); each call appends a record (its arguments, its working directory, `ACCEPTANCE_IR`, `BLOOD_NO_VERDICT_CACHE`) and exits with the first of its rules that applies, in the order of the steps, or else with `<n>`. Rules:
+  - `Given the fake blood exits with <n> when "<archivo>" contains "<texto>"`: the file, in the call's working directory, when the call starts.
+  - `Given the fake blood exits with <n> when it runs a mutated IR`: `ACCEPTANCE_IR` is set and the IR it names differs, as data, from `ir/<stem>.json` beside the entrypoint it runs (its last argument, `<dir>/<stem><suffix>`).
+  - `Given the fake blood exits with <n> when it runs anything but "<archivo>"`: no argument of the call is that file.
+  - `Given the fake blood hangs when "<archivo>" contains "<texto>"`: sleeps 60 s (`mutate --timeout` kills it).
+- `Then blood was not run`: no record. `Then blood was run with the arguments "<argumentos>"`: some record's arguments, joined with spaces, are exactly those. `Then blood never ran "<archivo>"`: no record has that file among its arguments. `Then blood ran a test file other than "<archivo>" with BLOOD_NO_VERDICT_CACHE set to "1"`: some record with `test` as its first argument, a `.blood` file other than that one among the rest, and `BLOOD_NO_VERDICT_CACHE=1`.
+- `Then the files under "<dir>" are exactly "<archivos>"`: every regular file under it, any depth, relative to it.
+- `Then the Blood files of the project are exactly "<archivos>"`: every `*.blood` file of the project, any depth (`tmp/` included), `.git` aside.
+- `Then the Blood tests declared in "<archivo>" are, in order, "<tests>"`: the names of the file's `test "…"` declarations, in order, as Blood reads the string.
+- `Then no file under "<dir>" contains the path of the bdd-pipeline checkout under test`: neither its absolute path nor its real path.
+- `Then every mutation in the report is "<estado>"` (`killed`, `survived`, `error`): the mutator's summary line `total=N killed=K survived=S errors=E` has N > 0 and the count of that state equals N.
+
+**Reuses**: `an empty git repository with an empty .gitignore`, `a project freshly initialized with bdd-pipeline init`, `the file "…" contains "…"`, `the config's "…" is "…"`, `"bdd-pipeline …" has already run once`, `I run "bdd-pipeline …"` (with the options, with the arguments), `the command exits with code`, `the output has the line`, `the output has a line containing`, `the output has a line starting with`, `the output does not contain`, `the JSON of "…" has "…" at "…"`, `the command left "…" unchanged`, `"…" does not exist`.
+
+**Equivalent mutants to expect** from `acceptance-mutate` on these features: in acceptance-mutate-blood 1, any exit but 0 and 1 is an error, so the error rows' `codigo` values are equivalent among themselves; in mutate-blood-rechazados 3, any exit of the `.blood` row but 0 and 2 kills, and any non-zero one of the `.ts` row; in mutate-blood-rechazados 5, any `limite` shorter than the hang; in init-blood 1, files that pick the same preset.
 
 ## ui
-Allowed edits:
+**Allowed edits**:
 
 ## Log
 
