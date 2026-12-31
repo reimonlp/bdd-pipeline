@@ -1,0 +1,69 @@
+// APS acceptance runtime for Blood, the twin of runtime.ts and runtime.py.
+// `bdd-pipeline generate` copies it next to the entrypoints as runtime_tests.blood, in a namespace of the project's
+// package. Blood loads nothing at run time and a helper cannot fail with the steps module's errors, so each generated
+// test calls the steps module itself: this runtime reads the IR, builds each execution and picks each step's pattern.
+namespace acceptance_generated.runtime
+
+@derive(std.Json) pub struct Step { pub keyword: str, pub text: str }
+@derive(std.Json) pub struct Scenario { pub name: str, pub steps: Vec<Step>, pub examples: Vec<Map<str, str>> }
+@derive(std.Json) pub struct Feature { pub name: str, pub background: Option<Vec<Step>>, pub scenarios: Vec<Scenario> }
+
+/// One mutated Examples cell, as the equivalence filter receives it.
+@derive(std.Json) pub struct Candidate { pub scenario: u64, pub example: u64, pub key: str, pub mutated: str }
+
+/// The steps of one scenario's run, the Background first, and the Examples row they run with.
+pub struct Execution { pub steps: Vec<Step>, pub example: Map<str, str> }
+
+/// The pattern of the steps module that matched a step, and its groups 1 to n.
+pub struct Call { pub pattern: str, pub values: Vec<str> }
+
+/// The mutation runner points ACCEPTANCE_IR at the mutated IR.
+pub fn load_feature(default_ir: str) -> Feature needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = std.sys.Env.var("ACCEPTANCE_IR") ?? default_ir
+    std.json.decode<Feature>(std.sys.Fs.read_text(path)?)?
+}
+
+/// The run of the scenario `index` named `name`, with its Examples row `row`; it fails when the IR no longer has them.
+pub fn execution(feature: Feature, index: u64, name: str, row: u64) -> Execution needs { std.test.Asserts } {
+    let missing = "El IR no tiene el escenario $index \"$name\"; regenerar los entrypoints."
+    let none = Execution { steps: [], example: Map.new() }
+    let .Some(scenario) = feature.scenarios.get_cloned(index) else { std.test.fail_msg(missing); return none }
+    if scenario.name != name { std.test.fail_msg(missing) }
+    let steps: Vec<Step> = feature.background.clone() ?? []
+    for step in scenario.steps { steps.push(step.clone()) }
+    if scenario.examples.is_empty() { return Execution { steps, example: Map.new() } }
+    let .Some(example) = scenario.examples.get_cloned(row) else { std.test.fail_msg(missing); return none }
+    Execution { steps, example }
+}
+
+/// The one pattern of `patterns` whose regular expression is found in the step's text, with its groups in order.
+pub fn dispatch(patterns: Vec<str>, text: str, example: Map<str, str>) -> Call needs { std.test.Asserts } {
+    let calls: Vec<Call> = []
+    for pattern in patterns {
+        let matcher = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch { _ => { std.test.fail_msg("El patrón \"$pattern\" del módulo de pasos no es una expresión regular válida"); return Call { pattern: "", values: [] } } }
+        if matcher.captures(text) is .Some(captures) {
+            let values: Vec<str> = []
+            // A group that did not take part arrives as "".
+            for i in 1..captures.len() { values.push(resolve(captures.text(text, i) ?? "", example)) }
+            calls.push(Call { pattern: pattern.clone(), values })
+        }
+    }
+    if calls.is_empty() { unsupported(text) }
+    if calls.len() > 1 { std.test.fail_msg("Paso ambiguo (${calls.len()} handlers): \"$text\"") }
+    calls.pop() ?? Call { pattern: "", values: [] }
+}
+
+/// A step that no pattern matches, or whose pattern `run` does not handle.
+pub fn unsupported(text: str) needs { std.test.Asserts } {
+    std.test.fail_msg("Paso no soportado: \"$text\"")
+}
+
+/// A capture that is a whole `<placeholder>` is the row's value.
+fn resolve(capture: str, example: Map<str, str>) -> str needs { std.test.Asserts } {
+    let placeholder = regex.Matcher.compile(r"^<([A-Za-z0-9_]+)>$", regex.CompileOptions {}) catch { _ => return capture.clone() }
+    let .Some(found) = placeholder.captures(capture) else { return capture.clone() }
+    match example.get_cloned(found.text(capture, 1) ?? "") {
+        .Some(value) => value
+        .None => { std.test.fail_msg("Falta el valor de $capture en el ejemplo"); "" }
+    }
+}

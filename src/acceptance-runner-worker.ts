@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { BUNDLE_RUNTIME } from './acceptance/mutation-runtime.ts';
 import type { Respuesta } from './acceptance/mutation-thread.ts';
+import { esBlood } from './acceptance/blood.ts';
 import { esPython } from './acceptance/python.ts';
 import { cargarConfig } from './config.ts';
 import { copiasDelProyecto } from './copias.ts';
@@ -67,11 +68,20 @@ function runJob(feature: string, comando: string[], sufijo: string, job: Job): P
 		child.on('close', (code, signal) => {
 			clearTimeout(timer);
 			if (signal) return done({ outcome: 'infrastructure_error', output, error: `señal ${signal}` });
-			// pytest exits 1 only for failed tests: 2 to 5 (a module that does not load, no tests) say nothing about the mutant.
-			if (esPython(sufijo) && code !== 0 && code !== 1) return done({ outcome: 'infrastructure_error', output, error: `pytest terminó con ${code}` });
+			const runner = runnerQueSoloFallaConUno(sufijo);
+			if (runner && code !== 0 && code !== 1) return done({ outcome: 'infrastructure_error', output, error: `${runner} terminó con ${code}` });
 			done({ outcome: code === 0 ? 'test_success' : 'test_failure', output, error: '' });
 		});
 	});
+}
+
+/**
+ * The runner of a suite that exits 1 only for failed tests: what pytest's 2 to 5 (a module that does not load, no tests)
+ * and `blood test`'s 2 (does not compile, no test matches) say nothing about the mutant.
+ */
+function runnerQueSoloFallaConUno(sufijo: string): string | undefined {
+	if (esPython(sufijo)) return 'pytest';
+	return esBlood(sufijo) ? 'blood test' : undefined;
 }
 
 /** The IR a job runs and the one its generated test was written from. */

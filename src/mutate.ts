@@ -47,12 +47,20 @@ const OP_REEMPLAZOS: [RegExp, string, string][] = [
 ];
 
 /** `otro` has JavaScript's operators and literals, but there a line that starts with `#` is a comment, as in a shell script. */
-export type Lenguaje = 'js' | 'python' | 'otro';
+export type Lenguaje = 'js' | 'python' | 'blood' | 'otro';
 
 function lenguajeDe(ruta: string): Lenguaje {
 	if (ruta.endsWith('.py')) return 'python';
+	if (ruta.endsWith('.blood')) return 'blood';
 	return /\.[cm]?[jt]sx?$/.test(ruta) ? 'js' : 'otro';
 }
+
+/** Blood's operators: JavaScript's, without the `-` and the `>` of `->` and `=>`. */
+const OP_REEMPLAZOS_BLOOD: typeof OP_REEMPLAZOS = OP_REEMPLAZOS.map(([regex, reemplazo, etiqueta]) => {
+	if (reemplazo === '>=') return [/(?<![<>=!-])>(?![=])/g, reemplazo, etiqueta];
+	if (reemplazo === '+' && etiqueta === 'aritmética') return [/(?<![<>=!+-])-(?![-=>])/g, reemplazo, etiqueta];
+	return [regex, reemplazo, etiqueta];
+});
 
 /** Python's operators: its words for the logical ones, and no `->`, shifts, floor division or power. */
 const OP_REEMPLAZOS_PYTHON: typeof OP_REEMPLAZOS = [
@@ -275,6 +283,98 @@ function mascaraDeCodigo(codigo: string): boolean[] {
 	return esCodigo;
 }
 
+/** Reads a Blood source and marks which characters are code (see `mascaraDeBlood`). */
+class LectorDeBlood {
+	readonly esCodigo: boolean[];
+	private readonly codigo: string;
+	private i = 0;
+	private llaves = 0;
+	/** Each open `${` hole remembers the brace depth it opened at and the string it goes back to. */
+	private readonly huecos: { llaves: number; cierre: string }[] = [];
+
+	constructor(codigo: string) {
+		this.codigo = codigo;
+		this.esCodigo = new Array<boolean>(codigo.length).fill(true);
+	}
+
+	leer(): boolean[] {
+		while (this.i < this.codigo.length) this.leerToken();
+		return this.esCodigo;
+	}
+
+	private leerToken(): void {
+		const { codigo, i } = this;
+		const crudo = this.hashesDeCruda();
+		if (codigo.startsWith('//', i)) this.saltar(this.finDe('\n', i));
+		else if (codigo[i] === '"') this.abrirCadena();
+		else if (crudo !== undefined) this.saltar(this.finDe(`"${crudo}`, i + crudo.length + 2) + crudo.length + 1);
+		else if (codigo[i] === "'") this.leerCaracter();
+		else if (codigo[i] === '}' && this.huecos.at(-1)?.llaves === this.llaves) this.leerCadena(this.huecos.pop()!.cierre, i + 1);
+		else this.leerSigno(codigo[i]);
+	}
+
+	/** The `#`s of the raw string `r#"…"#` that opens here; undefined when none does (`r#name` is a raw name). */
+	private hashesDeCruda(): string | undefined {
+		const { codigo, i } = this;
+		if (/\w/.test(codigo[i - 1] ?? '')) return undefined;
+		return /^r(#*)"/.exec(codigo.slice(i, i + 64))?.[1];
+	}
+
+	private abrirCadena(): void {
+		const triple = this.codigo.startsWith('"""', this.i);
+		this.leerCadena(triple ? '"""' : '"', this.i + (triple ? 3 : 1));
+	}
+
+	/** What is from the current position to `hasta` is not code. */
+	private saltar(hasta: number): void {
+		this.esCodigo.fill(false, this.i, Math.min(hasta, this.codigo.length));
+		this.i = hasta;
+	}
+
+	/** The position of the next `cierre` from `desde`, or the end of the source. */
+	private finDe(cierre: string, desde: number): number {
+		const fin = this.codigo.indexOf(cierre, desde);
+		return fin === -1 ? this.codigo.length : fin;
+	}
+
+	/** The text of a string from `desde` to its `cierre` or to its next `${` hole; `$$` is a dollar. */
+	private leerCadena(cierre: string, desde: number): void {
+		const { codigo } = this;
+		let j = desde;
+		while (j < codigo.length && !codigo.startsWith(cierre, j) && !codigo.startsWith('${', j)) j += codigo[j] === '\\' || codigo.startsWith('$$', j) ? 2 : 1;
+		const hueco = codigo.startsWith('${', j);
+		if (hueco) this.huecos.push({ llaves: this.llaves, cierre });
+		this.saltar(j + (hueco ? 2 : cierre.length));
+	}
+
+	private leerCaracter(): void {
+		const { codigo } = this;
+		let j = this.i + 1;
+		while (j < codigo.length && codigo[j] !== "'" && codigo[j] !== '\n') j += codigo[j] === '\\' ? 2 : 1;
+		this.saltar(j + 1);
+	}
+
+	private leerSigno(c: string): void {
+		if (c === '{') this.llaves++;
+		else if (c === '}') this.llaves--;
+		this.i++;
+	}
+}
+
+/**
+ * Which characters of a Blood source are code: `//` and `///` comments, strings (`"…"`, `"""…"""`, `r"…"`, `r#"…"#`), chars
+ * and the angle brackets of a type are not. The `${…}` holes of a string are code again.
+ */
+function mascaraDeBlood(codigo: string): boolean[] {
+	const esCodigo = new LectorDeBlood(codigo).leer();
+	let inicio = 0;
+	for (const linea of codigo.split('\n')) {
+		enmascararGenericos(codigo, esCodigo, inicio, inicio + linea.length);
+		inicio += linea.length + 1;
+	}
+	return esCodigo;
+}
+
 /** Which characters of a Python source are code: strings (docstrings and f-strings whole) and comments are not. */
 function mascaraDePython(codigo: string): boolean[] {
 	const esCodigo = new Array<boolean>(codigo.length).fill(true);
@@ -323,8 +423,11 @@ function esReturnCompletoPython(codigo: string, esCodigo: boolean[], inicio: num
 interface Fuente {
 	codigo: string;
 	esCodigo: boolean[];
-	python: boolean;
+	lenguaje: Lenguaje;
 }
+
+const TABLAS: Record<Lenguaje, typeof OP_REEMPLAZOS> = { js: OP_REEMPLAZOS, otro: OP_REEMPLAZOS, python: OP_REEMPLAZOS_PYTHON, blood: OP_REEMPLAZOS_BLOOD };
+const MASCARAS: Record<Lenguaje, (codigo: string) => boolean[]> = { js: mascaraDeCodigo, otro: mascaraDeCodigo, python: mascaraDePython, blood: mascaraDeBlood };
 
 /** A line of the source, and where it starts in it. */
 interface Linea {
@@ -334,10 +437,10 @@ interface Linea {
 }
 
 /** The operators and booleans of the line that are code, in the order of their table. */
-function mutantesDeOperadores({ codigo, esCodigo, python }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
+function mutantesDeOperadores({ codigo, esCodigo, lenguaje }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
 	const seMuta = ({ 0: original, index }: RegExpExecArray) =>
-		esCodigo[inicio + index] && !(python && original === '*' && esAsteriscoUnario(codigo, inicio + index));
-	return (python ? OP_REEMPLAZOS_PYTHON : OP_REEMPLAZOS).flatMap(([regex, reemplazo, etiqueta]) =>
+		esCodigo[inicio + index] && !(lenguaje === 'python' && original === '*' && esAsteriscoUnario(codigo, inicio + index));
+	return TABLAS[lenguaje].flatMap(([regex, reemplazo, etiqueta]) =>
 		[...texto.matchAll(regex)].filter(seMuta).map(({ 0: original, index }) => ({ linea: numero, col: index, original, reemplazo, etiqueta }))
 	);
 }
@@ -345,23 +448,25 @@ function mutantesDeOperadores({ codigo, esCodigo, python }: Fuente, { texto, num
 /** `return <expr>` that is the whole line and does not give a constant already. */
 const esReturnCompletoJs = (linea: string) => /^\s*return\s+[^;]+;?$/.test(linea) && !/^\s*return\s+(undefined|null|None|false|true);?$/.test(linea);
 
-/** `return <expr>` that gives nothing instead, when the line is one. */
-function mutantesDeRetorno({ codigo, esCodigo, python }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
+/** `return <expr>` that gives nothing instead, when the line is one. Blood has nothing to give: `return undefined` does not compile. */
+function mutantesDeRetorno({ codigo, esCodigo, lenguaje }: Fuente, { texto, numero, inicio }: Linea): Mutante[] {
 	const col = texto.indexOf('return ');
-	if (!esCodigo[inicio + col]) return [];
+	if (lenguaje === 'blood' || !esCodigo[inicio + col]) return [];
+	const python = lenguaje === 'python';
 	const completo = python ? esReturnCompletoPython(codigo, esCodigo, inicio, texto) : col !== -1 && esReturnCompletoJs(texto);
 	return completo ? [{ linea: numero, col, original: texto.trim(), reemplazo: python ? 'return None' : 'return undefined;', etiqueta: 'retorno' }] : [];
 }
 
-/** A line that starts with `#`: in JavaScript it is a private member, except the one that says what runs a script. */
-const esComentarioConNumeral = (lenguaje: Lenguaje, { texto, numero }: Linea) =>
-	lenguaje === 'js' ? numero === 1 && texto.trim().startsWith('#!') : texto.trim().startsWith('#');
+/** A line that starts with `#`: in JavaScript it is a private member, except the one that says what runs a script; Blood has no `#` comments. */
+function esComentarioConNumeral(lenguaje: Lenguaje, { texto, numero }: Linea): boolean {
+	if (lenguaje === 'blood') return false;
+	return lenguaje === 'js' ? numero === 1 && texto.trim().startsWith('#!') : texto.trim().startsWith('#');
+}
 
 export function generarMutantes(original: string, lenguaje: Lenguaje = 'js'): Mutante[] {
 	// A mutant says its line and column, which are the same without the \r of each line's end.
 	const codigo = original.replaceAll('\r\n', '\n');
-	const python = lenguaje === 'python';
-	const fuente: Fuente = { codigo, python, esCodigo: python ? mascaraDePython(codigo) : mascaraDeCodigo(codigo) };
+	const fuente: Fuente = { codigo, lenguaje, esCodigo: MASCARAS[lenguaje](codigo) };
 	let siguiente = 0;
 	return codigo.split('\n').flatMap((texto, i) => {
 		const linea: Linea = { texto, numero: i + 1, inicio: siguiente };
@@ -395,7 +500,8 @@ const CORTES: { nombre: string; runner: RegExp; flag: string; yaEsta: RegExp; ac
 	{ nombre: 'mocha', runner: comoPrograma('(?:ts-)?mocha'), flag: '--bail', yaEsta: /(^|\s)(--bail|-b)\b/, aceptaArchivos: true },
 	{ nombre: 'pytest', runner: comoPrograma('pytest'), flag: '-x', yaEsta: /(^|\s)(-x|--exitfirst|--maxfail)\b/, aceptaArchivos: true },
 	{ nombre: 'flutter', runner: /\b(?:flutter|dart)\s+test\b/, flag: '--fail-fast', yaEsta: /(^|\s)--fail-fast\b/, aceptaArchivos: true },
-	{ nombre: 'go', runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false }
+	{ nombre: 'go', runner: /\bgo\s+test\b/, flag: '-failfast', yaEsta: /(^|\s)-failfast\b/, aceptaArchivos: false },
+	{ nombre: 'blood', runner: /(?<![\w.@:=-])blood\s+test(?![\w/.@:=-])/, flag: '--fail-fast', yaEsta: /(^|\s)(-x|--fail-fast)(?![\w-])/, aceptaArchivos: true }
 ];
 
 /** What comes before a program whose quoted path opens the command: at most variables and the interpreter that runs it. */
@@ -518,7 +624,7 @@ export function testsRelacionados(cwd: string, archivoRel: string): string[] {
 	const stem = ext ? nombre.slice(0, -ext.length) : nombre;
 	if (!stem) return [];
 	const escapado = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const patron = new RegExp(`^(?:${escapado}\\.(?:test|spec)\\.[^.]+|${escapado}_test\\.[^.]+|test_${escapado}\\.[^.]+)$`);
+	const patron = new RegExp(`^(?:${escapado}\\.(?:test|spec)\\.[^.]+|${escapado}_test\\.[^.]+|${escapado}_tests\\.blood|test_${escapado}\\.[^.]+)$`);
 	const encontrados = new Set<string>();
 	const raices = [join(cwd, 'tests'), join(cwd, 'test'), resolve(cwd, dirname(archivoRel))];
 	const recorrer = (dir: string, profundidad: number) => {
@@ -915,6 +1021,8 @@ interface ObjetivoArchivo {
 	hechos: number;
 	muertos: number;
 	vivos: (Sitio & { sinCobertura?: boolean })[];
+	/** The mutants the compiler rejected: neither killed nor survivors. */
+	rechazados: number;
 }
 
 /**
@@ -1237,7 +1345,8 @@ function objetivoDe(s: Seleccion, archivoRel: string): ObjetivoArchivo | undefin
 		relacionados: testsRelacionados(s.cwd, archivoRel),
 		hechos: vivos.length,
 		muertos: reusados,
-		vivos
+		vivos,
+		rechazados: 0
 	};
 }
 
@@ -1595,10 +1704,17 @@ function sinNadaQueMedir({ objetivo, lugar, roja }: Prueba): Corte {
 	};
 }
 
+/** Exit 2 of a `.blood` target's run is the compiler refusing the mutant: a program the tests never judged. A timeout still kills. */
+const rechazadoPorElCompilador = (objetivo: ObjetivoArchivo, r: Corrida): boolean => r.status === 2 && !r.timeout && objetivo.rutaAbs.endsWith('.blood');
+
 function anotarResultado(m: Medicion, { objetivo, indice, mutante }: Trabajo, r: Corrida): void {
 	m.hechos++;
 	objetivo.hechos++;
-	if (fallo(r)) {
+	if (rechazadoPorElCompilador(objetivo, r)) {
+		// Not recorded as killed: it runs again next time.
+		objetivo.rechazados++;
+		process.stdout.write('R');
+	} else if (fallo(r)) {
 		objetivo.muertos++;
 		process.stdout.write(r.timeout ? 'T' : '.');
 		m.muertos.anotar(objetivo.huella(mutante));
@@ -1685,13 +1801,17 @@ function informar(objetivos: ObjetivoArchivo[]): number {
 	const total = sumar(objetivos, (o) => o.total);
 	const muertos = sumar(objetivos, (o) => o.muertos);
 	const vivos = sumar(objetivos, (o) => o.vivos.length);
+	const rechazados = sumar(objetivos, (o) => o.rechazados);
+	// The score counts only the mutants the tests judged: the ones the compiler rejected are out of it.
+	const medidos = muertos + vivos;
 	console.log('--------------------------------------------------');
 	console.log(`Total mutantes:    ${total}`);
 	console.log(`Muertos (killed):  ${muertos}`);
 	console.log(`Vivos (survived):  ${vivos}`);
-	console.log(`Score de mutación: ${Math.round((muertos / total) * 100)}%\n`);
+	if (rechazados > 0) console.log(`Rechazados por el compilador (exit 2): ${rechazados}`);
+	console.log(`Score de mutación: ${medidos === 0 ? 'sin mutantes medidos' : `${Math.round((muertos / medidos) * 100)}%`}\n`);
 	if (vivos === 0) {
-		console.log('Resultado: MUTACIÓN OK — 100% de los mutantes fueron aniquilados.\n');
+		console.log(medidos === 0 ? 'Resultado: MUTACIÓN OK — el compilador rechazó todos los mutantes: ninguno sobrevivió.\n' : 'Resultado: MUTACIÓN OK — 100% de los mutantes fueron aniquilados.\n');
 		return 0;
 	}
 	console.log('Mutantes SOBREVIVIENTES (huecos en los tests):');

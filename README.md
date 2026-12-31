@@ -52,7 +52,7 @@ through its own chain of roles and gates ([self-hosting](docs/self-hosting.md)).
 - **Gherkin with teeth.** Scenarios run through the [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification) runtime, and mutating them shows which ones no test really checks.
 - **Mutation on what changed.** `mutate` mutates only the lines the feature changed, stops each run at the first failing test and does not run again a mutant it already killed.
 - **Estimates from real runs.** `next`, `follow` and `status` give each role's ETA from its measured runs, and `eta` shows how far off they were.
-- **Agent templates.** `init` has presets for TypeScript, Flutter and Python; `install` renders the role agents for your stack and wires the gate at stop, for Claude Code, OpenCode or Antigravity.
+- **Agent templates.** `init` has presets for TypeScript, Flutter, Python and Blood; `install` renders the role agents for your stack and wires the gate at stop, for Claude Code, OpenCode or Antigravity.
 - **No project facts.** Paths, branches, roles, steps and tools all live in your project's `bdd-pipeline.config.json`.
 
 ## See it
@@ -241,7 +241,7 @@ npm test        # bb date-mutation tests, then Vitest
 npm run check   # tsc type check
 ```
 
-CI (`.github/workflows/ci.yml`) runs `npm run check`, `npm test` and `npm run acceptance` on every push to `main` and every pull request, with the APS checkout the Gherkin tests need and the pytest the Python ones do. A push of `main` runs the same three first, on your machine (`.githooks/pre-push`).
+CI (`.github/workflows/ci.yml`) runs `npm run check`, `npm test` and `npm run acceptance` on every push to `main` and every pull request, with the APS checkout the Gherkin tests need and the pytest the Python ones do; it does not install Blood, and the tests that run `blood` skip without it. A push of `main` runs the same three first, on your machine (`.githooks/pre-push`).
 
 ## License
 

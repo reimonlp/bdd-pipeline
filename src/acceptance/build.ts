@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, sinTilde } from '../config.ts';
+import { type EspaciosBlood, esBlood, espaciosBlood, RUNTIME_BLOOD, renderRuntimeBlood } from './blood.ts';
 import { generate, metadataNameOf, renderRuntime } from './generator.ts';
 import { esPython, renderRuntimePython } from './python.ts';
 
@@ -31,10 +32,18 @@ function huellaDeSalidas(rutas: string[]): string | undefined {
 	return sha256(rutas.map((ruta) => sha256(readFileSync(ruta))).join('\n'));
 }
 
-function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffix: string, stepsModule: string): string {
+/** `extra`: what else the entrypoints are written from, such as the namespaces of a Blood suite. */
+function claveDeConfig(featuresDir: string, generatedDir: string, generatedSuffix: string, stepsModule: string, extra: unknown): string {
 	const hash = createHash('sha256');
-	for (const modulo of ['./build.ts', './generator.ts', './python.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
-	return hash.update(JSON.stringify([featuresDir, generatedDir, generatedSuffix, stepsModule])).digest('hex');
+	for (const modulo of ['./build.ts', './generator.ts', './python.ts', './blood.ts']) hash.update(readFileSync(fileURLToPath(new URL(modulo, import.meta.url))));
+	return hash.update(JSON.stringify([featuresDir, generatedDir, generatedSuffix, stepsModule, extra])).digest('hex');
+}
+
+/** The runtime module the entrypoints of the suffix's language call: its file name and its text. `espacios`: a Blood suite's. */
+function runtimeDe(generatedDir: string, generatedSuffix: string, stepsModule: string, espacios?: EspaciosBlood): { nombre: string; texto: () => string } {
+	if (esPython(generatedSuffix)) return { nombre: 'runtime.py', texto: () => renderRuntimePython(generatedDir, stepsModule) };
+	if (espacios) return { nombre: RUNTIME_BLOOD, texto: () => renderRuntimeBlood(espacios) };
+	return { nombre: 'runtime.ts', texto: () => renderRuntime(generatedDir, stepsModule) };
 }
 
 function leerCache(ruta: string, clave: string): Record<string, HuellasDeFeature> {
@@ -58,8 +67,8 @@ export function main(): number {
 	const { featuresDir, generatedDir, generatedSuffix, stepsModule } = config.acceptance;
 	const irDir = join(generatedDir, 'ir');
 	const metaDir = join(generatedDir, 'metadata');
-	const python = esPython(generatedSuffix);
-	const runtime = python ? 'runtime.py' : 'runtime.ts';
+	const espacios = esBlood(generatedSuffix) ? espaciosBlood(generatedDir, stepsModule) : undefined;
+	const { nombre: runtime, texto: textoDelRuntime } = runtimeDe(generatedDir, generatedSuffix, stepsModule, espacios);
 
 	mkdirSync(irDir, { recursive: true });
 	mkdirSync(metaDir, { recursive: true });
@@ -72,7 +81,7 @@ export function main(): number {
 	limpiarSobras(irDir, new Set([...stems].map((s) => `${s}.json`)));
 	limpiarSobras(metaDir, new Set([...stems].map((s) => metadataNameOf(`${featuresDir}/${s}.feature`))));
 
-	const clave = claveDeConfig(featuresDir, generatedDir, generatedSuffix, stepsModule);
+	const clave = claveDeConfig(featuresDir, generatedDir, generatedSuffix, stepsModule, espacios);
 	const rutaCache = join(config.paths.tmp, 'generate-cache.json');
 	const cacheAnterior = leerCache(rutaCache, clave);
 	const cacheNuevo: Record<string, HuellasDeFeature> = {};
@@ -104,12 +113,12 @@ export function main(): number {
 	}
 
 	for (const { name, irPath, huella, salidas } of pendientes) {
-		generate(irPath, generatedDir, { featuresDir, generatedSuffix });
+		generate(irPath, generatedDir, { featuresDir, generatedSuffix, espacios });
 		cacheNuevo[name] = { feature: huella, salidas: huellaDeSalidas(salidas) ?? '' };
 	}
 
 	const runtimePath = join(generatedDir, runtime);
-	const runtimeTexto = (python ? renderRuntimePython : renderRuntime)(generatedDir, stepsModule);
+	const runtimeTexto = textoDelRuntime();
 	if (!existsSync(runtimePath) || readFileSync(runtimePath, 'utf8') !== runtimeTexto) {
 		writeFileSync(runtimePath, runtimeTexto);
 	}

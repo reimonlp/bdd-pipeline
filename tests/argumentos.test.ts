@@ -72,7 +72,7 @@ describe.each(USOS)('%s: its arguments', (comando, nombre, uso, posicionales) =>
 
 describe('init: its arguments', () => {
 	const USO =
-		'uso: bdd-pipeline init [--force] [--preset ts|flutter|python] [--integration <rama>] [--worktree <ruta>] [--install]\n  Crea bdd-pipeline.config.json, las plantillas y las carpetas del pipeline en la carpeta actual.\n  --force, -f  escribe de nuevo lo que ya existe, menos el spec\n  --install    instala también los agentes y el hook\n';
+		'uso: bdd-pipeline init [--force] [--preset ts|flutter|python|blood] [--integration <rama>] [--worktree <ruta>] [--install]\n  Crea bdd-pipeline.config.json, las plantillas y las carpetas del pipeline en la carpeta actual.\n  --force, -f  escribe de nuevo lo que ya existe, menos el spec\n  --install    instala también los agentes y el hook\n';
 
 	it('-h and --help show the usage and create nothing', () => {
 		for (const args of [['-h'], ['--force', '--help']]) expect(correr('init', ...args)).toEqual({ codigo: 0, stdout: USO, stderr: '' });

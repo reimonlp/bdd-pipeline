@@ -8,7 +8,83 @@ import { quejaDe } from './argumentos.ts';
 import { TRAILER_INICIAL } from './config.ts';
 import { main as installMain, PLANTILLAS } from './install.ts';
 
-export type Preset = 'ts' | 'flutter' | 'python';
+export type Preset = 'ts' | 'flutter' | 'python' | 'blood';
+
+/** What a preset sets: the acceptance paths and commands, the test commands and where the code and the hardening tests go. */
+interface ValoresDePreset {
+	acceptance: { generatedDir: string; generatedSuffix: string; stepsModule: string; runCommand: string[]; equivalenceModule: string };
+	/** What `mutate` runs: it stops each run at the first failure only when it sees the runner, and `npm test` hides it. */
+	testCommand: string;
+	/** The whole suite, the gate's test step: the roles check it, not mutate's runner. */
+	unitCommand: string;
+	acceptanceCommand: string;
+	/** The folder of `src/core`, `src/ui`… */
+	raiz: string;
+	hardeningDir: string;
+}
+
+const PRESETS: Record<Preset, ValoresDePreset> = {
+	ts: {
+		acceptance: {
+			generatedDir: 'acceptance/generated',
+			generatedSuffix: '.acceptance.test.ts',
+			stepsModule: 'acceptance/steps/index.ts',
+			// The local bin, not npx: npx adds about 0.2 s to every run, and mutate runs the tests once per mutant.
+			runCommand: ['./node_modules/.bin/vitest', 'run', '--project', 'acceptance'],
+			equivalenceModule: 'acceptance/equivalence.ts'
+		},
+		testCommand: './node_modules/.bin/vitest run',
+		unitCommand: 'npm test',
+		acceptanceCommand: './node_modules/.bin/vitest run --project acceptance',
+		raiz: 'src',
+		hardeningDir: 'tests/hardening'
+	},
+	flutter: {
+		acceptance: {
+			generatedDir: 'test/acceptance/generated',
+			generatedSuffix: '_acceptance_test.dart',
+			stepsModule: 'test/acceptance/steps/index.dart',
+			runCommand: ['flutter', 'test', 'test/acceptance'],
+			equivalenceModule: 'test/acceptance/equivalence.dart'
+		},
+		testCommand: 'flutter test',
+		unitCommand: 'flutter test',
+		acceptanceCommand: 'flutter test test/acceptance',
+		raiz: 'lib',
+		hardeningDir: 'test/hardening'
+	},
+	python: {
+		acceptance: {
+			generatedDir: 'tests/acceptance/generated',
+			generatedSuffix: '_acceptance_test.py',
+			stepsModule: 'tests/acceptance/steps/__init__.py',
+			// The mutation runner adds the feature's test file; pytest would add it to a directory written here.
+			runCommand: ['pytest'],
+			equivalenceModule: 'tests/acceptance/equivalence.py'
+		},
+		testCommand: 'pytest',
+		unitCommand: 'pytest',
+		acceptanceCommand: 'pytest tests/acceptance',
+		raiz: 'src',
+		hardeningDir: 'tests/hardening'
+	},
+	blood: {
+		acceptance: {
+			generatedDir: 'tests/acceptance/generated',
+			// Blood finds tests only in `*_tests.blood`, and a test file stays out of `blood build`.
+			generatedSuffix: '_acceptance_tests.blood',
+			stepsModule: 'tests/acceptance/steps_tests.blood',
+			// As for pytest: the mutation runner adds the feature's file, and a directory here would run them all.
+			runCommand: ['blood', 'test'],
+			equivalenceModule: 'tests/acceptance/equivalence_tests.blood'
+		},
+		testCommand: 'blood test',
+		unitCommand: 'blood test',
+		acceptanceCommand: 'blood test tests/acceptance',
+		raiz: 'src',
+		hardeningDir: 'tests/hardening'
+	}
+};
 
 const PLANTILLA_PAQUETE = `# <feature>
 
@@ -82,6 +158,8 @@ function detectarRamaIntegracion(cwd: string): string {
 
 export function detectarPreset(cwd: string): Preset {
 	if (existsSync(join(cwd, 'pubspec.yaml'))) return 'flutter';
+	// A requirements.txt can sit in any project for its scripts; a Blood manifest only in a Blood one.
+	if (existsSync(join(cwd, 'package.blood')) || existsSync(join(cwd, 'workspace.blood'))) return 'blood';
 	if (existsSync(join(cwd, 'pyproject.toml')) || existsSync(join(cwd, 'setup.py')) || existsSync(join(cwd, 'requirements.txt'))) return 'python';
 	return 'ts';
 }
@@ -92,89 +170,13 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 	const worktree = opciones.worktree || `../${nombre}-pipeline`;
 	const preset = opciones.preset || detectarPreset(cwd);
 
-	// Configuración de comandos y rutas según preset
-	let acceptanceConfig = {
-		featuresDir: 'features',
-		generatedDir: 'acceptance/generated',
-		generatedSuffix: '.acceptance.test.ts',
-		stepsModule: 'acceptance/steps/index.ts',
-		generateCommand: ['bdd-pipeline', 'generate'],
-		// The local bin, not npx: npx adds about 0.2 s to every run, and mutate runs the tests once per mutant.
-		runCommand: ['./node_modules/.bin/vitest', 'run', '--project', 'acceptance'],
-		equivalenceModule: 'acceptance/equivalence.ts',
-		mutationWorkDir: 'tmp/acceptance-mutation'
-	};
-
-	// mutate stops each run at the first failure only when it sees the runner: `npm test` hides it.
-	let gateVars = {
-		testCommand: './node_modules/.bin/vitest run'
-	};
-
-	let gateSteps = {
-		test: {
-			command: 'npm test'
-		}
-	};
-
-	let agentVars = {
-		coreDir: 'src/core',
-		uiDir: 'src/ui',
-		routesDir: 'src/routes',
-		adaptersDir: 'src/adapters'
-	};
-
-	if (preset === 'flutter') {
-		acceptanceConfig = {
-			featuresDir: 'features',
-			generatedDir: 'test/acceptance/generated',
-			generatedSuffix: '_acceptance_test.dart',
-			stepsModule: 'test/acceptance/steps/index.dart',
-			generateCommand: ['bdd-pipeline', 'generate'],
-			runCommand: ['flutter', 'test', 'test/acceptance'],
-			equivalenceModule: 'test/acceptance/equivalence.dart',
-			mutationWorkDir: 'tmp/acceptance-mutation'
-		};
-		gateVars = {
-			testCommand: 'flutter test'
-		};
-		gateSteps = {
-			test: {
-				command: 'flutter test'
-			}
-		};
-		agentVars = {
-			coreDir: 'lib/core',
-			uiDir: 'lib/ui',
-			routesDir: 'lib/routes',
-			adaptersDir: 'lib/adapters'
-		};
-	} else if (preset === 'python') {
-		acceptanceConfig = {
-			featuresDir: 'features',
-			generatedDir: 'tests/acceptance/generated',
-			generatedSuffix: '_acceptance_test.py',
-			stepsModule: 'tests/acceptance/steps/__init__.py',
-			generateCommand: ['bdd-pipeline', 'generate'],
-			// The mutation runner adds the feature's test file; pytest would add it to a directory written here.
-			runCommand: ['pytest'],
-			equivalenceModule: 'tests/acceptance/equivalence.py',
-			mutationWorkDir: 'tmp/acceptance-mutation'
-		};
-		gateVars = {
-			testCommand: 'pytest'
-		};
-		gateSteps = {
-			test: {
-				command: 'pytest'
-			}
-		};
-		agentVars = {
-			coreDir: 'src/core',
-			uiDir: 'src/ui',
-			routesDir: 'src/routes',
-			adaptersDir: 'src/adapters'
-		};
-	}
+	const { acceptance, testCommand, unitCommand, acceptanceCommand, raiz, hardeningDir } = PRESETS[preset];
+	const { generatedDir, generatedSuffix, stepsModule, runCommand, equivalenceModule } = acceptance;
+	const generateCommand = ['bdd-pipeline', 'generate'];
+	const acceptanceConfig = { featuresDir: 'features', generatedDir, generatedSuffix, stepsModule, generateCommand, runCommand, equivalenceModule, mutationWorkDir: 'tmp/acceptance-mutation' };
+	const gateVars = { testCommand };
+	const gateSteps = { test: { command: unitCommand } };
+	const agentVars = { coreDir: `${raiz}/core`, uiDir: `${raiz}/ui`, routesDir: `${raiz}/routes`, adaptersDir: `${raiz}/adapters` };
 
 	return {
 		paths: {
@@ -212,7 +214,7 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 			apsBbEdn: '~/Work/vendor/Acceptance-Pipeline-Specification/bb.edn'
 		},
 		// in-process loads the TypeScript steps module once per worker instead of starting the runner for every mutant.
-		acceptance: preset === 'flutter' || preset === 'python' ? acceptanceConfig : { ...acceptanceConfig, mutationRunner: 'in-process' as const },
+		acceptance: preset === 'ts' ? { ...acceptanceConfig, mutationRunner: 'in-process' as const } : acceptanceConfig,
 		gate: {
 			manifests: ['features'],
 			toolOwned: [],
@@ -284,10 +286,10 @@ export function configInicial(cwd: string, opciones: { integration?: string; wor
 				...agentVars,
 				// The roles check the whole suite, not mutate's runner.
 				unitCommand: gateSteps.test.command,
-				acceptanceCommand: preset === 'python' ? 'pytest tests/acceptance' : acceptanceConfig.runCommand.join(' '),
+				acceptanceCommand,
 				acceptanceMutateCommand: 'bdd-pipeline acceptance-mutate',
 				frameworks: 'los frameworks de UI y de persistencia',
-				hardeningDir: preset === 'flutter' ? 'test/hardening' : 'tests/hardening'
+				hardeningDir
 			}
 		}
 	};
@@ -328,10 +330,10 @@ interface OpcionesDeInit {
 }
 
 function presetPedido(valor: string): Preset {
-	if (valor !== 'ts' && valor !== 'flutter' && valor !== 'python') {
-		throw new Error(`bdd-pipeline init: preset desconocido '${valor}'. Opciones válidas: ts, flutter, python`);
+	if (!Object.hasOwn(PRESETS, valor)) {
+		throw new Error(`bdd-pipeline init: preset desconocido '${valor}'. Opciones válidas: ${Object.keys(PRESETS).join(', ')}`);
 	}
-	return valor;
+	return valor as Preset;
 }
 
 /** The options followed by a value; given last, without it, they are unknown. */

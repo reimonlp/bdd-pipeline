@@ -894,3 +894,128 @@ export const steps = [
 		expect(statSync(testFile).mtimeMs).toBe(mtimeAntes);
 	});
 });
+
+describe('acceptance-mutate on a Blood project, with a fake blood', () => {
+	const PUENTE = 'tests/acceptance/generated/equivalence_bridge_tests.blood';
+	const MODULO = 'tests/acceptance/equivalence_tests.blood';
+
+	/** The Blood preset's acceptance paths, with the fake npm as the generate command so no feature is parsed. */
+	function configBlood(): void {
+		const acceptance = {
+			...(configEjemplo().acceptance as object),
+			generatedDir: 'tests/acceptance/generated',
+			generatedSuffix: '_acceptance_tests.blood',
+			stepsModule: 'tests/acceptance/steps_tests.blood',
+			runCommand: ['blood', 'test'],
+			equivalenceModule: MODULO
+		};
+		config = escribirConfig(config, configEjemplo({ acceptance }));
+		mkdirSync(join(proyecto, 'tests/acceptance/generated'), { recursive: true });
+		writeFileSync(join(proyecto, 'package.blood'), 'Package {\n    name: "calc"\n}\n');
+	}
+
+	/** A fake blood that logs its arguments and BLOOD_NO_VERDICT_CACHE, writes `respuesta` where the bridge reads it and exits with `codigo`. */
+	function bloodFalso(codigo: number, respuesta = '[1]'): void {
+		const ruta = join(raiz, 'bin', 'blood');
+		writeFileSync(
+			ruta,
+			`#!/bin/bash\nprintf '%s\\n' "$@" "BLOOD_NO_VERDICT_CACHE=$BLOOD_NO_VERDICT_CACHE" >> "${raiz}/blood.log"\n[ -f "$2" ] && cp "$2" "${raiz}/puente.blood"\n[ -n "$BDD_PIPELINE_EQUIVALENCE_OUT" ] && echo '${respuesta}' > "$BDD_PIPELINE_EQUIVALENCE_OUT"\nexit ${codigo}\n`
+		);
+		chmodSync(ruta, 0o755);
+	}
+
+	const filtrar = () =>
+		spawnSync(process.execPath, ['tmp/mutation-equivalence.mjs'], {
+			cwd: proyecto,
+			encoding: 'utf8',
+			input: JSON.stringify({ feature: { name: 'f', scenarios: [] }, candidates: [] }),
+			env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}` }
+		});
+
+	beforeEach(configBlood);
+
+	it('a missing .blood equivalence module stops the run naming it, before the mutator', () => {
+		const r = correr(['una.feature']);
+		expect(r.codigo).toBe(1);
+		expect(r.salida).toContain(`bdd-pipeline: no encontré el módulo de equivalencias ${MODULO}`);
+		expect(registro('bb')).toEqual([]);
+	});
+
+	it('the filter of a .blood module runs a bridge test with blood, without the verdict cache, and answers with what it wrote', () => {
+		writeFileSync(join(proyecto, MODULO), 'namespace calc.equivalence\n\npub fn is_equivalent(feature: calc.acceptance_generated.runtime.Feature, candidate: calc.acceptance_generated.runtime.Candidate) -> bool { true }\n');
+		bloodFalso(0);
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(existsSync(join(proyecto, PUENTE))).toBe(false);
+
+		const r = filtrar();
+		expect(r.stdout).toBe('[1]\n');
+		expect(r.status).toBe(0);
+		expect(registro('blood')).toEqual(['test', PUENTE, 'BLOOD_NO_VERDICT_CACHE=1']);
+		const puente = readFileSync(join(raiz, 'puente.blood'), 'utf8');
+		expect(puente).toContain('namespace calc.acceptance_generated.equivalence_bridge\n');
+		expect(puente).toContain('if calc.equivalence.is_equivalent(input.feature, input.candidates[i]) { found.push(i) }');
+		expect(existsSync(join(proyecto, PUENTE))).toBe(false);
+	});
+
+	it('an is_equivalent that declares fails is called with ?', () => {
+		writeFileSync(join(proyecto, MODULO), 'namespace calc.eq\n\npub fn is_equivalent(f: F, c: C) -> bool needs { std.sys.Fs } fails { std.Malformed } { true }\n');
+		bloodFalso(0);
+		correr(['una.feature']);
+		filtrar();
+		expect(readFileSync(join(raiz, 'puente.blood'), 'utf8')).toContain('if calc.eq.is_equivalent(input.feature, input.candidates[i])? { found.push(i) }');
+	});
+
+	it.each([2, 1])('a bridge run that exits %s fails the filter, says why and leaves no bridge', (codigo) => {
+		writeFileSync(join(proyecto, MODULO), 'namespace calc.equivalence\n');
+		bloodFalso(codigo);
+		correr(['una.feature']);
+		const r = filtrar();
+		expect(r.status).toBe(1);
+		expect(r.stdout).toBe('');
+		expect(r.stderr).toContain(`blood test ${PUENTE} terminó con ${codigo}`);
+		expect(existsSync(join(proyecto, PUENTE))).toBe(false);
+	});
+
+	it('a bridge that passes without writing an answer fails the filter', () => {
+		writeFileSync(join(proyecto, MODULO), 'namespace calc.equivalence\n');
+		writeFileSync(join(raiz, 'bin', 'blood'), '#!/bin/bash\nexit 0\n');
+		chmodSync(join(raiz, 'bin', 'blood'), 0o755);
+		correr(['una.feature']);
+		expect(filtrar().status).toBe(1);
+	});
+
+	it('the run removes a bridge that a killed filter left', () => {
+		writeFileSync(join(proyecto, MODULO), 'namespace calc.equivalence\n');
+		writeFileSync(join(proyecto, PUENTE), '');
+		expect(correr(['una.feature']).codigo).toBe(0);
+		expect(existsSync(join(proyecto, PUENTE))).toBe(false);
+	});
+
+	describe('the runner worker', () => {
+		function job(codigo: number, sinMutar = 0) {
+			writeFileSync(join(raiz, 'bin', 'blood'), `#!/bin/bash\nprintf '%s\\n' "$@" >> "${raiz}/blood.log"\n[ -n "$ACCEPTANCE_IR" ] && exit ${codigo}\nexit ${sinMutar}\n`);
+			chmodSync(join(raiz, 'bin', 'blood'), 0o755);
+			const r = spawnSync(process.execPath, [WORKER], {
+				cwd: proyecto,
+				encoding: 'utf8',
+				input: `${JSON.stringify({ id: 'm1', feature_json: 'x.json', generated_dir: 'tests/acceptance/generated' })}\n`,
+				env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'suma' }
+			});
+			return JSON.parse(r.stdout) as { outcome: string; error: string };
+		}
+
+		it('runs blood test with the feature file appended', () => {
+			job(0);
+			expect(registro('blood')).toEqual(['test', 'tests/acceptance/generated/suma_acceptance_tests.blood']);
+		});
+
+		it('only exit 1 kills a mutant', () => {
+			expect(job(1)).toMatchObject({ outcome: 'test_failure', error: '' });
+			expect(job(0)).toMatchObject({ outcome: 'test_success' });
+		});
+
+		it.each([2, 3])('exit %s is an infrastructure error of the run', (codigo) => {
+			expect(job(codigo)).toMatchObject({ outcome: 'infrastructure_error', error: `blood test terminó con ${codigo}` });
+		});
+	});
+});

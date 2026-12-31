@@ -5,7 +5,7 @@ Most of a feature's wall time goes to the gate's mutation steps and to the roles
 ## Built in: nothing to set
 
 - **Reuse.** Per-file and per-package-feature steps skip a file that already passed in this feature (see [Config schema](config.md#config-schema)). It cannot be turned off; delete `<tmp>/gate-pasos-<rol>.json` to force every file to run once.
-- **Stop at the first failure.** `mutate` adds the runner's flag to every run of the test command when it can see the runner (vitest, jest, mocha, pytest, `flutter test`, `dart test`, `go test`).
+- **Stop at the first failure.** `mutate` adds the runner's flag to every run of the test command when it can see the runner (vitest, jest, mocha, pytest, `flutter test`, `dart test`, `blood test`, `go test`).
 - **Killer-first test probing.** For single-command runners that take test file paths, `mutate` probes the last test file that killed a mutant (or test files matching the target's stem) first, and falls back to the full suite only when that fast run stays green.
 - **Per-mutant timeout.** `mutate` kills hanging mutants automatically (`max(30s, 5 × baseline)`, or `--timeout <dur>`) and counts them as killed.
 - **Only what the feature changed.** `mutate` mutates only the lines changed since the feature base, also when the hardener runs it by hand.
@@ -109,7 +109,7 @@ Call the runner's local bin rather than `npx`: `npx` adds about 0.2 s to every r
 
 **Check:** `acceptance-mutate` writes `tmp/mutation-runtime.mjs`, and a feature's mutation takes a fraction of its `process` time (one feature with 442 mutants and no survivors went from 2119 s to 7 s). Run `--level full` once with each runner: the surviving mutants must be the same.
 
-**Watch out:** it does not work with asynchronous handlers or with a Dart or Python steps module; keep `process` (the default) there. A mutant that hangs ends its worker thread, and the next mutant starts a new one.
+**Watch out:** it does not work with asynchronous handlers or with a Dart, Python or Blood steps module; keep `process` (the default) there. A mutant that hangs ends its worker thread, and the next mutant starts a new one.
 
 ## 6. Size the Gherkin mutation workers: `acceptance.mutationWorkers`
 
@@ -292,6 +292,16 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 
 **Watch out:** `install` does not check that the provider is connected; when it is not, OpenCode answers `Model unavailable` and the role does not run.
 
+## 19. Blood: the `regex` package, `test_caps` and workspaces
+
+**Saves:** a first acceptance run that does not compile.
+
+**Set it when:** `init` picked the `blood` preset.
+
+**How:** run `blood pkg add regex --test` once: the generated runtime matches the steps' patterns with it, and without it the suite exits 2 with `regex.… is not bound`. `init` does not add it, since it downloads the package. If the package limits `test_caps`, grant the tests `.Env` and `.Fs`: the generated tests read `ACCEPTANCE_IR` and the IR. With a `workspace.blood` root, move the preset's acceptance paths (`generatedDir`, `stepsModule`, `equivalenceModule`) inside a member: every `.blood` file belongs to one package. Keep `mutationRunner` on `process`.
+
+**Check:** `bdd-pipeline generate && blood test tests/acceptance` passes. See [Acceptance](acceptance.md#blood).
+
 ## Checklist for a new project
 
 1. `bdd-pipeline init --preset <stack>`, then `bdd-pipeline doctor`. Once the gate steps are written, `bdd-pipeline doctor --smoke`.
@@ -299,7 +309,7 @@ When the chain reaches the group, `bdd-pipeline next` prints `PARALELO: acceptan
 3. Write `roles.skippable` for the roles some features never touch (point 2).
 4. Add `when.paths` to every step slower than a minute that checks only one area (point 3).
 5. Check `match`, `exclude` and `skipPending` on the per-file steps (point 4).
-6. TypeScript with synchronous handlers: `mutationRunner: "in-process"` (point 5). Size `mutationWorkers` to the machine (point 6).
+6. TypeScript with synchronous handlers: `mutationRunner: "in-process"` (point 5). Blood: the `regex` package (point 19). Size `mutationWorkers` to the machine (point 6).
 7. Watch the CPU while the suite runs: with idle cores, try `mutate --workers` (point 8).
 8. Give each command step its `inputs` (point 12), and use `{{changedFiles}}` for the middle roles' tests (point 13).
 9. `batch: true` on the `mutate` step; Vitest projects add `--runner vitest` (points 14 and 15).

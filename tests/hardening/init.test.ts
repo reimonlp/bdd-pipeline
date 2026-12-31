@@ -101,7 +101,7 @@ describe('hardening: init arguments', () => {
 
 	it('an unknown preset names the valid ones', () => {
 		const r = init('--preset', 'rust');
-		expect(r.stderr).toContain("bdd-pipeline init: preset desconocido 'rust'. Opciones válidas: ts, flutter, python");
+		expect(r.stderr).toContain("bdd-pipeline init: preset desconocido 'rust'. Opciones válidas: ts, flutter, python, blood");
 	});
 
 	it('an existing config asks for --force', () => {

@@ -1,5 +1,5 @@
-// Writes one test entrypoint per feature (Vitest, or pytest when the suffix is `.py`: see
-// python.ts), plus the project's runtime module.
+// Writes one test entrypoint per feature (Vitest, pytest when the suffix is `.py`: see python.ts, or Blood when
+// it is `.blood`: see blood.ts), plus the project's runtime module.
 // The entrypoint depends only on the structure (scenarios by index and name)
 // and runs the IR it receives at run time, so a value mutation runs without
 // regenerating.
@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type EspaciosBlood, esBlood, renderEntrypointBlood } from './blood.ts';
 import type { Feature } from './ir.ts';
 import { esPython, renderEntrypointPython } from './python.ts';
 
@@ -64,14 +65,24 @@ export function renderRuntime(outputDir: string, stepsModule: string): string {
 export interface Destino {
 	featuresDir: string;
 	generatedSuffix: string;
+	/** The namespaces of a Blood suite. */
+	espacios?: EspaciosBlood;
 }
 
-export function generate(irPath: string, outputDir: string, { featuresDir, generatedSuffix }: Destino): string[] {
+/** The entrypoint of the feature whose IR is `irPath`, in the language of the suffix. */
+function renderEntrada(feature: Feature, irPath: string, outputDir: string, { generatedSuffix, espacios }: Destino): string {
+	const irDesdeElTest = relative(outputDir, irPath);
+	if (esPython(generatedSuffix)) return renderEntrypointPython(feature, irDesdeElTest);
+	if (esBlood(generatedSuffix) && espacios) return renderEntrypointBlood(feature, stemOf(irPath), irPath, espacios);
+	return renderEntrypoint(feature, `./${irDesdeElTest}`);
+}
+
+export function generate(irPath: string, outputDir: string, destino: Destino): string[] {
+	const { featuresDir, generatedSuffix } = destino;
 	const feature = JSON.parse(readFileSync(irPath, 'utf8')) as Feature;
 	const stem = stemOf(irPath);
 	const testFile = join(outputDir, `${stem}${generatedSuffix}`);
-	const irDesdeElTest = relative(outputDir, irPath);
-	const contenidoTest = esPython(generatedSuffix) ? renderEntrypointPython(feature, irDesdeElTest) : renderEntrypoint(feature, `./${irDesdeElTest}`);
+	const contenidoTest = renderEntrada(feature, irPath, outputDir, destino);
 	mkdirSync(outputDir, { recursive: true });
 	if (!existsSync(testFile) || readFileSync(testFile, 'utf8') !== contenidoTest) {
 		writeFileSync(testFile, contenidoTest);

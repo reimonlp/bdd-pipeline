@@ -2438,3 +2438,129 @@ exit 1
 
 
 
+
+describe('Blood', () => {
+	const m = (linea: number, col: number, original: string, reemplazo: string, etiqueta: string) => ({ linea, col, original, reemplazo, etiqueta });
+	const sitios = (codigo: string) => generarMutantes(codigo, 'blood').map(({ linea, original }) => `${linea} ${original}`);
+
+	describe('generarMutantes reads a .blood source as Blood', () => {
+		it('mutates the operators of JavaScript, and never ->, =>, ?, ??, .., ..= or the angle brackets of a type', () => {
+			expect(generarMutantes('fn f(x: Vec<int>) -> Option<u64> { x.len() > 0 }', 'blood')).toEqual([m(1, 43, '>', '>=', 'comparación')]);
+			expect(sitios('let v: Option<Vec<str>> = f(a)? ?? g(n - 1)')).toEqual(['1 -']);
+			expect(sitios('let r = match k { .A => 0, _ => n / 2 }')).toEqual(['1 /']);
+			expect(sitios('for i in 0..=n { t.push(i * 2) }\nfor j in 0..n { a <= b }')).toEqual(['1 *', '2 <=']);
+			expect(sitios('let d = std.json.decode<Feature>(t)? && a != b || true')).toEqual(['1 !=', '1 true', '1 &&', '1 ||']);
+		});
+
+		it('has no return mutation, and a line that starts with # is code', () => {
+			expect(generarMutantes('return a + b', 'blood')).toEqual([m(1, 9, '+', '-', 'aritmética')]);
+			expect(sitios('#a + b')).toEqual(['1 +']);
+		});
+
+		it('// and /// comments are not code, to the end of their line', () => {
+			expect(sitios('let c = a - b // a > b && c\n/// a + b\nlet d = a <= b /// a > b')).toEqual(['1 -', '3 <=']);
+		});
+
+		it('strings, raw strings and chars are not code, also over several lines', () => {
+			expect(sitios('let s = "a > \\" b" + t\nlet c = \'>\' >= k\nlet e = \'\\\'\' == q')).toEqual(['1 +', '2 >=', '3 ==']);
+			expect(sitios('let m = """x > y\na + b\n""" + ok\nn - 1')).toEqual(['3 +', '4 -']);
+			// A raw string has no escapes: its backslash is text, and the next quote ends it.
+			expect(sitios('let s = r"a \\ > b" == t\nlet u = r"a \\" > b')).toEqual(['1 ==', '2 >']);
+			expect(sitios('let s = r#"a "<" b\nc + "d" - e"# != t\nlet q = r##"x "# y > z"## * 2')).toEqual(['2 !=', '3 *']);
+		});
+
+		it('the ${…} holes of a string are code, nested strings and braces included', () => {
+			expect(sitios('let s = "total ${a * b} > 0"')).toEqual(['1 *']);
+			expect(sitios('let s = "x ${f("a > b", { c: d - 1 }) + 1} y > z" + w')).toEqual(['1 +', '1 +', '1 -']);
+			expect(sitios('let s = """\n${a + b}\nc > d\n"""\nlet t = "$a + b"')).toEqual(['2 +']);
+		});
+
+		it('r# that opens no string is a raw name, which is code', () => {
+			expect(sitios('let r#region = a + b')).toEqual(['1 +']);
+		});
+	});
+
+	it('blood test is a known runner: --fail-fast goes after its words unless -x or --fail-fast is there', () => {
+		expect(conCorteAlPrimerFallo('blood test')).toEqual({ comando: 'blood test --fail-fast', reconocido: true });
+		expect(conCorteAlPrimerFallo('blood test tests/unit')).toEqual({ comando: 'blood test --fail-fast tests/unit', reconocido: true });
+		expect(conCorteAlPrimerFallo('blood test -x').comando).toBe('blood test -x');
+		expect(conCorteAlPrimerFallo('blood test --fail-fast').comando).toBe('blood test --fail-fast');
+		expect(conCorteAlPrimerFallo('blood build && blood test').comando).toBe('blood build && blood test --fail-fast');
+		expect(conCorteAlPrimerFallo('blood check').reconocido).toBe(false);
+	});
+
+	it('the test files of a .blood source are <stem>_tests.blood, which blood test takes as targets', () => {
+		mkdirSync(join(proyecto, 'tests'), { recursive: true });
+		mkdirSync(join(proyecto, 'src/money'), { recursive: true });
+		for (const archivo of ['tests/calc_tests.blood', 'src/money/pago_tests.blood', 'tests/calc_test.blood', 'tests/otro_tests.blood']) writeFileSync(join(proyecto, archivo), '');
+		expect(testsRelacionados(proyecto, 'src/calc.blood')).toEqual(['tests/calc_test.blood', 'tests/calc_tests.blood']);
+		expect(testsRelacionados(proyecto, 'src/money/pago.blood')).toEqual(['src/money/pago_tests.blood']);
+		expect(comandoRapido('blood test --fail-fast tests/unit', ['tests/calc_tests.blood'])).toBe('blood test --fail-fast tests/calc_tests.blood');
+	});
+
+	describe('a mutant of a .blood file that the compiler rejects (exit 2)', () => {
+		/** The test command: exits with `codigo` when the source holds `texto`, 0 when it is the original, 1 otherwise. */
+		function suite(archivo: string, original: string, reglas: [string, string][]): string {
+			const casos = reglas.map(([texto, salida]) => `grep -qF '${texto}' ${archivo} && exit ${salida}`);
+			writeFileSync(join(proyecto, 'suite.sh'), [`grep -qxF '${original}' ${archivo} && exit 0`, ...casos, 'exit 1', ''].join('\n'));
+			return 'bash suite.sh';
+		}
+		const original = 'let r = a + b > c && d * e == f || g';
+
+		beforeEach(() => {
+			mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+		});
+
+		it('is neither killed nor a survivor: out of the score, on its own line, not recorded, and it runs again', () => {
+			writeFileSync(join(proyecto, 'src/calc.blood'), original);
+			const comando = suite('src/calc.blood', original, [['a - b', '2'], ['b >= c', '0']]);
+
+			const r = runMutate('src/calc.blood', '--test-command', comando);
+
+			expect(r.stdout).toContain('Sitios identificados: 6\n');
+			expect(r.stdout).toContain('Total mutantes:    6\n');
+			expect(r.stdout).toContain('Muertos (killed):  4\n');
+			expect(r.stdout).toContain('Vivos (survived):  1\n');
+			expect(r.stdout).toContain('Rechazados por el compilador (exit 2): 1\n');
+			expect(r.stdout).toContain('Score de mutación: 80%\n');
+			expect(r.stdout).toContain("✗ src/calc.blood:1  comparación ('>' -> '>=')");
+			expect(r.stdout).not.toContain("aritmética ('+' -> '-')");
+			expect(r.codigo).toBe(1);
+			expect(JSON.parse(readFileSync(join(proyecto, 'tmp/mutantes-muertos.json'), 'utf8'))).toHaveLength(4);
+			expect(readFileSync(join(proyecto, 'src/calc.blood'), 'utf8')).toBe(original);
+
+			const otra = runMutate('src/calc.blood', '--test-command', comando);
+			expect(otra.stdout).toContain('Ya muertos en una corrida anterior: 4 (no se repiten)\n');
+			expect(otra.stdout).toContain('Rechazados por el compilador (exit 2): 1\n');
+			expect(otra.stdout).toContain('Score de mutación: 80%\n');
+		});
+
+		it.each([
+			['src/calc.blood', '3'],
+			['src/calc.ts', '2']
+		])('in %s, exit %s kills as before', (archivo, codigo) => {
+			writeFileSync(join(proyecto, archivo), original);
+			const r = runMutate(archivo, '--test-command', suite(archivo, original, [['a - b', codigo], ['b >= c', '0']]));
+			expect(r.stdout).toContain('Muertos (killed):  5\n');
+			expect(r.stdout).toContain('Score de mutación: 83%\n');
+			expect(r.stdout).not.toContain('Rechazados');
+		});
+
+		it('with every mutant rejected nothing survived, and there is no score to compute', () => {
+			writeFileSync(join(proyecto, 'src/calc.blood'), 'let c = a + b');
+			const r = runMutate('src/calc.blood', '--test-command', suite('src/calc.blood', 'let c = a + b', [['a - b', '2']]));
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain('Vivos (survived):  0\n');
+			expect(r.stdout).toContain('Rechazados por el compilador (exit 2): 1\n');
+			expect(r.stdout).not.toContain('NaN');
+			expect(r.stdout).not.toContain('100%');
+		});
+
+		it('a suite that exits 2 without mutants still has nothing to measure', () => {
+			writeFileSync(join(proyecto, 'src/calc.blood'), 'let c = a + b');
+			const r = runMutate('src/calc.blood', '--test-command', "bash -c 'exit 2'");
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toContain('bdd-pipeline mutate: la suite falla sin mutantes (exit 2): no hay nada que medir');
+		});
+	});
+});

@@ -52,7 +52,7 @@ por su propia cadena de roles y gates ([self-hosting](docs/self-hosting.md)).
 - **Gherkin que muerde.** Los escenarios se ejecutan sobre el runtime de la [Acceptance Pipeline Specification](https://github.com/unclebob/Acceptance-Pipeline-Specification), y mutarlos muestra cuáles no verifica realmente ningún test.
 - **Mutación sobre lo que cambió.** `mutate` muta solo las líneas que cambió la feature, corta cada ejecución en el primer test que falla y no vuelve a correr un mutante que ya mató.
 - **Estimaciones con datos reales.** `next`, `follow` y `status` dan la ETA de cada rol a partir de sus ejecuciones medidas, y `eta` muestra cuánto se desviaron.
-- **Plantillas de agentes.** `init` tiene presets para TypeScript, Flutter y Python; `install` genera los agentes de cada rol para el stack y conecta el gate al cerrar, para Claude Code, OpenCode o Antigravity.
+- **Plantillas de agentes.** `init` tiene presets para TypeScript, Flutter, Python y Blood; `install` genera los agentes de cada rol para el stack y conecta el gate al cerrar, para Claude Code, OpenCode o Antigravity.
 - **Sin datos del proyecto.** Rutas, ramas, roles, pasos y herramientas viven en el `bdd-pipeline.config.json` de cada proyecto.
 
 ## Cómo se ve
@@ -250,7 +250,7 @@ npm run check   # chequeo de tipos con tsc
 El CI (`.github/workflows/ci.yml`) ejecuta `npm run check`, `npm test` y
 `npm run acceptance` en cada push a `main` y en cada pull request, con el
 checkout de APS que necesitan los tests de Gherkin y el pytest que necesitan los
-de Python. Un push de `main` ejecuta antes los mismos tres en la máquina local
+de Python; no instala Blood, y los tests que ejecutan `blood` se omiten sin él. Un push de `main` ejecuta antes los mismos tres en la máquina local
 (`.githooks/pre-push`).
 
 ## Licencia

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cargarConfig, TRAILER_INICIAL } from '../src/config.ts';
 import { CLI, directorioTemporal, git } from './apoyo.ts';
@@ -191,6 +191,49 @@ describe('bdd-pipeline init', () => {
 		// The mutation runner adds the feature's file: with a directory here, every feature would run against one feature's mutated IR.
 		expect(config.acceptance.runCommand).toEqual(['pytest']);
 		expect(config.acceptance.generatedSuffix).toBe('_acceptance_test.py');
+	});
+
+	it('configures the blood preset: blood test runs the suite and the feature file the runner appends, no mutationRunner', () => {
+		const r = runInit('--preset', 'blood');
+		expect(r.codigo).toBe(0);
+		expect(r.stdout).toContain('escrito bdd-pipeline.config.json (preset: blood)');
+
+		const config = JSON.parse(readFileSync(join(proyecto, 'bdd-pipeline.config.json'), 'utf8'));
+		expect(config.acceptance).toEqual({
+			featuresDir: 'features',
+			generatedDir: 'tests/acceptance/generated',
+			generatedSuffix: '_acceptance_tests.blood',
+			stepsModule: 'tests/acceptance/steps_tests.blood',
+			generateCommand: ['bdd-pipeline', 'generate'],
+			runCommand: ['blood', 'test'],
+			equivalenceModule: 'tests/acceptance/equivalence_tests.blood',
+			mutationWorkDir: 'tmp/acceptance-mutation'
+		});
+		expect(config.gate.vars).toEqual({ testCommand: 'blood test' });
+		expect(config.gate.steps).toEqual({ test: { command: 'blood test' } });
+		expect(config.agents.vars).toMatchObject({ coreDir: 'src/core', unitCommand: 'blood test', acceptanceCommand: 'blood test tests/acceptance', hardeningDir: 'tests/hardening' });
+	});
+
+	it.each([
+		[['package.blood'], 'blood'],
+		[['workspace.blood'], 'blood'],
+		[['package.blood', 'requirements.txt'], 'blood'],
+		[['package.blood', 'pubspec.yaml'], 'flutter'],
+		[['lib/package.blood'], 'ts']
+	])('detects the preset from %j at the root: %s', (archivos, preset) => {
+		for (const archivo of archivos) {
+			mkdirSync(dirname(join(proyecto, archivo)), { recursive: true });
+			writeFileSync(join(proyecto, archivo), '');
+		}
+		expect(runInit().stdout).toContain(`escrito bdd-pipeline.config.json (preset: ${preset})`);
+	});
+
+	it('leaves package.blood as it was', () => {
+		const paquete = 'Package {\n    name: "calc"\n}\n';
+		writeFileSync(join(proyecto, 'package.blood'), paquete);
+		expect(runInit().codigo).toBe(0);
+		expect(readFileSync(join(proyecto, 'package.blood'), 'utf8')).toBe(paquete);
+		expect(existsSync(join(proyecto, 'package.lock'))).toBe(false);
 	});
 
 	it('scaffolds an overlay per role with each project slot marked PENDIENTE, so --install renders every agent', () => {

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { esBlood, puenteBlood, renderPuenteDeEquivalenciaBlood } from './acceptance/blood.ts';
 import { main as generarEnProceso } from './acceptance/build.ts';
 import { renderEntrada } from './acceptance/mutation-equivalence.ts';
 import { BUNDLE_RUNTIME, ENTRADA_RUNTIME, renderEntradaRuntime } from './acceptance/mutation-runtime.ts';
@@ -255,12 +256,15 @@ function generarTests([comando, ...args]: string[]): number {
 
 /**
  * The filter is bdd-pipeline's shim bound to the project's equivalence module (TypeScript that may import without
- * extensions): bundles both once. The bundle path is the seam mutation-filter.clj reads.
+ * extensions): bundles both once. A Python or Blood module gets a bridge instead. The bundle path is the seam
+ * mutation-filter.clj reads.
  */
-function empaquetarFiltro(equivalenceModule: string, cache: CacheDeBundles): number {
+function empaquetarFiltro({ equivalenceModule, generatedDir }: Config['acceptance'], cache: CacheDeBundles): number {
 	const modulo = resolve(equivalenceModule);
-	if (!esPython(modulo)) return empaquetarSiCambio(ENTRADA, renderEntrada(modulo), BUNDLE_EQ, modulo, SHIM_EQ, [], cache);
-	writeFileSync(BUNDLE_EQ, renderPuenteDeEquivalencia(modulo));
+	if (esPython(modulo)) writeFileSync(BUNDLE_EQ, renderPuenteDeEquivalencia(modulo));
+	else if (!esBlood(modulo)) return empaquetarSiCambio(ENTRADA, renderEntrada(modulo), BUNDLE_EQ, modulo, SHIM_EQ, [], cache);
+	else if (!existsSync(modulo)) return cortar({ codigo: 1, mensaje: `bdd-pipeline: no encontré el módulo de equivalencias ${equivalenceModule} (acceptance.equivalenceModule): definí is_equivalent(feature, candidate) -> bool en él` });
+	else writeFileSync(BUNDLE_EQ, renderPuenteDeEquivalenciaBlood(generatedDir, equivalenceModule));
 	return 0;
 }
 
@@ -271,10 +275,11 @@ function empaquetarPasos(stepsModule: string, cache: CacheDeBundles): number {
 }
 
 /** Bundles what the mutator loads: the filter, and the steps when the mutants run in-process. */
-function empaquetar({ equivalenceModule, stepsModule, mutationRunner }: Config['acceptance']): number {
+function empaquetar(acceptance: Config['acceptance']): number {
+	const { stepsModule, mutationRunner } = acceptance;
 	mkdirSync('tmp', { recursive: true });
 	const cache = leerCacheBundles();
-	const codigo = empaquetarFiltro(equivalenceModule, cache);
+	const codigo = empaquetarFiltro(acceptance, cache);
 	return codigo === 0 && mutationRunner === 'in-process' ? empaquetarPasos(stepsModule, cache) : codigo;
 }
 
@@ -339,6 +344,8 @@ export function main(args: string[]): number {
 	const env = entornoDelMutador(config, pedido);
 	if (!env) return 1;
 	const { status } = spawnSync('bb', argumentosDelMutador(config, pedido), { stdio: 'inherit', env });
+	// The filter removes the Blood bridge it writes; a filter the mutator killed half-way could not.
+	if (esBlood(acceptance.equivalenceModule)) rmSync(puenteBlood(acceptance.generatedDir), { force: true });
 	if (pedido.soloSobrevivientes) {
 		console.error(`bdd-pipeline: --survivors no registra nada como verificado; para cerrar, corré ${commands.acceptanceMutate} ${pedido.featurePath} --level full`);
 	}

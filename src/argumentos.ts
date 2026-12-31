@@ -78,7 +78,7 @@ const ARGUMENTOS: Record<string, Argumentos> = {
   Revisa los 7 checkpoints de calidad de la feature activa, o de la del paquete.`
 	},
 	init: {
-		uso: `uso: bdd-pipeline init [--force] [--preset ts|flutter|python] [--integration <rama>] [--worktree <ruta>] [--install]
+		uso: `uso: bdd-pipeline init [--force] [--preset ts|flutter|python|blood] [--integration <rama>] [--worktree <ruta>] [--install]
   Crea bdd-pipeline.config.json, las plantillas y las carpetas del pipeline en la carpeta actual.
   --force, -f  escribe de nuevo lo que ya existe, menos el spec
   --install    instala también los agentes y el hook`
