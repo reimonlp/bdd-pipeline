@@ -153,22 +153,32 @@ function enmascararTiposTs(codigo: string, esCodigo: boolean[]): void {
 	}
 }
 
-/** Reads a JavaScript or TypeScript source token by token and marks which characters are code (see `mascaraDeCodigo`). */
-class LectorDeCodigo {
+/** What the readers of a source share: the mask of code characters, the cursor, and skipping what is not code. */
+abstract class LectorDeMascara {
 	readonly esCodigo: boolean[];
-	private readonly codigo: string;
-	private i = 0;
+	protected readonly codigo: string;
+	protected i = 0;
+
+	constructor(codigo: string) {
+		this.codigo = codigo;
+		this.esCodigo = new Array<boolean>(codigo.length).fill(true);
+	}
+
+	/** What is from the current position to `hasta` is not code. */
+	protected saltar(hasta: number): void {
+		this.esCodigo.fill(false, this.i, Math.min(hasta, this.codigo.length));
+		this.i = hasta;
+	}
+}
+
+/** Reads a JavaScript or TypeScript source token by token and marks which characters are code (see `mascaraDeCodigo`). */
+class LectorDeCodigo extends LectorDeMascara {
 	private llaves = 0;
 	/** Each open template remembers the brace depth of its current `${` hole. */
 	private readonly plantillas: number[] = [];
 	/** The last character that is not space, and the word it ends if it ends one: they tell a regex from a division. */
 	private anterior = '';
 	private ultimaPalabra = '';
-
-	constructor(codigo: string) {
-		this.codigo = codigo;
-		this.esCodigo = new Array<boolean>(codigo.length).fill(true);
-	}
 
 	leer(): boolean[] {
 		while (this.i < this.codigo.length) this.leerToken(this.codigo[this.i]);
@@ -184,12 +194,6 @@ class LectorDeCodigo {
 			this.leerPlantilla();
 		} else if (/[A-Za-z_$]/.test(c)) this.leerPalabra();
 		else this.leerSigno(c);
-	}
-
-	/** What is from the current position to `hasta` is not code. */
-	private saltar(hasta: number): void {
-		this.esCodigo.fill(false, this.i, Math.min(hasta, this.codigo.length));
-		this.i = hasta;
 	}
 
 	/** As `saltar`, for a literal: a value, after which a `/` divides. */
@@ -284,18 +288,10 @@ function mascaraDeCodigo(codigo: string): boolean[] {
 }
 
 /** Reads a Blood source and marks which characters are code (see `mascaraDeBlood`). */
-class LectorDeBlood {
-	readonly esCodigo: boolean[];
-	private readonly codigo: string;
-	private i = 0;
+class LectorDeBlood extends LectorDeMascara {
 	private llaves = 0;
 	/** Each open `${` hole remembers the brace depth it opened at and the string it goes back to. */
 	private readonly huecos: { llaves: number; cierre: string }[] = [];
-
-	constructor(codigo: string) {
-		this.codigo = codigo;
-		this.esCodigo = new Array<boolean>(codigo.length).fill(true);
-	}
 
 	leer(): boolean[] {
 		while (this.i < this.codigo.length) this.leerToken();
@@ -323,12 +319,6 @@ class LectorDeBlood {
 	private abrirCadena(): void {
 		const triple = this.codigo.startsWith('"""', this.i);
 		this.leerCadena(triple ? '"""' : '"', this.i + (triple ? 3 : 1));
-	}
-
-	/** What is from the current position to `hasta` is not code. */
-	private saltar(hasta: number): void {
-		this.esCodigo.fill(false, this.i, Math.min(hasta, this.codigo.length));
-		this.i = hasta;
 	}
 
 	/** The position of the next `cierre` from `desde`, or the end of the source. */
