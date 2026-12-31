@@ -70,7 +70,7 @@ export const pasosDeComando: StepDefinition[] = [
 		}
 	},
 	{
-		pattern: /^the command exits with code (\d+)$/,
+		pattern: /^the command exits with code (\d+|<[A-Za-z0-9_]+>)$/,
 		run(world, codigo) {
 			if (world.last?.status !== Number(codigo)) {
 				throw new Error(`salió con ${world.last?.status}, esperaba ${codigo}:\n${lineas(world).join('\n')}`);

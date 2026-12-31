@@ -178,6 +178,66 @@ function equivaleEnElDesglose(escenario: Scenario, fila: Example, key: string, m
 	return original !== undefined && original === linea({ ...fila, [key]: mutada });
 }
 
+/** The preset `init` picks for a project whose root has `archivos` (spec «init: the blood preset»: flutter, then blood, then the Python markers, else ts). */
+function presetDeArchivos(archivos: string[]): string {
+	if (archivos.includes('pubspec.yaml')) return 'flutter';
+	if (archivos.includes('package.blood') || archivos.includes('workspace.blood')) return 'blood';
+	return ['pyproject.toml', 'setup.py', 'requirements.txt'].some((m) => archivos.includes(m)) ? 'python' : 'ts';
+}
+
+/** A comma-separated list of relative paths a step can create, or undefined when some item is not one. */
+function listaDeRutas(celda: string): string[] | undefined {
+	const rutas = celda.split(',').map((r) => r.trim());
+	return rutas.every((r) => /^\w[\w.-]*(\/\w[\w.-]*)*$/.test(r)) ? rutas : undefined;
+}
+
+/** The exit status a process leaves for `codigo` (an exit status is the code modulo 256), or undefined when it is not a number. */
+function estadoDeSalida(codigo: string): number | undefined {
+	return /^-?\d+$/.test(codigo) ? ((Number(codigo) % 256) + 256) % 256 : undefined;
+}
+
+/** What a mutant's run is when `blood test` exits with `codigo` in `mutate`: 0 survives, anything else kills, and for a .blood target 2 is the compiler rejecting it. */
+function veredictoDeMutate(codigo: string, deBlood: boolean): string | undefined {
+	const estado = estadoDeSalida(codigo);
+	if (estado === undefined) return undefined;
+	return estado === 0 ? 'vivo' : deBlood && estado === 2 ? 'rechazado' : 'muerto';
+}
+
+/** `acceptance-mutate` classifies an exit of blood test as killed (1), survived (0) or an error (any other). */
+function claseDeAcceptanceMutate(codigo: string): string | undefined {
+	const estado = estadoDeSalida(codigo);
+	if (estado === undefined) return undefined;
+	return estado === 1 ? 'muerto' : estado === 0 ? 'vivo' : 'error';
+}
+
+/** The runs of the Blood features whose Then steps cannot tell `mutada` from `original`. */
+function equivaleEnBlood(escenario: Scenario, fila: Example, key: string, mutada: string): boolean {
+	const original = fila[key];
+	// init picks the preset by the root's manifests: another list of files that picks the same preset prints the same line.
+	if (tiene(escenario, `the project has the empty files "<${key}>"`) && textos(escenario).some((t) => t.startsWith('the output has the line "escrito bdd-pipeline.config.json (preset: '))) {
+		const [a, b] = [listaDeRutas(original), listaDeRutas(mutada)];
+		return a !== undefined && b !== undefined && presetDeArchivos(a) === presetDeArchivos(b);
+	}
+	// Only exit 1 of blood test kills a mutated IR and only 0 lets it survive: any other exit is an error of the run.
+	if (tiene(escenario, `the fake blood exits with <${key}> when it runs a mutated IR`)) {
+		const [a, b] = [claseDeAcceptanceMutate(original), claseDeAcceptanceMutate(mutada)];
+		return a !== undefined && a === b;
+	}
+	// mutate: a mutant whose run exits 0 survives, 2 is rejected by the compiler of a .blood target, any other exit kills.
+	const regla = textos(escenario).map((t) => /^the fake blood exits with <([^>]+)> when "<([^>]+)>" contains "a - b"$/.exec(t)).find((p) => p?.[1] === key);
+	if (regla) {
+		const deBlood = fila[regla[2]]?.endsWith('.blood') ?? false;
+		const [a, b] = [veredictoDeMutate(original, deBlood), veredictoDeMutate(mutada, deBlood)];
+		return a !== undefined && a === b;
+	}
+	// A run that hangs for 60 s is killed by any timeout shorter than that (and long enough for the runs that do not hang).
+	if (tiene(escenario, `I run "bdd-pipeline mutate" with the options "src/calc.blood --timeout <${key}>"`) && tiene(escenario, 'the fake blood hangs when "src/calc.blood" contains "a - b"')) {
+		const segundos = /^(\d+)s$/.exec(mutada);
+		return segundos !== null && Number(segundos[1]) >= 1 && Number(segundos[1]) <= 59;
+	}
+	return false;
+}
+
 export function isEquivalent(feature: Feature, candidata: { scenario: number; example: number; key: string; mutated: string }): boolean {
 	const escenario = feature.scenarios[candidata.scenario];
 	const fila = escenario?.examples[candidata.example];
@@ -186,6 +246,7 @@ export function isEquivalent(feature: Feature, candidata: { scenario: number; ex
 	const original = fila[key];
 	const celda = `"<${key}>"`;
 	if (equivaleEnInstalacion(escenario, fila, key, mutated)) return true;
+	if (equivaleEnBlood(escenario, fila, key, mutated)) return true;
 	if (equivaleEnElDesglose(escenario, fila, key, mutated)) return true;
 
 	// A notification never gets an answer, whatever its method.

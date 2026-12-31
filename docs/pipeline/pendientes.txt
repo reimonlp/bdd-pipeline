@@ -1,5 +1,0 @@
-init-blood
-generate-blood
-acceptance-mutate-blood
-mutate-blood
-mutate-blood-rechazados

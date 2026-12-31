@@ -60,6 +60,10 @@ export interface World {
 	home?: string;
 	/** `disabledTools` of the MCP server the last Then read in an Antigravity agent. */
 	toolsNegadas?: string[];
+	/** The directory of the fake `blood` of the scenario (see blood.ts). */
+	falsoBlood?: string;
+	/** Environment variables every CLI run of the scenario gets (the PATH with the fake blood first). */
+	entorno?: Record<string, string>;
 }
 
 /** A DONE run of a role, written to the timing record with its gate data (undefined: recorded before the split). */
@@ -168,7 +172,7 @@ export function runCli(world: World, args: string[], opciones: Opciones = {}): R
 	// The gate and the hook export these for the real project: the CLI under test must find the scenario's config.
 	delete env.BDD_PIPELINE_CONFIG;
 	delete env.CLAUDE_PROJECT_DIR;
-	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...ENTORNO_GIT, HOME: casaDe(world), ...opciones.env } });
+	const r = spawnSync(CLI, args, { cwd: opciones.cwd ?? world.dir, encoding: 'utf8', env: { ...env, ...ENTORNO_GIT, HOME: casaDe(world), ...world.entorno, ...opciones.env } });
 	world.last = { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 	return world.last;
 }
