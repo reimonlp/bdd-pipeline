@@ -410,3 +410,98 @@ The docs change in the same commit as the behavior: the `install` entry in `docs
 ### The docs of the MCP server, `start`, `sync` and the green gate
 
 The docs change in the same commit as the behavior: the entries `mcp`, `start` and `sync` in `docs/commands.md` and their rows in `README.md` and `README.es.md`; the `install` entry (it now writes `.mcp.json`) and the `next` entry (the green gate, the pointer it writes in the worktree) in `docs/commands.md`; `docs/orchestration.md` for the cycle with `start`, `sync` and the gate `next` requires; `docs/self-hosting.md` for the server running from the stable copy; `docs/config.md` for any new key (there is none planned).
+
+### `init`: the `blood` preset
+
+Blood is Anomaly's general-purpose language (`.blood` sources, `package.blood` manifest). Blood gets what Python got: `init`, `generate`, `acceptance-mutate` and `mutate` know it. The output and behavior for TypeScript, Python and Flutter projects do not change.
+
+`init [--preset ts|flutter|python|blood]`: the unknown-preset error lists `blood` too.
+
+| Aspect | Rule |
+|---|---|
+| Detection | Without `--preset`, in this order: `pubspec.yaml` is flutter; `package.blood` or `workspace.blood` is blood; the Python markers are python; anything else is ts. A project with `package.blood` and a `requirements.txt` is blood. |
+| `generatedDir` | `tests/acceptance/generated` |
+| `generatedSuffix` | `_acceptance_tests.blood` (Blood discovers tests only in `*_tests.blood`) |
+| `stepsModule` | `tests/acceptance/steps_tests.blood` (a test file, so it stays out of `blood build` and may use `provide`) |
+| `equivalenceModule` | `tests/acceptance/equivalence_tests.blood` (a test file, for the same reasons) |
+| `runCommand` | `["blood", "test"]`. The runner appends the feature's generated file: a directory there would run every feature against one feature's mutated IR. |
+| `mutationRunner` | Not written: the default `process` applies. |
+| `gate.vars.testCommand` and `gate.steps.test` | `blood test` |
+| `agents.vars` | Python's: `src/core`, `src/ui`, `src/routes`, `src/adapters`, `tests/hardening`; `acceptanceCommand` is `blood test tests/acceptance`. |
+| `workspace.blood` | `init` writes the same paths. It never inspects the project's layout. |
+| Not done | `init` does not edit `package.blood`, does not download anything and does not check Blood's version. `doctor`, `install` and the agent templates are unchanged. |
+
+The values are starting values that `docs/tuning.md` already tells each project to review. Its entry says, for Blood: with a `workspace.blood` root, every `.blood` file belongs to one package, so the acceptance paths must point inside a member; and run `blood pkg add regex --test` once (see «The Blood steps module»).
+
+Example: in a directory with `package.blood` and `requirements.txt`, `init` writes the `blood` preset. With `pubspec.yaml` too, it writes flutter. `init --preset rust` fails and the message lists `ts`, `flutter`, `python` and `blood`.
+
+### `generate`: Blood entrypoints and runtime
+
+`generate` with a `generatedSuffix` that ends in `.blood` writes, per feature, `ir/<stem>.json` as today and a Blood entrypoint, plus a full copy of the Blood runtime in `generatedDir`, named as a test file (`*_tests.blood`), so the generated suite runs without bdd-pipeline installed.
+
+| Aspect | Rule |
+|---|---|
+| Entrypoint | One `test` per scenario and per Examples row. Its name carries the scenario's number and name and, for a row, the row's number. |
+| Semantics | The same as the TypeScript and Python runtimes: Background steps run before each scenario; Examples rows each run; a capture that is a whole `<placeholder>` is replaced by the row's value; when the row lacks it the step fails with `Falta el valor de <x> en el ejemplo`. |
+| One pattern per step | Each step matches exactly one pattern of the steps module. None: `Paso no soportado: "<texto>"`. More than one: `Paso ambiguo (N handlers): "<texto>"`. |
+| IR at run time | The runtime reads the IR at run time; the environment variable `ACCEPTANCE_IR` overrides its path. A scenario missing from the IR fails asking to regenerate the entrypoints. |
+| Namespaces | Derived from the steps module and the package: no new config key. |
+| Values | A captured value reaches the handler as text; the handler converts it. |
+| Verdict cache | A cached verdict of `blood test` never hides a mutant: neither a mutated IR in `acceptance-mutate` nor a mutated source in `mutate`, also with `--workers` copies that share the cache. |
+| Without the package | `generate` does not check for the `regex` package. Without it the generated suite does not compile: exit 2 with `regex.… is not bound`. |
+
+Blood's `package.blood` may limit `test_caps`: the docs say it must grant the generated tests `.Env` and `.Fs`.
+
+Example: a feature `suma.feature` with a Background, scenario 2 «Sumar dos números» and an Examples table of 3 rows gets `ir/suma.json`, `suma_acceptance_tests.blood` with 3 tests for scenario 2 (named with `2`, the name and `1`, `2`, `3`), and the runtime next to it.
+
+### The Blood steps module
+
+The steps module (`stepsModule`, a `.blood` file) is one `run` with a `match` on the pattern, plus a list of patterns. Each pattern is written twice: once in `patterns()` and once as the `match` arm.
+
+| Aspect | Rule |
+|---|---|
+| Functions | The module defines `create_world()`, `patterns() -> Vec<str>` and `run(pattern, mut world, values: [str])`. |
+| `run` | May declare `needs` (any service `std.sys.Host` provides: files, environment, clock, processes) and `fails` (any error, which fails the step with its message). |
+| Patterns | Each pattern is a regular expression of the official `regex` package. Raw strings are the documented form: `r"^sumo (\d+)$"`. The regex is searched in the step's text, not anchored, like `re.search` and the TypeScript `RegExp`: `^` and `$` are the author's. |
+| Choice | The runtime picks the one pattern of `patterns()` that matches and calls `run` with that same string and groups 1 to n as `values`, in order. |
+| Group that did not take part | Arrives as `""`, and cannot be told from a group that matched nothing. |
+| Unhandled | `run` tells whether it handled the pattern (its `_` arm says no). A pattern listed in `patterns()` that `run` does not handle fails the step with `Paso no soportado: "<texto>"`, never a silent pass. |
+| Invalid regex | A pattern that is not a valid regular expression fails the step with a message that names the pattern. |
+| The package | `blood pkg add regex --test` once: a test dependency, pinned in `package.lock`. `init` does not do it. |
+
+Example: `patterns()` lists `r"^sumo (\d+) y (\d+)$"`; the step `sumo 2 y 3` calls `run` with that pattern and `values = ["2", "3"]`. If `patterns()` lists `r"^resto (\d+)$"` but `run` has no arm for it, the step `resto 4` fails with `Paso no soportado: "resto 4"`.
+
+### `acceptance-mutate` on a Blood project
+
+| Aspect | Rule |
+|---|---|
+| Kills | Only exit 1 of `blood test` kills a mutant (an assert, a trap or an uncaught error). |
+| Infrastructure | Exit 2 (does not compile, unknown target, no test matches) and any other exit are infrastructure errors of the run, as for pytest. |
+| `in-process` | Not supported for Blood: the docs say to keep `process`, as for Python. |
+| Equivalence module | A `.blood` file, chosen by its extension like `.py`; `.ts` and `.py` keep working. It defines `is_equivalent(feature, candidate) -> bool`; the IR types (`Feature`, `Scenario`, `Step`, and the candidate's `scenario`, `example`, `key`, `mutated`) come from the generated runtime, so `generate` must have run (`acceptance-mutate` runs it first). The file must exist, as for Python. |
+| Bridge | bdd-pipeline's bridge runs as a test, reading its input path and writing its output path from environment variables, with `BLOOD_NO_VERDICT_CACHE=1`. It is not left in the project after the run: the project's own `blood test` neither compiles nor lists it. |
+| Module failure | A module that does not compile, or an `is_equivalent` that fails, is an infrastructure error of the run, as a Python module that raises. |
+
+Example: a mutant whose run ends with exit 1 is killed; one that ends with exit 0 survives; one that ends with exit 2 stops the run as an infrastructure error.
+
+### `mutate` on a Blood project
+
+`mutate` reads a `.blood` file as Blood.
+
+| Aspect | Rule |
+|---|---|
+| Not code | `//` and `///` comments, strings (`"..."`, `"""..."""`, `r"..."`, `r#"..."#`) and chars (`'x'`). |
+| Code in strings | The `${...}` holes of a string are code, as in JavaScript templates. |
+| Mutated | The same kinds as JavaScript: comparison, equality, arithmetic, `true`/`false`, `&&`/`||`. No new kinds. |
+| Never mutated | `->`, `=>`, `?`, `??`, `..`, `..=` and the angle brackets of a type (`Vec<T>`). There is no `return` mutation. |
+| Runner | `blood test` is a known runner: it adds `--fail-fast` unless `-x` or `--fail-fast` is already written. For the killer-first runs it accepts test files: those matching the target's stem are `<stem>_tests.blood`. |
+| Compiler rejects | For a `.blood` target, a mutant whose run exits 2 is neither killed nor a survivor: it is left out of the score, counted on its own line of the summary, not recorded in `mutantes-muertos.json`, and runs again next time. A timeout still kills. |
+| Unchanged | Other languages do not change. A suite that exits 2 without mutants still exits 1 with `la suite falla sin mutantes (exit 2): no hay nada que medir`. |
+
+Example: in `a >= b && ok`, `>=` and `&&` are mutated; in `fn f(x: Vec<int>) -> int`, neither `<`, `>` nor `->` is. A mutant `a - b` that the compiler rejects (exit 2) is not counted in the score; with 4 killed and 1 survivor the score is 4 of 5, and the summary counts the rejected one apart.
+
+### The docs of the Blood support
+
+The docs change in the same commit as the behavior: `docs/acceptance.md` gets a `## Blood` section next to `## Python` (the layout, the steps module, `blood pkg add regex --test`, what happens without it, `test_caps` with `.Env` and `.Fs`, `workspace.blood` and the acceptance paths inside a member, `process` only, the equivalence module, and the Blood version it was tested with, 0.0.28, with the warning that Blood is pre-alpha and has no backward compatibility before 1.0); `docs/commands.md` (`init`, `generate`, `acceptance-mutate`, `mutate`), `docs/tuning.md`, `README.md` and `README.es.md` name Blood where they list the stacks and runners.
+
+Tests: this repo's tests never require `blood`. They use a fake `blood`; a test against the real binary skips when `blood` is not on the PATH. No new dependency.
