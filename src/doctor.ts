@@ -6,7 +6,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync,
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargarConfig, type Config, encontrarConfig, rutaDeCheckout, rutaDelProyecto, TRAILER_INICIAL } from './config.ts';
-import { restaurarMutacionHuerfana } from './bloqueo.ts';
+import { avisoDeConservada, restaurarMutacionHuerfana } from './mutando.ts';
 import { pasosConDocker, pasosConEscenariosPendientes, problemaDeDocker } from './doctor-comandos.ts';
 import { probarConHumo } from './doctor-smoke.ts';
 import { PROPIO } from './install.ts';
@@ -83,8 +83,10 @@ const error = (mensaje: string, detalle?: string): ItemDiagnostico => ({ tipo: '
 function mutantesHuerfanos(config: Config): ItemDiagnostico[] {
 	const checkouts = new Set([config.paths.mainCheckout, config.paths.worktree].map((ruta) => rutaDeCheckout(config, ruta)));
 	return [...checkouts].flatMap((checkout) => {
-		const restaurada = restaurarMutacionHuerfana(join(checkout, config.paths.tmp));
-		return restaurada ? [aviso(`restauré ${restaurada.archivo}, que quedó mutado por una corrida de mutate que murió (pid ${restaurada.pid})`)] : [];
+		const huerfana = restaurarMutacionHuerfana(join(checkout, config.paths.tmp));
+		if (!huerfana) return [];
+		const { pid, archivo, conservado } = huerfana;
+		return [aviso(conservado ? avisoDeConservada({ ...huerfana, conservado }) : `restauré ${archivo}, que quedó mutado por una corrida de mutate que murió (pid ${pid})`)];
 	});
 }
 

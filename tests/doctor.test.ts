@@ -402,6 +402,36 @@ describe('bdd-pipeline doctor', () => {
 		});
 	});
 
+	describe('a file that changed after the mutate run that mutated it died', () => {
+		it('is left as it is, with a warning that says where the original is', () => {
+			git(proyecto, 'worktree', 'add', worktree, '-b', 'wt/pipeline');
+			escribirConfig(
+				join(proyecto, 'bdd-pipeline.config.json'),
+				configEjemplo({
+					paths: { mainCheckout: proyecto, worktree, spec: 'docs/spec.md', pending: 'docs/pipeline/pendientes.txt', tmp: 'tmp', agents: '.claude/agents' },
+					branches: { integration: 'v2', worktree: 'wt/pipeline' },
+					tools: {}
+				})
+			);
+			const archivo = join(worktree, 'src/math.js');
+			const copia = join(worktree, 'tmp/mutando.original');
+			mkdirSync(join(worktree, 'src'), { recursive: true });
+			mkdirSync(join(worktree, 'tmp'), { recursive: true });
+			writeFileSync(archivo, 'return a + b + c;\n');
+			writeFileSync(copia, 'return a + b;\n');
+			const muerto = spawnSync('true').pid;
+			writeFileSync(join(worktree, 'tmp/mutando.json'), JSON.stringify({ pid: muerto, archivo, copia, cambios: [{ linea: 1, texto: 'return a - b;' }] }));
+
+			const r = runDoctor();
+
+			const conservado = join(worktree, 'tmp/mutando.conservado');
+			expect(r.stdout).toContain(`! no restauré ${archivo}: cambió después de que murió la corrida que lo mutaba (pid ${muerto}); el original quedó en ${conservado}\n`);
+			expect(readFileSync(archivo, 'utf8')).toBe('return a + b + c;\n');
+			expect(readFileSync(conservado, 'utf8')).toBe('return a + b;\n');
+			expect(existsSync(join(worktree, 'tmp/mutando.json'))).toBe(false);
+		});
+	});
+
 	describe('pasos síncronos con la mutación del Gherkin en process', () => {
 		const AVISO = '! Los steps parecen síncronos y la mutación del Gherkin usa "process"';
 		const SINCRONO = "export const steps = [{ pattern: /^algo$/, run: () => {} }];\n";

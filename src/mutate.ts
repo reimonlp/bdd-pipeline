@@ -4,13 +4,14 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, tmpdir } from 'node:os';
-import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copiasDelProyecto } from './copias.ts';
-import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, estaVivo, leerMutacion, plazo, registrarMutacion, restaurarMutacionHuerfana, sinTiempo } from './bloqueo.ts';
+import { CODIGO_OCUPADO, CODIGO_SIN_TIEMPO, plazo, sinTiempo } from './bloqueo.ts';
 import { type Config, cargarConfig, encontrarConfig } from './config.ts';
 import { commitBaseDeLaFeature, usar } from './gate.ts';
+import { avisoDeConservada, leer, type RegistroTomado, tomarRegistro } from './mutando.ts';
 import type { MensajeAlWorker, OpcionesVitestWorker, RespuestaDelWorker } from './mutate-vitest-worker.ts';
 
 const VITEST_WORKER = fileURLToPath(new URL('./mutate-vitest-worker.ts', import.meta.url));
@@ -789,6 +790,8 @@ function leerAsesinos(ruta: string): Map<string, Asesino> {
 
 function escribirAtomico(ruta: string, contenido: string): void {
 	const temporal = `${ruta}.${process.pid}.tmp`;
+	// The suite may have removed the tmp dir.
+	mkdirSync(dirname(ruta), { recursive: true });
 	writeFileSync(temporal, contenido);
 	renameSync(temporal, ruta);
 }
@@ -1156,14 +1159,22 @@ function leerConfig(cwd: string): Config | undefined {
 	}
 }
 
-/** The pipeline's tmp dir records the run, so a killed run's mutant does not become the next run's original. */
-function restaurarCorridaAnterior(tmp: string, cwd: string): void {
-	const previa = leerMutacion(tmp);
-	if (previa && estaVivo(previa.pid)) {
-		throw new Fin(CODIGO_OCUPADO, `bdd-pipeline mutate: otra corrida (pid ${previa.pid}) está mutando ${previa.archivo}; esperá a que termine`);
+/** The pipeline's tmp dir records the run: one at a time, and a killed run's mutant does not become the next one's original. */
+function registrarCorrida(tmp: string, cwd: string, archivo: string): RegistroTomado {
+	const toma = tomarRegistro(tmp, archivo);
+	if (!toma.tomado) {
+		const { otra } = toma;
+		throw new Fin(CODIGO_OCUPADO, `bdd-pipeline mutate: ${otra ? `otra corrida (pid ${otra.pid}) está mutando ${otra.archivo}` : 'no pude tomar el registro mutando.json'}; esperá a que termine`);
 	}
-	const restaurada = restaurarMutacionHuerfana(tmp);
-	if (restaurada) console.log(`bdd-pipeline mutate: restauré ${relative(cwd, restaurada.archivo)}, que quedó mutado por una corrida anterior (pid ${restaurada.pid})`);
+	if (toma.huerfana) {
+		const { pid, conservado } = toma.huerfana;
+		const nombrar = (ruta: string) => relative(cwd, ruta);
+		const hecho = conservado
+			? avisoDeConservada({ ...toma.huerfana, conservado }, nombrar)
+			: `restauré ${nombrar(toma.huerfana.archivo)}, que quedó mutado por una corrida anterior (pid ${pid})`;
+		console.log(`bdd-pipeline mutate: ${hecho}`);
+	}
+	return toma.registro;
 }
 
 /** In a pipeline project the gate measures what the feature changed: without --since, so does a manual run. */
@@ -1219,21 +1230,6 @@ function abrirAsesinos(tmp: string | undefined) {
 	};
 }
 
-/** The record of the file being mutated in place, one at a time. */
-function abrirRegistro(tmp: string | undefined) {
-	let liberar: () => void = () => {};
-	let actual: string | undefined;
-	return {
-		anotar: (objetivo: ObjetivoArchivo) => {
-			if (!tmp || actual === objetivo.rutaAbs) return;
-			liberar();
-			liberar = registrarMutacion(tmp, objetivo.rutaAbs, objetivo.original);
-			actual = objetivo.rutaAbs;
-		},
-		liberar: () => liberar()
-	};
-}
-
 /** Where a worker runs its mutants: the project itself, or a copy of it. */
 interface Lugar {
 	dir: string;
@@ -1271,7 +1267,10 @@ interface Medicion {
 	comandoEntero: string;
 	muertos: ReturnType<typeof abrirMuertos>;
 	asesinos: ReturnType<typeof abrirAsesinos>;
-	registro: ReturnType<typeof abrirRegistro>;
+	/** Only where the pipeline keeps its tmp dir. */
+	registro?: RegistroTomado;
+	/** The files this run already mutated in place: what they hold is its own. */
+	tocados: Set<string>;
 	objetivos: ObjetivoArchivo[];
 	trabajos: Trabajo[];
 	siguiente: number;
@@ -1346,25 +1345,24 @@ function entornoDeLosTests(objetivos: ObjetivoArchivo[]): NodeJS.ProcessEnv {
 	return { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: join(tmpdir(), `bdd-pipeline-sin-pyc-${process.pid}`) };
 }
 
-/** The project's config and its tmp dir, once the file a killed run left mutated is back. */
-function leerProyecto(cwd: string): Pick<Medicion, 'config' | 'tmp' | 'progreso'> {
+/** The project's config and its tmp dir, with the run recorded there and the file a killed run left mutated back. */
+function leerProyecto(cwd: string, archivo: string): Pick<Medicion, 'config' | 'tmp' | 'progreso' | 'registro'> {
 	const config = leerConfig(cwd);
 	if (!config) return {};
 	const carpeta = join(cwd, config.paths.tmp);
 	const progreso = join(carpeta, 'progreso.log');
 	if (!existsSync(carpeta)) return { config, progreso };
-	restaurarCorridaAnterior(carpeta, cwd);
-	return { config, progreso, tmp: carpeta };
+	return { config, progreso, tmp: carpeta, registro: registrarCorrida(carpeta, cwd, archivo) };
 }
 
-function prepararMedicion(args: string[]): Medicion {
+function prepararMedicion(args: string[], enCurso: EnCurso): Medicion {
 	const opciones = leerOpciones(args);
 	const cwd = process.cwd();
 	const inexistente = opciones.archivos.find((a) => !existsSync(rutaAbsoluta(cwd, a)));
 	if (inexistente !== undefined) throw new Fin(1, `bdd-pipeline mutate: el archivo ${inexistente} no existe`);
 	const top = raizDelRepo(cwd, opciones.workers);
 	const lcov = leerLcov(opciones, cwd, top);
-	const { config, tmp, progreso } = leerProyecto(cwd);
+	const { config, tmp, progreso, registro } = leerProyecto(cwd, rutaAbsoluta(cwd, opciones.archivos[0]));
 	const comandoEscrito = opciones.testCommand || config?.gate.vars?.testCommand || 'npm test';
 	const { comando: testCommand, reconocido } = conCorteAlPrimerFallo(comandoEscrito);
 	const desde = baseDeLosCambios(opciones, config);
@@ -1385,7 +1383,8 @@ function prepararMedicion(args: string[]): Medicion {
 		comandoEntero: testCommand,
 		muertos,
 		asesinos: abrirAsesinos(tmp),
-		registro: abrirRegistro(tmp),
+		registro,
+		tocados: new Set(),
 		objetivos,
 		trabajos: objetivos.flatMap((objetivo) => objetivo.porCorrer.map((sitio) => ({ ...sitio, objetivo }))),
 		siguiente: 0,
@@ -1393,7 +1392,7 @@ function prepararMedicion(args: string[]): Medicion {
 		limite: plazo(),
 		limiteMutanteMs: opciones.timeoutMs,
 		entorno: entornoDeLosTests(objetivos),
-		enCurso: new EnCurso(),
+		enCurso,
 		sinMutante: new Map(),
 		descartados: [],
 		clientes: []
@@ -1667,19 +1666,29 @@ async function juzgarConComando(m: Medicion, p: Prueba): Promise<Corrida | undef
 	);
 }
 
-function restaurar(lugar: Lugar): void {
+function restaurar(m: Medicion, lugar: Lugar): void {
 	if (!lugar.mutado) return;
 	escribirVersion(lugar.mutado.ruta, lugar.mutado.original);
 	lugar.mutado = undefined;
+	if (!lugar.raizCopia) m.registro?.restaurado();
+}
+
+/** Before a mutant goes into the project: the file is the one the run read, and the record can put it back. */
+function anotarEnElProyecto(m: Medicion, { rutaAbs, archivoRel, original }: ObjetivoArchivo, { linea }: Mutante, mutado: string): void {
+	if (!m.tocados.has(rutaAbs) && leer(rutaAbs) !== original) {
+		throw new Fin(1, `bdd-pipeline mutate: ${archivoRel} cambió mientras corría la suite: no lo toqué; volvé a correr mutate`);
+	}
+	m.tocados.add(rutaAbs);
+	m.registro?.anotar(rutaAbs, original, { linea, texto: mutado.split('\n')[linea - 1] });
 }
 
 function escribirMutante(m: Medicion, lugar: Lugar, { objetivo, mutante }: Trabajo): Prueba {
 	const ruta = lugar.raizCopia ? join(lugar.raizCopia, relative(m.top, objetivo.rutaAbs)) : objetivo.rutaAbs;
-	if (lugar.mutado?.ruta !== ruta) restaurar(lugar);
-	if (!lugar.raizCopia) m.registro.anotar(objetivo);
+	if (lugar.mutado?.ruta !== ruta) restaurar(m, lugar);
 	const mutado = aplicarMutante(objetivo.original, mutante);
-	escribirVersion(ruta, mutado);
+	if (!lugar.raizCopia) anotarEnElProyecto(m, objetivo, mutante, mutado);
 	lugar.mutado = { ruta, original: objetivo.original };
+	escribirVersion(ruta, mutado);
 	const bloque = objetivo.bloque(mutante.linea);
 	return { objetivo, lugar, ruta, mutado, bloque, asesino: m.asesinos.de(bloque) ?? objetivo.ultimoAsesino };
 }
@@ -1738,7 +1747,7 @@ async function trabajar(m: Medicion, lugar: Lugar): Promise<void> {
 			anotarResultado(m, trabajo, r);
 		}
 	} finally {
-		restaurar(lugar);
+		restaurar(m, lugar);
 	}
 }
 
@@ -1753,22 +1762,16 @@ async function prepararLugares(m: Medicion): Promise<Lugar[]> {
 	return conVitest ? prepararVitest(m) : prepararComando(m);
 }
 
-/** Puts every original back, saves what the run learned and removes what it made. */
+/** Saves what the run learned and removes what it made. Each worker already put back what it mutated, and nothing else is written. */
 async function cerrar(m: Medicion): Promise<void> {
 	await Promise.all(m.clientes.map((c) => c.cerrar()));
-	for (const objetivo of m.objetivos) escribirVersion(objetivo.rutaAbs, objetivo.original);
 	m.muertos.guardar();
 	m.asesinos.guardar();
 	m.copias?.borrar();
-	m.registro.liberar();
 }
 
 /** Runs every mutant and leaves the project as it was, whatever happens. */
 async function medir(m: Medicion): Promise<void> {
-	// Without a handler Node dies on the signal before `finally` restores the file; with one, the run it cuts ends the loop.
-	const interrumpir = (senal: NodeJS.Signals) => m.enCurso.interrumpir(senal as Interrupcion);
-	for (const senal of INTERRUPCIONES) process.on(senal, interrumpir);
-	if (m.objetivos.length === 1) m.registro.anotar(m.objetivos[0]);
 	try {
 		const lugares = await prepararLugares(m);
 		await Promise.all(lugares.map((lugar) => trabajar(m, lugar)));
@@ -1780,7 +1783,6 @@ async function medir(m: Medicion): Promise<void> {
 		m.corte = interrumpido(m.enCurso.senal, m.objetivos[0].archivoRel);
 	} finally {
 		await cerrar(m);
-		for (const senal of INTERRUPCIONES) process.off(senal, interrumpir);
 	}
 	if (!m.corte) return;
 	const { codigo, motivo, archivoRel, salida } = m.corte;
@@ -1815,9 +1817,26 @@ function informar(objetivos: ObjetivoArchivo[]): number {
 	return 1;
 }
 
-export async function main(args: string[]): Promise<number> {
+async function preparar(args: string[], enCurso: EnCurso): Promise<Medicion> {
 	try {
-		const m = prepararMedicion(args);
+		return prepararMedicion(args, enCurso);
+	} catch (error) {
+		// It runs without a pause, so a signal that came meanwhile is handled only now: it may be what made it fail.
+		await new Promise((seguir) => setImmediate(seguir));
+		if (enCurso.senal) throw new Fin(128 + constants.signals[enCurso.senal], `bdd-pipeline mutate: interrumpido por ${enCurso.senal}`);
+		throw error;
+	}
+}
+
+export async function main(args: string[]): Promise<number> {
+	const enCurso = new EnCurso();
+	let registro: RegistroTomado | undefined;
+	// Without a handler Node dies on the signal before `finally` restores the file; with one, the run it cuts ends the loop.
+	const interrumpir = (senal: NodeJS.Signals) => enCurso.interrumpir(senal as Interrupcion);
+	for (const senal of INTERRUPCIONES) process.on(senal, interrumpir);
+	try {
+		const m = await preparar(args, enCurso);
+		registro = m.registro;
 		anunciar(m);
 		await medir(m);
 		return informar(m.objetivos);
@@ -1825,5 +1844,8 @@ export async function main(args: string[]): Promise<number> {
 		if (!(error instanceof Fin)) throw error;
 		(error.codigo === 0 ? console.log : console.error)(error.message);
 		return error.codigo;
+	} finally {
+		registro?.liberar();
+		for (const senal of INTERRUPCIONES) process.off(senal, interrumpir);
 	}
 }

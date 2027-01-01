@@ -1024,6 +1024,164 @@ export default {};
 			expect(existsSync(join(proyecto, 'tmp/mutando.original'))).toBe(false);
 		});
 
+		it('a file that changed after the run died is left as it is, with a warning that names the mutant it still has', () => {
+			corridaMatada();
+			const registro = JSON.parse(readFileSync(join(proyecto, 'tmp/mutando.json'), 'utf8'));
+			const seguido = `${readFileSync(codeFile(), 'utf8')}// trabajo posterior\n`;
+			writeFileSync(codeFile(), seguido);
+			writeFileSync(join(proyecto, 'src/otro.js'), 'module.exports = (a) => a * 2;\n');
+
+			const r = runMutate('src/otro.js', '--test-command', "grep -q 'a \\* 2' src/otro.js");
+
+			expect(r.codigo).toBe(0);
+			expect(r.stdout).toContain(
+				`bdd-pipeline mutate: no restauré src/math.js: cambió después de que murió la corrida que lo mutaba (pid ${registro.pid}), y parece conservar su mutante («return a - b;», antes «return a + b;»); el original quedó en tmp/mutando.conservado\n`
+			);
+			expect(readFileSync(codeFile(), 'utf8')).toBe(seguido);
+			expect(readFileSync(join(proyecto, 'tmp/mutando.conservado'), 'utf8')).toBe(original);
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+			expect(existsSync(join(proyecto, 'tmp/mutando.original'))).toBe(false);
+		});
+
+		it('later work without the mutant is left as it is too, and a file that already is the original needs no word', () => {
+			for (const [contenido, aviso] of [[original.replace('sumar', 'total'), true], [original, false]] as const) {
+				rmSync(join(proyecto, 'tmp'), { recursive: true, force: true });
+				corridaMatada();
+				writeFileSync(codeFile(), contenido);
+				const r = runMutate('src/math.js', '--test-command', "grep -q 'a + b' src/math.js");
+				expect(r.codigo).toBe(0);
+				expect(/no restauré src\/math\.js: cambió después de que murió la corrida que lo mutaba \(pid \d+\); el original quedó/.test(r.stdout)).toBe(aviso);
+				expect(r.stdout.includes('restauré')).toBe(aviso);
+				expect(readFileSync(codeFile(), 'utf8')).toBe(contenido);
+			}
+		});
+
+		it.each([['the previous mutant', true], ['a write cut in the middle', false]])('a run that died with %s in the file is restored', (_, previo) => {
+			mkdirSync(join(proyecto, 'tmp'));
+			const dos = `${original}const por = (a, b) => a * b;\n`;
+			writeFileSync(codeFile(), dos);
+			// Dies on the second mutant; then the file is as if it had died before writing it, or while writing it.
+			expect(runMutate('src/math.js', '--test-command', "grep -q 'a / b' src/math.js && kill -KILL $PPID; grep -q 'a + b' src/math.js").codigo).toBeNull();
+			const { cambios } = JSON.parse(readFileSync(join(proyecto, 'tmp/mutando.json'), 'utf8')) as { cambios: { linea: number; texto: string }[] };
+			expect(cambios).toHaveLength(2);
+			expect(readFileSync(codeFile(), 'utf8')).toBe(dos.split('\n').with(cambios[1].linea - 1, cambios[1].texto).join('\n'));
+			writeFileSync(codeFile(), previo ? dos.split('\n').with(cambios[0].linea - 1, cambios[0].texto).join('\n') : '');
+			const r = runMutate('src/math.js', '--test-command', "grep -q 'a + b' src/math.js && grep -q 'a \\* b' src/math.js");
+			expect(r.stdout).toContain('bdd-pipeline mutate: restauré src/math.js, que quedó mutado');
+			expect(readFileSync(codeFile(), 'utf8')).toBe(dos);
+		});
+
+		it('a run that died in its second file restores that one, and leaves the first alone', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			const otro = join(proyecto, 'src/otro.js');
+			writeFileSync(otro, 'module.exports = (a) => a * 2;\n');
+			expect(runMutate('src/math.js', 'src/otro.js', '--test-command', "grep -q 'a / 2' src/otro.js && kill -KILL $PPID; grep -q 'a + b' src/math.js").codigo).toBeNull();
+			expect(readFileSync(otro, 'utf8')).toContain('a / 2');
+			writeFileSync(codeFile(), `${original}// trabajo posterior\n`);
+			const r = runMutate('src/otro.js', '--test-command', "grep -q 'a \\* 2' src/otro.js");
+			expect(r.stdout).toContain('bdd-pipeline mutate: restauré src/otro.js, que quedó mutado');
+			expect(readFileSync(otro, 'utf8')).toBe('module.exports = (a) => a * 2;\n');
+			expect(readFileSync(codeFile(), 'utf8')).toBe(`${original}// trabajo posterior\n`);
+		});
+
+		it('with copies, what is edited in the project during the run stays', async () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			git(proyecto, 'init', '-q');
+			writeFileSync(join(proyecto, '.gitignore'), 'tmp/\nempezo\n');
+			writeFileSync(codeFile(), original);
+			const aviso = join(proyecto, 'empezo');
+			const prueba = `grep -q 'a - b' src/math.js && { touch ${aviso}; sleep 1; }; grep -q 'a + b' src/math.js && grep -q 'sumar }' src/math.js`;
+			writeFileSync(codeFile(), `${original}const mas = (a, b) => a * b;\n`);
+			const { fin } = lanzarMutate('src/math.js', '--workers', '2', '--test-command', prueba);
+			await hastaQue(() => existsSync(aviso));
+			const editado = `${original}// editado durante la corrida\n`;
+			writeFileSync(codeFile(), editado);
+			await fin;
+			expect(readFileSync(codeFile(), 'utf8')).toBe(editado);
+			expect(readdirSync(join(proyecto, 'tmp')).filter((f) => f.startsWith('mutando'))).toEqual([]);
+		});
+
+		it('without copies, a file edited before its first mutant is not touched and the run stops', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			// The baseline run is the one that edits it.
+			const r = runMutate('src/math.js', '--test-command', "echo '// editado' >> src/math.js");
+			expect(r.codigo).toBe(1);
+			expect(r.stderr).toBe('bdd-pipeline mutate: src/math.js cambió mientras corría la suite: no lo toqué; volvé a correr mutate\n');
+			expect(readFileSync(codeFile(), 'utf8')).toBe(`${original}// editado\n`);
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+		});
+
+		it('of several runs that start at once only one measures, and the others exit 3', async () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			const corridas = [1, 2, 3].map(() => lanzarMutate('src/math.js', '--test-command', "sleep 2; grep -q 'a + b' src/math.js"));
+			const codigos = (await Promise.all(corridas.map((c) => c.fin))).map((r) => r.codigo).sort();
+			expect(codigos).toEqual([0, 3, 3]);
+			expect(readFileSync(codeFile(), 'utf8')).toBe(original);
+			expect(readdirSync(join(proyecto, 'tmp')).filter((f) => f.startsWith('mutando'))).toEqual([]);
+		}, 30_000);
+
+		it('a record with changes that make no sense leaves the file alone, and is closed', () => {
+			for (const cambios of [[{ linea: 99, texto: 'x' }], 'x', [null]]) {
+				mkdirSync(join(proyecto, 'tmp'), { recursive: true });
+				writeFileSync(codeFile(), `${original}// trabajo posterior\n`);
+				writeFileSync(join(proyecto, 'tmp/mutando.original'), original);
+				writeFileSync(join(proyecto, 'tmp/mutando.json'), JSON.stringify({ pid: spawnSync('true').pid, archivo: codeFile(), copia: join(proyecto, 'tmp/mutando.original'), cambios }));
+				const r = runMutate('src/math.js', '--test-command', "grep -q 'a + b' src/math.js");
+				expect(r.codigo).toBe(0);
+				expect(r.stdout).toContain('bdd-pipeline mutate: no restauré src/math.js: cambió');
+				expect(readFileSync(codeFile(), 'utf8')).toBe(`${original}// trabajo posterior\n`);
+				expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+			}
+		});
+
+		it('another original kept before is not overwritten', () => {
+			corridaMatada();
+			writeFileSync(join(proyecto, 'tmp/mutando.conservado'), 'otro');
+			writeFileSync(codeFile(), `${original}// trabajo posterior\n`);
+			const r = runMutate('src/math.js', '--test-command', "grep -q 'a + b' src/math.js");
+			expect(r.stdout).toContain('el original quedó en tmp/mutando.conservado-2\n');
+			expect(readFileSync(join(proyecto, 'tmp/mutando.conservado'), 'utf8')).toBe('otro');
+			expect(readFileSync(join(proyecto, 'tmp/mutando.conservado-2'), 'utf8')).toBe(original);
+		});
+
+		it('a suite that removes the tmp dir does not stop the run', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			const r = runMutate('src/math.js', '--test-command', "rm -rf tmp; grep -q 'a + b' src/math.js");
+			expect(r.codigo).toBe(0);
+			expect(readFileSync(codeFile(), 'utf8')).toBe(original);
+		});
+
+		it('a file deleted before its first mutant stops the run', () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			const r = runMutate('src/math.js', '--test-command', 'rm -f src/math.js');
+			expect(r).toMatchObject({ codigo: 1, stderr: 'bdd-pipeline mutate: src/math.js cambió mientras corría la suite: no lo toqué; volvé a correr mutate\n' });
+		});
+
+		it('a signal while it reads the changes explains why it ends', async () => {
+			mkdirSync(join(proyecto, 'tmp'));
+			writeFileSync(codeFile(), original);
+			git(proyecto, 'init', '-q');
+			git(proyecto, 'add', 'src');
+			git(proyecto, 'commit', '-q', '-m', 'base');
+			const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+			const aviso = join(proyecto, 'leyendo');
+			writeFileSync(join(proyecto, 'bin/git'), `#!/bin/bash\ncase " $* " in *" diff "*) touch ${aviso}; sleep 1;; esac\nexec ${real} "$@"\n`);
+			chmodSync(join(proyecto, 'bin/git'), 0o755);
+			// No line changed since HEAD: without the signal it ends with exit 0.
+			const { hijo, fin } = lanzarMutateCon({ PATH: `${join(proyecto, 'bin')}:${process.env.PATH}` }, 'src/math.js', '--since', 'HEAD', '--test-command', 'true');
+			await hastaQue(() => existsSync(aviso));
+			hijo.kill('SIGTERM');
+			const r = await fin;
+			expect(r.codigo).toBe(143);
+			expect(r.stderr).toBe('bdd-pipeline mutate: interrumpido por SIGTERM\n');
+			expect(existsSync(join(proyecto, 'tmp/mutando.json'))).toBe(false);
+		});
+
 		it('refuses while another live run is mutating', () => {
 			mkdirSync(join(proyecto, 'tmp'));
 			writeFileSync(codeFile(), original);

@@ -7,7 +7,7 @@
 // replace the default death of the process. A gate killed by a signal leaves a lock whose pid is
 // dead, and the next gate takes it over. A normal exit, a failure or an exception release it.
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface Bloqueo {
@@ -50,12 +50,11 @@ function leerBloqueo(ruta: string): Bloqueo | undefined {
 const hora = (momento: number) => new Date(momento).toTimeString().slice(0, 5);
 
 const ESPERA_BUF = new Int32Array(new SharedArrayBuffer(4));
-const TURNO = /^gate\.lock\.(\d+)-/;
 
-/** The turn files of other live processes in `tmp`; those of dead ones are removed (no process reuses a name). */
-function turnosAjenos(tmp: string, propio: string): string[] {
+/** The turn files for `archivo` of other live processes in `tmp`; those of dead ones are removed (no process reuses a name). */
+function turnosAjenos(tmp: string, archivo: string, propio: string): string[] {
 	return readdirSync(tmp).filter((nombre) => {
-		const pid = Number(TURNO.exec(nombre)?.[1]);
+		const pid = nombre.startsWith(`${archivo}.`) ? Number(/^(\d+)-/.exec(nombre.slice(archivo.length + 1))?.[1]) : 0;
 		if (!pid || nombre === propio) return false;
 		if (pid !== process.pid && estaVivo(pid)) return true;
 		rmSync(join(tmp, nombre), { force: true });
@@ -64,7 +63,7 @@ function turnosAjenos(tmp: string, propio: string): string[] {
 }
 
 /**
- * Waits for the turn to read and replace gate.lock, up to `espera` ms: the path of its turn file, or undefined.
+ * Waits for the turn to read and replace `archivo` of `tmp` (gate.lock, mutando.json), up to `espera` ms: the path of its turn file, or undefined.
  *
  * Node has no file locks, and checking a lock and then replacing it are two steps: without turns, two gates can find
  * the same dead lock and the slower one removes the lock the other just took. Each process announces itself with a file
@@ -72,13 +71,13 @@ function turnosAjenos(tmp: string, propio: string): string[] {
  * name keeps its turn and waits; the other withdraws. Nobody removes the file of a live process, and a dead one's does
  * not count, so a gate killed here blocks nobody.
  */
-function pedirTurno(tmp: string, espera: number): string | undefined {
-	const turno = `gate.lock.${process.pid}-${randomUUID()}`;
+export function pedirTurno(tmp: string, archivo: string, espera: number): string | undefined {
+	const turno = `${archivo}.${process.pid}-${randomUUID()}`;
 	const ruta = join(tmp, turno);
 	const limite = Date.now() + espera;
 	let pedido = false;
 	for (;;) {
-		const otros = turnosAjenos(tmp, turno);
+		const otros = turnosAjenos(tmp, archivo, turno);
 		if (otros.length === 0) {
 			if (pedido) return ruta;
 			writeFileSync(ruta, '');
@@ -101,7 +100,7 @@ export type Toma = { tomado: true; liberar: () => void } | { tomado: false; mens
 export function tomarBloqueo(tmp: string, role: string, pid: number = process.pid, espera = 5000): Toma {
 	mkdirSync(tmp, { recursive: true });
 	const ruta = join(tmp, 'gate.lock');
-	const turno = pedirTurno(tmp, espera);
+	const turno = pedirTurno(tmp, 'gate.lock', espera);
 	if (!turno) return { tomado: false, mensaje: 'otro gate corre: no pude tomar el bloqueo gate.lock; esperá a que termine' };
 	try {
 		const otro = leerBloqueo(ruta);
@@ -126,47 +125,4 @@ export function tomarBloqueo(tmp: string, role: string, pid: number = process.pi
 export function duenoVivo(tmp: string): Bloqueo | undefined {
 	const otro = leerBloqueo(join(tmp, 'gate.lock'));
 	return otro && estaVivo(otro.pid) ? otro : undefined;
-}
-
-/**
- * The run of `mutate` in progress: <tmp>/mutando.json holds {pid, archivo, copia} and <tmp>/mutando.original the file's
- * original text. A SIGKILL skips mutate's restore, so the next mutate or doctor finds a record whose pid is dead and puts
- * the original back.
- */
-export interface Mutacion {
-	pid: number;
-	archivo: string;
-	copia: string;
-}
-
-const registroDeMutacion = (tmp: string) => join(tmp, 'mutando.json');
-
-export function leerMutacion(tmp: string): Mutacion | undefined {
-	try {
-		const datos = JSON.parse(readFileSync(registroDeMutacion(tmp), 'utf8')) as Partial<Mutacion>;
-		return typeof datos.pid === 'number' && typeof datos.archivo === 'string' && typeof datos.copia === 'string' ? (datos as Mutacion) : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** Records the run before the first mutant: the copy first, so a record always has its copy. Returns the release. */
-export function registrarMutacion(tmp: string, archivo: string, original: string): () => void {
-	const copia = join(tmp, 'mutando.original');
-	writeFileSync(copia, original);
-	writeFileSync(registroDeMutacion(tmp), JSON.stringify({ pid: process.pid, archivo, copia }));
-	return () => {
-		rmSync(registroDeMutacion(tmp), { force: true });
-		rmSync(copia, { force: true });
-	};
-}
-
-/** Puts back the original of a run whose process died, and removes its record; the run it restored, if any. */
-export function restaurarMutacionHuerfana(tmp: string): Mutacion | undefined {
-	const mutacion = leerMutacion(tmp);
-	if (!mutacion || estaVivo(mutacion.pid)) return undefined;
-	if (existsSync(mutacion.copia)) copyFileSync(mutacion.copia, mutacion.archivo);
-	rmSync(registroDeMutacion(tmp), { force: true });
-	rmSync(mutacion.copia, { force: true });
-	return mutacion;
 }
