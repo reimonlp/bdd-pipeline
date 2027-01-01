@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git } from './apoyo.ts';
 import { ejecutarPaso } from '../src/acceptance/dispatch.ts';
 import { generate } from '../src/acceptance/generator.ts';
@@ -673,6 +673,28 @@ export const steps = [
 		expect(readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-mutacion-gherkin-') && !antes.has(d))).toEqual([]);
 	});
 
+	it('un worker que el mutador corta mientras hace su copia la borra igual', async () => {
+		conBuild();
+		// The copy waits in `git ls-files`, so the signal always finds it half made.
+		const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+		const listando = join(raiz, 'listando');
+		writeFileSync(join(raiz, 'bin/git'), `#!/bin/bash\nif [ "$1" = ls-files ]; then touch "${listando}"; sleep 0.5; fi\nexec "${real}" "$@"\n`);
+		chmodSync(join(raiz, 'bin/git'), 0o755);
+		const copias = () => readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-mutacion-gherkin-'));
+		const antes = copias();
+		const worker = spawn(process.execPath, [WORKER], {
+			cwd: proyecto,
+			env: { ...process.env, PATH: `${join(raiz, 'bin')}:${process.env.PATH}`, BDD_PIPELINE_CONFIG: config, ACCEPTANCE_FEATURE: 'saludo', BDD_PIPELINE_AISLAR: '1' },
+			stdio: ['pipe', 'ignore', 'ignore']
+		});
+		const fin = new Promise((resolver) => worker.on('exit', resolver));
+		await vi.waitFor(() => expect(existsSync(listando)).toBe(true), { timeout: 10_000 });
+		expect(copias().length).toBe(antes.length + 1);
+		worker.kill('SIGTERM');
+		expect(await fin).toBe(128);
+		expect(copias()).toEqual(antes);
+	});
+
 	it('--survivors con --level es un error de uso', () => {
 		preparar();
 		const r = mutar('--survivors', '--level', 'soft');
@@ -790,6 +812,17 @@ export const steps = [
 		const chau = (f: typeof IR) => void (f.scenarios[0].examples[0].saludo = 'Chau');
 		const r = await jobs([mutante('m1', chau), mutante('m2', chau)]);
 		expect([r.m1, r.m2].map((x) => [x.outcome, x.error])).toEqual([['test_failure', ''], ['test_failure', '']]);
+	});
+
+	it('lo que los pasos dejan para limpiar apenas termina el escenario corre antes de que el hilo se descarte', async () => {
+		const limpian = PASOS.replace("import { appendFileSync } from 'node:fs';", "import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';").replace(
+			"return { nombre: '' };",
+			"const dir = mkdtempSync('escenario-');\n\tsetImmediate(() => rmSync(dir, { recursive: true }));\n\treturn { nombre: '' };"
+		);
+		writeFileSync(join(proyecto, 'acceptance/steps/index.ts'), limpian);
+		const r = await jobs([mutante('m1', (f) => void (f.scenarios[0].examples[0].saludo = 'Chau')), mutante('m2'), mutante('m3')]);
+		expect([r.m1.outcome, r.m2.outcome, r.m3.outcome]).toEqual(['test_failure', 'test_success', 'test_success']);
+		expect(readdirSync(proyecto).filter((d) => d.startsWith('escenario-'))).toEqual([]);
 	});
 
 	it('un mutante que sobrevive descarta el hilo: corrió toda la suite y lo que retuvo no llega al siguiente', async () => {

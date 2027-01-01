@@ -43,5 +43,7 @@ parentPort!.on('message', ({ id, featureJson, entrypointIr }: Pedido) => {
 		outcome = 'test_failure';
 		output += error instanceof Error ? (error.stack ?? error.message) : String(error);
 	}
-	parentPort!.postMessage({ id, outcome, output } satisfies Respuesta);
+	// The worker may end the thread as soon as it has the answer: what the steps left for when the scenario ends
+	// (a setImmediate that removes its directories) runs first.
+	setImmediate(() => parentPort!.postMessage({ id, outcome, output } satisfies Respuesta));
 });

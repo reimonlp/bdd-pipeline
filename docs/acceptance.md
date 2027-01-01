@@ -48,8 +48,10 @@ How each mutant runs depends on `acceptance.mutationRunner`:
   that bundle once in a thread and runs every mutated IR against the scenarios of
   the feature's generated entrypoint, as the generated test would, without a test
   runner. Handlers must be synchronous, as the runtime already runs them; what they
-  print goes to the job's output. A mutant past its timeout ends the thread, and
-  the next mutant starts a new one. A surviving mutant ends it too, because it ran
+  print goes to the job's output. No test runner hook runs there (`afterAll`): what
+  a scenario must clean up goes in a `setImmediate` of `createWorld`, which runs
+  before the mutant's answer. A mutant past its timeout ends the thread without that
+  cleanup, and the next mutant starts a new one. A surviving mutant ends it too, because it ran
   the whole suite and the steps may retain memory from it; a mutant that finds the
   thread out of memory runs once more on a new one before it counts as an error.
 
