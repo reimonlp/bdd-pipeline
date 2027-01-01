@@ -1,5 +1,4 @@
-import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -40,15 +39,14 @@ function contenido(dir: string, desde = ''): Record<string, string> {
 	) as Record<string, string>;
 }
 
-/** The copies' contents, and whether each file of the first is the same one (the same inode) in every other. */
-function copiar(n: number, excluida?: string, noCompartir?: Set<string>) {
-	const { dirs, borrar } = copiasDelProyecto(proyecto, n, excluida, noCompartir, 'bdd-pipeline-prueba-');
+/** The copies' contents, and the files that are the same one (the same inode) in two of them or in one and the project. */
+function copiar(n: number, excluida?: string) {
+	const { dirs, borrar } = copiasDelProyecto(proyecto, n, excluida, 'bdd-pipeline-prueba-');
 	try {
 		const inodo = (dir: string, ruta: string) => lstatSync(join(dir, ruta)).ino;
 		const contenidos = dirs.map((dir) => contenido(dir));
-		const compartidos = Object.keys(contenidos[0] ?? {}).filter((ruta) => !contenidos[0][ruta].startsWith('→') && dirs.slice(1).every((dir) => inodo(dir, ruta) === inodo(dirs[0], ruta)));
-		const delProyecto = dirs.flatMap((dir, i) => Object.keys(contenidos[i]).filter((ruta) => inodo(dir, ruta) === inodo(proyecto, ruta)));
-		return { nombres: dirs.map((dir) => dir.slice(dirname(dir).length + 1)), contenidos, compartidos, delProyecto };
+		const compartidos = Object.keys(contenidos[0] ?? {}).filter((ruta) => new Set([proyecto, ...dirs].map((dir) => inodo(dir, ruta))).size <= dirs.length);
+		return { nombres: dirs.map((dir) => dir.slice(dirname(dir).length + 1)), contenidos, compartidos };
 	} finally {
 		borrar();
 		expect(dirs.filter((dir) => existsSync(dirname(dir)))).toEqual([]);
@@ -79,35 +77,24 @@ describe('copiasDelProyecto', () => {
 		expect(copiar(1).contenidos).toEqual([{ ...esperado, tmp: `→ ${join(proyecto, 'tmp')}` }]);
 	});
 
-	it('the copies share between them the files no worker writes, and none with the project', () => {
-		poner('src/a.ts', 'src/a.ts.map', 'src/b.ts', 'gen/x/1.ts', 'gen/2.ts', 'gen2/3.ts', 'otro/gen/4.ts');
+	it('no copy shares a file with another one nor with the project', () => {
+		poner('src/a.ts', 'src/b.ts', 'gen/x/1.ts', 'gen/2.ts');
 		symlinkSync('2.ts', join(proyecto, 'gen/enlace.ts'));
-		const r = copiar(3, undefined, new Set(['src/a.ts', 'gen/']));
-		expect(r.compartidos).toEqual(['a.txt', 'gen2/3.ts', 'otro/gen/4.ts', 'src/a.ts.map', 'src/b.ts']);
-		expect(r.delProyecto).toEqual([]);
-		expect(r.contenidos[2]).toEqual(r.contenidos[0]);
+		const r = copiar(3);
+		expect(r.compartidos).toEqual([]);
+		expect(Object.keys(r.contenidos[0])).toHaveLength(6);
 		expect(r.contenidos[0]['gen/enlace.ts']).toBe('→ 2.ts');
-		expect(Object.keys(r.contenidos[0])).toHaveLength(9);
-		expect(copiar(2).compartidos).toHaveLength(8);
+		expect(r.contenidos.slice(1)).toEqual([r.contenidos[0], r.contenidos[0]]);
 	});
 
-	it('where the file system does not link, each copy has its own files', () => {
-		poner('src/b.ts');
-		const { linkSync } = fs;
-		const pedidos: string[] = [];
-		fs.linkSync = (origen) => {
-			pedidos.push(String(origen));
-			throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
-		};
-		syncBuiltinESMExports();
+	it('what a suite writes in place in one copy stays in that one', () => {
+		const { dirs, borrar } = copiasDelProyecto(proyecto, 3, undefined);
 		try {
-			const r = copiar(2);
-			expect(pedidos).toHaveLength(2);
-			expect(r.contenidos).toEqual([{ 'a.txt': 'a', 'src/b.ts': 'src/b.ts' }, { 'a.txt': 'a', 'src/b.ts': 'src/b.ts' }]);
-			expect(r.compartidos).toEqual([]);
+			for (const [i, dir] of dirs.entries()) appendFileSync(join(dir, 'a.txt'), String(i + 1));
+			expect(dirs.map((dir) => readFileSync(join(dir, 'a.txt'), 'utf8'))).toEqual(['a1', 'a2', 'a3']);
+			expect(readFileSync(join(proyecto, 'a.txt'), 'utf8')).toBe('a');
 		} finally {
-			fs.linkSync = linkSync;
-			syncBuiltinESMExports();
+			borrar();
 		}
 	});
 
@@ -121,13 +108,11 @@ describe('copiasDelProyecto', () => {
 		expect(Object.keys(copia).sort()).toEqual(['.gitignore', 'a.txt', ...ignoradas, ...rutas].sort());
 	});
 
-	it('a file stays executable in every copy, shared or not', () => {
-		for (const ruta of ['uno.sh', 'dos.sh']) {
-			poner(ruta);
-			chmodSync(join(proyecto, ruta), 0o755);
-		}
-		const { dirs, borrar } = copiasDelProyecto(proyecto, 2, undefined, new Set(['uno.sh']));
-		for (const dir of dirs) for (const ruta of ['uno.sh', 'dos.sh']) expect(statSync(join(dir, ruta)).mode & 0o777).toBe(0o755);
+	it('a file stays executable in every copy', () => {
+		poner('uno.sh');
+		chmodSync(join(proyecto, 'uno.sh'), 0o755);
+		const { dirs, borrar } = copiasDelProyecto(proyecto, 2, undefined);
+		for (const dir of dirs) expect(statSync(join(dir, 'uno.sh')).mode & 0o777).toBe(0o755);
 		borrar();
 	});
 
@@ -180,7 +165,7 @@ describe('copiasDelProyecto', () => {
 		chmodSync(join(proyecto, 'secreto.txt'), 0);
 		const antes = new Set(readdirSync(tmpdir()).filter((d) => d.startsWith('bdd-pipeline-prueba-')));
 		try {
-			expect(() => copiasDelProyecto(proyecto, 2, undefined, new Set(), 'bdd-pipeline-prueba-')).toThrow(/EACCES/);
+			expect(() => copiasDelProyecto(proyecto, 2, undefined, 'bdd-pipeline-prueba-')).toThrow(/EACCES/);
 		} finally {
 			chmodSync(join(proyecto, 'secreto.txt'), 0o644);
 		}

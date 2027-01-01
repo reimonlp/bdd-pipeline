@@ -220,7 +220,7 @@ function trabajarEnUnaCopia(tmp: string, generatedDir: string): boolean {
 	if (spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout.trim() !== 'true') return false;
 	// Before the copy: the mutator ends a worker it has no mutant for while it still copies. The signal waits for the copy.
 	for (const senal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(senal, () => process.exit(128));
-	const { dirs, borrar } = copiasDelProyecto(RAIZ, 1, resolve(RAIZ, tmp), new Set(), 'bdd-pipeline-mutacion-gherkin-');
+	const { dirs, borrar } = copiasDelProyecto(RAIZ, 1, resolve(RAIZ, tmp), 'bdd-pipeline-mutacion-gherkin-');
 	process.on('exit', borrar);
 	copiarGenerados(dirs[0], generatedDir);
 	process.chdir(dirs[0]);

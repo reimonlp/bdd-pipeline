@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { copiasDelProyecto } from '../src/copias.ts';
 import { aplicarMutante, comandoRapido, comandoRelacionados, conCorteAlPrimerFallo, descubrirLcovFresco, generarMutantes, limiteSegun, lineasSinCoberturaLcov, parsearDuracionMs, parsearOpcionesVitest, testsRelacionados } from '../src/mutate.ts';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, git, vive } from './apoyo.ts';
 
@@ -2079,29 +2078,27 @@ if (a(1) !== 2 || b(3) !== 6) process.exit(1);
 		});
 	});
 
-	describe('zero-copy hardlinked worker copies', () => {
-		it('isolates the working tree and mutable targets while hardlinking immutable files across workers', () => {
+	describe('worker copies', () => {
+		it('a suite that writes in a tracked file does not disturb the one of another worker', () => {
 			git(proyecto, 'init', '-q');
-			writeFileSync(join(proyecto, 'src/target.js'), 'export const a = 1 + 2;\n');
-			writeFileSync(join(proyecto, 'src/readonly.js'), 'export const b = 3;\n');
-			mkdirSync(join(proyecto, 'gen'), { recursive: true });
-			writeFileSync(join(proyecto, 'gen/out.js'), 'export const c = 4;\n');
-			git(proyecto, 'add', '.');
-			git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
-
-			const copias = copiasDelProyecto(proyecto, 2, undefined, new Set(['src/target.js', 'gen/']));
-			try {
-				const [d1, d2] = copias.dirs;
-				// Working tree is never shared by inode with any worker copy.
-				expect(statSync(join(proyecto, 'src/readonly.js')).ino).not.toBe(statSync(join(d1, 'src/readonly.js')).ino);
-				// Immutable files are hardlinked between workers 1 and 2 (zero extra bytes).
-				expect(statSync(join(d1, 'src/readonly.js')).ino).toBe(statSync(join(d2, 'src/readonly.js')).ino);
-				// Mutable targets and excluded prefixes get independent copies in every worker.
-				expect(statSync(join(d1, 'src/target.js')).ino).not.toBe(statSync(join(d2, 'src/target.js')).ino);
-				expect(statSync(join(d1, 'gen/out.js')).ino).not.toBe(statSync(join(d2, 'gen/out.js')).ino);
-			} finally {
-				copias.borrar();
-			}
+			writeFileSync(join(proyecto, 'src/math.js'), 'const f = (a, b) => [a + b, a - b, a * b, a / b];\nmodule.exports = { f };\n');
+			writeFileSync(join(proyecto, 'estado.txt'), 'inicial\n');
+			writeFileSync(
+				join(proyecto, 'test.js'),
+				`const fs = require('node:fs');
+const { f } = require('./src/math.js');
+fs.writeFileSync('estado.txt', process.cwd());
+setTimeout(() => {
+	if (fs.readFileSync('estado.txt', 'utf8') !== process.cwd()) fs.appendFileSync(${JSON.stringify(join(proyecto, 'cruces.log'))}, 'x');
+	process.exit(JSON.stringify(f(6, 3)) === '[9,3,18,2]' ? 0 : 1);
+}, 300);
+`
+			);
+			const r = runMutate('src/math.js', '--workers', '4', '--skip-baseline', '--test-command', 'node test.js');
+			expect(r.stdout).toContain('Muertos (killed):  4');
+			expect(r.codigo).toBe(0);
+			expect(existsSync(join(proyecto, 'cruces.log'))).toBe(false);
+			expect(readFileSync(join(proyecto, 'estado.txt'), 'utf8')).toBe('inicial\n');
 		});
 	});
 

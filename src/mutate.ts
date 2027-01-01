@@ -1450,21 +1450,10 @@ const interrumpido = (senal: Interrupcion, archivoRel: string): Corte => ({
 	archivoRel
 });
 
-/** What the copies of the project must not share: the mutated files, and the folders the suite writes in. */
-function rutasSinCompartir(m: Medicion): Set<string> {
-	const rutas = new Set<string>(m.objetivos.map((o) => relative(m.top, o.rutaAbs)));
-	const carpetas = m.config ? [m.config.acceptance.generatedDir, ...m.config.gate.manifests] : [];
-	for (const carpeta of carpetas) {
-		const rel = relative(m.top, resolve(m.cwd, carpeta));
-		if (rel && !rel.startsWith('..')) rutas.add(`${rel}/`);
-	}
-	return rutas;
-}
-
 /** One worker mutates the file in place; more run each in its own copy, where the same paths are relative to its root. */
 function abrirLugares(m: Medicion, workers: number): Lugar[] {
 	if (workers <= 1) return [{ dir: m.cwd }];
-	m.copias = copiasDelProyecto(m.top, workers, m.tmp ? resolve(m.tmp) : undefined, rutasSinCompartir(m));
+	m.copias = copiasDelProyecto(m.top, workers, m.tmp ? resolve(m.tmp) : undefined);
 	return m.copias.dirs.map((raizCopia) => ({ dir: join(raizCopia, relative(m.top, m.cwd)), raizCopia }));
 }
 
