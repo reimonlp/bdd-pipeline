@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -421,6 +422,66 @@ describe('merge: what it says, and what it leaves', () => {
 		expect(ramas()).toEqual(['v2', 'wt', 'wt-acceptance']);
 		expect(checkouts()).toEqual([principal, worktree, dir]);
 		expect(existsSync(join(dir, 'tmp/tiempos.jsonl'))).toBe(true);
+	});
+
+	/** A `git` before the real one that runs `antes` when its arguments contain `cuando`. */
+	function gitConPausa(cuando: string, antes: string): void {
+		const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+		writeFileSync(join(raiz, 'bin/git'), `#!/bin/bash\ncase " $* " in *" ${cuando} "*) ${antes};; esac\nexec ${real} "$@"\n`);
+		chmodSync(join(raiz, 'bin/git'), 0o755);
+	}
+
+	it('a second merge is refused while one runs, and loses nothing of what the first one integrates', () => {
+		listo('acceptance');
+		listo('ui');
+		const otro = `env PATH="${process.env.PATH}" ${process.execPath} ${CLI} merge > ${raiz}/otro.txt 2>&1; echo "exit $?" >> ${raiz}/otro.txt`;
+		gitConPausa('merge --no-edit wt-ui', otro);
+		expect(correr(['merge'])).toEqual({ codigo: 0, salida: 'MERGE: OK — integrados acceptance, ui en wt\n' });
+		expect(readFileSync(join(raiz, 'otro.txt'), 'utf8')).toMatch(/^MERGE: otro merge corre \(pid \d+, desde \d\d:\d\d\); esperá a que termine\nexit 3\n$/);
+		expect(['acceptance', 'ui'].map((rol) => readFileSync(join(worktree, `src/${rol}.ts`), 'utf8'))).toEqual(['acceptance\n', 'ui\n']);
+	});
+
+	it('nothing is merged while the gate of a role runs in its worktree', async () => {
+		const ui = listo('ui');
+		listo('acceptance');
+		const gate = spawn('sleep', ['60']);
+		try {
+			writeFileSync(join(ui, 'tmp/gate.lock'), JSON.stringify({ pid: gate.pid, role: 'ui', since: Date.parse('2026-01-01T09:05:00') }));
+			const antes = estado();
+			expect(merge()).toEqual({ codigo: 3, stdout: '', stderr: `MERGE: otro gate corre: ui (pid ${gate.pid}, desde 09:05); esperá a que termine\n` });
+			expect(estado()).toEqual(antes);
+			expect(existsSync(join(`${worktree}-acceptance`, 'tmp/gate.lock'))).toBe(false);
+		} finally {
+			gate.kill('SIGKILL');
+			await once(gate, 'exit');
+		}
+		expect(merge()).toEqual(bien('acceptance, ui'));
+	});
+
+	it('its own lock is not an uncommitted change where git does not ignore the tmp dir', () => {
+		listo('ui');
+		listo('acceptance');
+		const datos = JSON.parse(readFileSync(config, 'utf8'));
+		datos.paths.tmp = 'salida/gate';
+		writeFileSync(config, JSON.stringify(datos));
+		expect(merge()).toEqual(bien('acceptance, ui'));
+		expect(existsSync(join(worktree, 'salida'))).toBe(false);
+	});
+
+	it('a gate does not start in the worktree of a role while it is merged', () => {
+		listo('ui');
+		gitConPausa('merge --no-edit wt-ui', `cp ${worktree}-ui/tmp/gate.lock ${raiz}/candado`);
+		expect(correr(['merge']).codigo).toBe(0);
+		expect(JSON.parse(readFileSync(join(raiz, 'candado'), 'utf8'))).toMatchObject({ role: 'merge' });
+	});
+
+	it('what is written in the worktree of a role while it is merged stays there, and it says so', () => {
+		const ui = listo('ui');
+		gitConPausa('merge --no-edit wt-ui', `echo tarde > ${ui}/tarde.txt`);
+		expect(correr(['merge'])).toEqual({ codigo: 0, salida: `⚠ Quedó ${ui}, con la rama wt-ui: tiene cambios sin commitear\nMERGE: OK — integrados ui en wt\n` });
+		expect(readFileSync(join(ui, 'tarde.txt'), 'utf8')).toBe('tarde\n');
+		expect(ramas()).toEqual(['v2', 'wt', 'wt-ui']);
+		expect(existsSync(join(ui, 'tmp/gate.lock'))).toBe(false);
 	});
 
 	it.each([['acceptance'], ['ui']])('with a conflict in the role %s none is merged, and it says what git said', (rol) => {

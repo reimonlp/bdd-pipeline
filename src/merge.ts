@@ -2,8 +2,9 @@
 // into the shared worktree branch, consolidates `<tmp>/tiempos.jsonl` and green gate stamps,
 // and removes the temporary parallel worktrees and branches.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { CODIGO_OCUPADO, tomarBloqueo } from './bloqueo.ts';
 import { cargarConfig, type Config, rutaDeCheckout } from './config.ts';
 import { REGISTRO } from './eta.ts';
 import { commitEnRamaParalela, existeRamaParalela, quitarParalelo, ramaParalela, worktreeParalelo } from './paralelo.ts';
@@ -79,8 +80,13 @@ function baseDeFeature(worktree: string, tmpRel: string, integracion: string): s
 	return git(worktree, 'merge-base', integracion, 'HEAD').salida || integracion;
 }
 
-function exigirLimpio(dir: string, nombre = dir): void {
-	if (git(dir, 'status', '--porcelain').salida !== '') throw new Error(`MERGE: hay cambios sin commitear en ${nombre}`);
+/** The gate lock that merge holds there does not count, where git does not ignore the tmp dir. */
+function estaLimpio(config: Config, dir: string): boolean {
+	return git(dir, 'status', '--porcelain', '--untracked-files=all', '--', '.', `:(exclude)${join(config.paths.tmp, 'gate.lock')}*`).salida === '';
+}
+
+function exigirLimpio(config: Config, dir: string, nombre = dir): void {
+	if (!estaLimpio(config, dir)) throw new Error(`MERGE: hay cambios sin commitear en ${nombre}`);
 }
 
 /** The roles with a branch of the first group that has something to merge. */
@@ -90,7 +96,7 @@ function rolesAIntegrar(config: Config, worktree: string): string[] {
 	if (grupos.length === 0) throw new Error('MERGE: no hay grupos paralelos configurados en roles.parallel');
 	const grupo = grupos.find((g) => g.some((r) => existeRamaParalela(worktree, config, r) || existsSync(worktreeParalelo(worktree, r))));
 	if (!grupo) throw new Error(sinRamas);
-	exigirLimpio(worktree);
+	exigirLimpio(config, worktree);
 	const roles = grupo.filter((r) => existeRamaParalela(worktree, config, r));
 	if (roles.length === 0) throw new Error(sinRamas);
 	return roles;
@@ -101,7 +107,7 @@ function exigirCommits(config: Config, worktree: string, roles: string[]): void 
 	const base = baseDeFeature(worktree, config.paths.tmp, config.branches.integration);
 	for (const rol of roles) {
 		const wtRol = worktreeParalelo(worktree, rol);
-		if (existsSync(wtRol)) exigirLimpio(wtRol, `${wtRol} (${rol})`);
+		if (existsSync(wtRol)) exigirLimpio(config, wtRol, `${wtRol} (${rol})`);
 		if (!commitEnRamaParalela(worktree, config, rol, base)) {
 			throw new Error(`MERGE: la rama ${ramaParalela(config, rol)} no tiene ningún commit firmado "By ${rol}."`);
 		}
@@ -133,18 +139,67 @@ function consolidar(tmpRol: string, tmpDestino: string, rol: string): void {
 	copyFileSync(sello, join(tmpDestino, `gate-verde-${rol}`));
 }
 
-/** What throws here goes to stderr as it is, with exit 1 (see cli.ts). */
-export function main(): number {
-	const config = cargarConfig();
-	const worktree = rutaDeCheckout(config, config.paths.worktree);
+/** A gate or another merge works in one of the worktrees. */
+class Ocupado extends Error {}
+
+/** Removes the empty folders from `dir` up to `primera`, the first one that mkdir made. */
+function quitarVacias(dir: string, primera: string): void {
+	try {
+		rmdirSync(dir);
+		if (dir !== primera) quitarVacias(dirname(dir), primera);
+	} catch {
+		// Something was left in it, or it went with its worktree.
+	}
+}
+
+/**
+ * Takes the gate lock of a worktree, so that no gate runs there and no other merge moves its branch meanwhile. Adds to
+ * `tomados` what gives it back, and leaves no tmp dir that was not there.
+ */
+function ocupar(worktree: string, config: Config, tomados: (() => void)[]): void {
+	if (!existsSync(worktree)) return;
+	const tmp = join(worktree, config.paths.tmp);
+	const creada = mkdirSync(tmp, { recursive: true });
+	if (creada) tomados.push(() => quitarVacias(tmp, creada));
+	const toma = tomarBloqueo(tmp, 'merge');
+	if (!toma.tomado) throw new Ocupado(`MERGE: ${toma.mensaje}`);
+	tomados.push(toma.liberar);
+}
+
+/** Removes the worktree and the branch of an integrated role, unless it went on working there: gives the notice of what stays. */
+function despedir(config: Config, worktree: string, rol: string): string | undefined {
+	const wtRol = worktreeParalelo(worktree, rol);
+	if (existsSync(wtRol) && !estaLimpio(config, wtRol)) return `Quedó ${wtRol}, con la rama ${ramaParalela(config, rol)}: tiene cambios sin commitear`;
+	return quitarParalelo(worktree, config, rol, '-d');
+}
+
+function integrarEtapa(config: Config, worktree: string, tomados: (() => void)[]): void {
+	// The shared one first: what there is to merge is known only once no other merge is changing it.
+	ocupar(worktree, config, tomados);
 	const roles = rolesAIntegrar(config, worktree);
+	for (const rol of roles) ocupar(worktreeParalelo(worktree, rol), config, tomados);
 	exigirCommits(config, worktree, roles);
 	integrar(config, worktree, roles);
 	for (const rol of roles) {
 		consolidar(join(worktreeParalelo(worktree, rol), config.paths.tmp), join(worktree, config.paths.tmp), rol);
-		const aviso = quitarParalelo(worktree, config, rol, '-d');
+		const aviso = despedir(config, worktree, rol);
 		if (aviso) console.log(`⚠ ${aviso}`);
 	}
 	console.log(`MERGE: OK — integrados ${roles.join(', ')} en ${config.branches.worktree}`);
-	return 0;
+}
+
+/** What throws here goes to stderr as it is, with exit 1 (see cli.ts). */
+export function main(): number {
+	const config = cargarConfig();
+	const tomados: (() => void)[] = [];
+	try {
+		integrarEtapa(config, rutaDeCheckout(config, config.paths.worktree), tomados);
+		return 0;
+	} catch (error) {
+		if (!(error instanceof Ocupado)) throw error;
+		console.error(error.message);
+		return CODIGO_OCUPADO;
+	} finally {
+		for (const soltar of tomados.reverse()) soltar();
+	}
 }

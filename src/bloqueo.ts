@@ -105,7 +105,7 @@ export function tomarBloqueo(tmp: string, role: string, pid: number = process.pi
 	try {
 		const otro = leerBloqueo(ruta);
 		if (otro && otro.pid !== pid && estaVivo(otro.pid)) {
-			return { tomado: false, mensaje: `otro gate corre: ${otro.role} (pid ${otro.pid}, desde ${hora(otro.since)}); esperá a que termine` };
+			return { tomado: false, mensaje: `${otro.role === 'merge' ? 'otro merge corre (' : `otro gate corre: ${otro.role} (`}pid ${otro.pid}, desde ${hora(otro.since)}); esperá a que termine` };
 		}
 		const propio: Bloqueo = { pid, role, since: Date.now() };
 		writeFileSync(turno, JSON.stringify(propio));
