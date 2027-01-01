@@ -241,6 +241,16 @@ describe('el hook con otro gate corriendo', () => {
 		expect(registro()).toContain('gate falló (intento 1 de 3)');
 	});
 
+	it('gives up after hook.waitMinutes too when the other gate never ends its turn to take the lock', async () => {
+		config({ hook: { waitMinutes: 0.01 } });
+		rmSync(join(worktree, 'tmp/gate.lock'));
+		writeFileSync(join(worktree, `tmp/gate.lock.${dueno.pid}-x`), '');
+		const r = await hookAsincrono();
+		expect(r).toEqual({ codigo: 2, stderr: 'otro gate sigue corriendo tras 0.01 min; volvé a terminar cuando haya terminado\n' });
+		expect(existsSync(bloqueos())).toBe(false);
+		expect(registro()).toContain('otro gate sigue corriendo tras 0.01 min\n');
+	}, 15_000);
+
 	it('gives up after hook.waitMinutes with a clear message and no block counted', async () => {
 		config({ hook: { waitMinutes: 0.01 } });
 		const r = await hookAsincrono();

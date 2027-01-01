@@ -222,6 +222,9 @@ function anotarEspera(tmp: string, rol: string, inicio: number, fin: number): vo
 	}
 }
 
+/** Who holds the lock, for a message; nothing when no live gate does. */
+const nombreDelDueno = (dueno: ReturnType<typeof duenoVivo>) => (dueno ? ` (${dueno.role}, pid ${dueno.pid})` : '');
+
 /**
  * Runs the gate. One refused by the lock is not a failed gate: it waits for the other one (no block counted, nothing
  * sent to the subagent) and runs again. After `hook.waitMinutes` it returns the text for the role instead.
@@ -234,21 +237,25 @@ async function correrGateEnTurno(parada: ParadaDeRol): Promise<CorridaDelGate | 
 	let gate = await correrGate(parada);
 	if (gate.status !== CODIGO_OCUPADO) return gate;
 	let ultimoAviso = 0;
+	const vencida = () => Date.now() - desde >= minutosDeEspera * MINUTO_MS;
+	const rendirse = (dueno: ReturnType<typeof duenoVivo>) => {
+		anotarEspera(tmp, rol, desde, Date.now());
+		const aviso = `otro gate sigue corriendo tras ${minutosDeEspera} min${nombreDelDueno(dueno)}`;
+		anotar(aviso);
+		return `${aviso}; volvé a terminar cuando haya terminado\n`;
+	};
 	while (gate.status === CODIGO_OCUPADO) {
 		const dueno = duenoVivo(tmp);
 		if (!dueno) {
 			intento = Date.now();
 			gate = await correrGate(parada);
+			// Refused with no owner: a gate stuck in its turn to take the lock.
+			if (gate.status === CODIGO_OCUPADO && vencida()) return rendirse(duenoVivo(tmp));
 			continue;
 		}
-		if (Date.now() - desde >= minutosDeEspera * MINUTO_MS) {
-			anotarEspera(tmp, rol, desde, Date.now());
-			const aviso = `otro gate sigue corriendo tras ${minutosDeEspera} min (${dueno.role}, pid ${dueno.pid})`;
-			anotar(aviso);
-			return `${aviso}; volvé a terminar cuando haya terminado\n`;
-		}
+		if (vencida()) return rendirse(dueno);
 		if (Date.now() - ultimoAviso >= MINUTO_MS) {
-			anotar(`esperando a otro gate (${dueno.role}, pid ${dueno.pid})`);
+			anotar(`esperando a otro gate${nombreDelDueno(dueno)}`);
 			ultimoAviso = Date.now();
 		}
 		await esperarBloqueo(tmp, Number(process.env.BDD_PIPELINE_HOOK_POLL_MS) || CADA_SONDEO_MS);
