@@ -6,7 +6,8 @@
 // which blocks the event loop, so a JS handler would not run until the step ended and would
 // replace the default death of the process. A gate killed by a signal leaves a lock whose pid is
 // dead, and the next gate takes it over. A normal exit, a failure or an exception release it.
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface Bloqueo {
@@ -48,41 +49,77 @@ function leerBloqueo(ruta: string): Bloqueo | undefined {
 
 const hora = (momento: number) => new Date(momento).toTimeString().slice(0, 5);
 
-/** Creates the lock file only if it does not exist. */
-function crear(ruta: string, bloqueo: Bloqueo): boolean {
-	try {
-		const descriptor = openSync(ruta, 'wx');
-		closeSync(descriptor);
-		writeFileSync(ruta, JSON.stringify(bloqueo));
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-		throw error;
+const ESPERA_BUF = new Int32Array(new SharedArrayBuffer(4));
+const TURNO = /^gate\.lock\.(\d+)-/;
+
+/** The turn files of other live processes in `tmp`; those of dead ones are removed (no process reuses a name). */
+function turnosAjenos(tmp: string, propio: string): string[] {
+	return readdirSync(tmp).filter((nombre) => {
+		const pid = Number(TURNO.exec(nombre)?.[1]);
+		if (!pid || nombre === propio) return false;
+		if (pid !== process.pid && estaVivo(pid)) return true;
+		rmSync(join(tmp, nombre), { force: true });
+		return false;
+	});
+}
+
+/**
+ * Waits for the turn to read and replace gate.lock, up to `espera` ms: the path of its turn file, or undefined.
+ *
+ * Node has no file locks, and checking a lock and then replacing it are two steps: without turns, two gates can find
+ * the same dead lock and the slower one removes the lock the other just took. Each process announces itself with a file
+ * of its own and only then looks for the others': of two at once, at least one sees the other. The one with the lower
+ * name keeps its turn and waits; the other withdraws. Nobody removes the file of a live process, and a dead one's does
+ * not count, so a gate killed here blocks nobody.
+ */
+function pedirTurno(tmp: string, espera: number): string | undefined {
+	const turno = `gate.lock.${process.pid}-${randomUUID()}`;
+	const ruta = join(tmp, turno);
+	const limite = Date.now() + espera;
+	let pedido = false;
+	for (;;) {
+		const otros = turnosAjenos(tmp, turno);
+		if (otros.length === 0) {
+			if (pedido) return ruta;
+			writeFileSync(ruta, '');
+			pedido = true;
+			continue;
+		}
+		const vencido = Date.now() >= limite;
+		if (pedido && (vencido || otros.some((otro) => otro < turno))) {
+			rmSync(ruta, { force: true });
+			pedido = false;
+		}
+		if (vencido) return undefined;
+		Atomics.wait(ESPERA_BUF, 0, 0, 10);
 	}
 }
 
 export type Toma = { tomado: true; liberar: () => void } | { tomado: false; mensaje: string };
 
-/** Takes the lock of the gate directory `tmp`; a lock of a dead pid is taken over. */
-export function tomarBloqueo(tmp: string, role: string, pid: number = process.pid): Toma {
+/** Takes the lock of the gate directory `tmp`, waiting up to `espera` ms for its turn; a lock of a dead pid is taken over. */
+export function tomarBloqueo(tmp: string, role: string, pid: number = process.pid, espera = 5000): Toma {
 	mkdirSync(tmp, { recursive: true });
 	const ruta = join(tmp, 'gate.lock');
-	const propio: Bloqueo = { pid, role, since: Date.now() };
-	for (let intento = 0; intento < 2; intento++) {
-		if (crear(ruta, propio)) {
-			const liberar = () => {
-				if (existsSync(ruta) && leerBloqueo(ruta)?.pid === pid) rmSync(ruta, { force: true });
-			};
-			process.once('exit', liberar);
-			return { tomado: true, liberar };
-		}
+	const turno = pedirTurno(tmp, espera);
+	if (!turno) return { tomado: false, mensaje: 'otro gate corre: no pude tomar el bloqueo gate.lock; esperá a que termine' };
+	try {
 		const otro = leerBloqueo(ruta);
 		if (otro && otro.pid !== pid && estaVivo(otro.pid)) {
 			return { tomado: false, mensaje: `otro gate corre: ${otro.role} (pid ${otro.pid}, desde ${hora(otro.since)}); esperá a que termine` };
 		}
-		rmSync(ruta, { force: true });
+		const propio: Bloqueo = { pid, role, since: Date.now() };
+		writeFileSync(turno, JSON.stringify(propio));
+		// In one step the lock appears complete, a dead one goes away and the turn ends.
+		renameSync(turno, ruta);
+	} finally {
+		rmSync(turno, { force: true });
 	}
-	return { tomado: false, mensaje: 'otro gate corre: no pude tomar el bloqueo gate.lock; esperá a que termine' };
+	const liberar = () => {
+		if (existsSync(ruta) && leerBloqueo(ruta)?.pid === pid) rmSync(ruta, { force: true });
+	};
+	process.once('exit', liberar);
+	return { tomado: true, liberar };
 }
 
 /** The holder of the lock in `tmp` if it is alive; a missing, unreadable or dead-pid lock has none. */

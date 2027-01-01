@@ -1,9 +1,11 @@
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLI, configEjemplo, directorioTemporal, escribirConfig, FIRMA, git, repoNuevo } from './apoyo.ts';
+import { tomarBloqueo } from '../src/bloqueo.ts';
 import { liberarPuertos, SISTEMA, type Sistema, servidoresDeComando } from '../src/puertos.ts';
 
 let raiz: string;
@@ -161,6 +163,57 @@ describe('gate: exclusive lock', () => {
 		const r = spawnSync(process.execPath, [CLI, 'gate', 'nadie'], { cwd: repo, encoding: 'utf8', env: env() });
 		expect(r.status).toBe(1);
 		expect(existsSync(join(tmp(), 'gate.lock'))).toBe(false);
+	});
+});
+
+describe('tomarBloqueo: two processes at once', () => {
+	const ejecutar = promisify(execFile);
+	const estados: [string, string | undefined][] = [
+		['there is no lock', undefined],
+		['the lock is of a dead pid', JSON.stringify({ pid: spawnSync('true').pid, role: 'qa', since: 0 })],
+		['the lock is unreadable', '']
+	];
+
+	/** A takes the lock and B asks for it right before A's file operation number `momento`. */
+	async function carrera(contenido: string | undefined, momento: number) {
+		const carpeta = join(directorioTemporal(), 'tmp');
+		mkdirSync(carpeta);
+		if (contenido !== undefined) writeFileSync(join(carpeta, 'gate.lock'), contenido);
+		const { stdout } = await ejecutar(process.execPath, [resolve('tests/apoyo-bloqueo.ts'), carpeta, String(momento)]);
+		return JSON.parse(stdout);
+	}
+
+	it.each(estados)('only one takes it, whenever the other asks: %s', async (_, contenido) => {
+		let momento = 0;
+		for (; ; momento++) {
+			const r = await carrera(contenido, momento);
+			if (!r.interrumpido) break;
+			const [gana, pierde, pid, role] = r.a.tomado ? [r.a, r.b, r.pidA, 'A'] : [r.b, r.a, r.pidB, 'B'];
+			expect({ momento, gana: gana?.tomado, pierde: pierde?.tomado }).toEqual({ momento, gana: true, pierde: false });
+			expect(r.dueno).toEqual({ pid, role, since: expect.any(Number) });
+			expect(pierde.mensaje).toContain(`otro gate corre: ${role} (pid ${pid}, desde `);
+			expect(r.archivos).toEqual(['gate.lock']);
+		}
+		expect(momento).toBeGreaterThan(2);
+	}, 60_000);
+
+	it('the turn of a gate that died while taking the lock is ignored and removed', () => {
+		mkdirSync(tmp(), { recursive: true });
+		writeFileSync(join(tmp(), `gate.lock.${spawnSync('true').pid}-x`), '');
+		const toma = tomarBloqueo(tmp(), 'qa');
+		expect(toma.tomado).toBe(true);
+		expect(readdirSync(tmp())).toEqual(['gate.lock']);
+		if (toma.tomado) toma.liberar();
+		expect(readdirSync(tmp())).toEqual([]);
+	});
+
+	it('a gate that stays alive in its turn makes the other give up, without taking the lock', () => {
+		const otro = vivo();
+		mkdirSync(tmp(), { recursive: true });
+		const turno = `gate.lock.${otro.pid}-x`;
+		writeFileSync(join(tmp(), turno), '');
+		expect(tomarBloqueo(tmp(), 'qa', process.pid, 100)).toEqual({ tomado: false, mensaje: 'otro gate corre: no pude tomar el bloqueo gate.lock; esperá a que termine' });
+		expect(readdirSync(tmp())).toEqual([turno]);
 	});
 });
 
